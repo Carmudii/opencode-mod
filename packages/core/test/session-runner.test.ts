@@ -2829,17 +2829,39 @@ describe("SessionRunnerLLM", () => {
       Stream.fail(
         new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
       )
-    yield* s.llm.push(overflow(), overflow(), overflow(), overflow())
+    // Reject the full history, the older prefix, and each of the three smaller text requests.
+    yield* s.llm.push(...Array.from({ length: 5 }, overflow))
     const compaction = yield* s.session.compact({ sessionID })
     yield* s.resume
 
-    expect(s.requests).toHaveLength(4)
-    expect(userTexts(s.requests[2])[0].length).toBeLessThan(userTexts(s.requests[1])[0].length)
+    expect(s.requests).toHaveLength(5)
+    expect(userTexts(s.requests[0])).toEqual([
+      ...Array.from({ length: 8 }, (_, index) => `Request ${index}: ${filler}`),
+      SessionCompaction.buildPrompt(false),
+    ])
+    expect(s.requests[0].messages.filter((message) => message.role === "assistant")).toHaveLength(8)
+    expect(s.requests[1].messages).toEqual([
+      ...s.requests[0].messages.slice(0, -3),
+      ...s.requests[0].messages.slice(-1),
+    ])
+    for (const request of s.requests.slice(2)) {
+      expect(request.messages.every((message) => message.role === "user")).toBeTrue()
+      expect(userTexts(request)[0]).toContain(`Request 6: ${filler}`)
+      expect(userTexts(request)[0]).not.toContain(`Request 7: ${filler}`)
+    }
+    expect(userTexts(s.requests[2])[0].length).toBeLessThan(userTexts(s.requests[1]).join("\n").length)
     expect(userTexts(s.requests[3])[0].length).toBeLessThan(userTexts(s.requests[2])[0].length)
-    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
+    expect(userTexts(s.requests[4])[0].length).toBeLessThan(userTexts(s.requests[3])[0].length)
+    for (const request of s.requests) expect(userTexts(request).at(-1)).toBe(SessionCompaction.buildPrompt(false))
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "failed",
+      error: { type: "provider.invalid-request", message: "Too long" },
+    })
     yield* s.llm.push(TestLLM.text("Continued", "continued"))
     yield* s.runPrompt("Continue")
-    expect(userTexts(s.requests[4])).toContain(`Request 0: ${filler}`)
+    expect(s.requests).toHaveLength(6)
+    expect(userTexts(s.requests[5])).toContain(`Request 0: ${filler}`)
+    expect(s.requests[5].messages.slice(0, -1)).toEqual(s.requests[0].messages.slice(0, -1))
   })
 
   scenario("resends compaction as text after payload too large, then shrinks later rejections", function* (s) {
@@ -2859,20 +2881,44 @@ describe("SessionRunnerLLM", () => {
     )
     s.currentModel = unknownContextModel
     s.requests.length = 0
-    yield* s.llm.push(...Array.from({ length: 5 }, () => Stream.fail(payloadTooLarge())))
+    // Reject the full history, the older prefix, its text fallback, and three smaller text requests.
+    yield* s.llm.push(...Array.from({ length: 6 }, () => Stream.fail(payloadTooLarge())))
     const compaction = yield* s.session.compact({ sessionID })
     yield* s.resume
 
-    // The first rejection resends everything as text, which carries no media; later ones shrink like "too long".
-    expect(s.requests).toHaveLength(5)
-    expect(s.requests[0]?.messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
-    expect(s.requests[1]?.messages.every((message) => message.role === "user")).toBeTrue()
-    expect(userTexts(s.requests[1])[0]).toContain("[image/png omitted]")
-    expect(userTexts(s.requests[1])[0]).not.toMatch(/older exchanges? omitted/)
-    expect(userTexts(s.requests[2])[0].length).toBeLessThan(userTexts(s.requests[1])[0].length)
+    expect(s.requests).toHaveLength(6)
+    expect(userTexts(s.requests[0])).toEqual([
+      "Request 0 with an image",
+      ...Array.from({ length: 6 }, (_, index) => `Request ${index + 1}: ${filler}`),
+      SessionCompaction.buildPrompt(false),
+    ])
+    expect(s.requests[0].messages.filter((message) => message.role === "assistant")).toHaveLength(7)
+    expect(s.requests[1].messages).toEqual([
+      ...s.requests[0].messages.slice(0, -3),
+      ...s.requests[0].messages.slice(-1),
+    ])
+    for (const request of s.requests.slice(0, 2))
+      expect(request.messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
+    for (const request of s.requests.slice(2)) {
+      expect(request.messages.every((message) => message.role === "user")).toBeTrue()
+      expect(request.messages.every((message) => message.content.every((part) => part.type === "text"))).toBeTrue()
+      expect(userTexts(request)[0]).toContain(`Request 5: ${filler}`)
+      expect(userTexts(request)[0]).not.toContain(`Request 6: ${filler}`)
+    }
+    expect(userTexts(s.requests[2])[0]).toContain("[image/png omitted]")
+    expect(userTexts(s.requests[2])[0]).not.toMatch(/older exchanges? omitted/)
     expect(userTexts(s.requests[3])[0].length).toBeLessThan(userTexts(s.requests[2])[0].length)
     expect(userTexts(s.requests[4])[0].length).toBeLessThan(userTexts(s.requests[3])[0].length)
-    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
+    expect(userTexts(s.requests[5])[0].length).toBeLessThan(userTexts(s.requests[4])[0].length)
+    for (const request of s.requests) expect(userTexts(request).at(-1)).toBe(SessionCompaction.buildPrompt(false))
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "failed",
+      error: { type: "provider.invalid-request", message: "Too large" },
+    })
+    yield* s.llm.push(TestLLM.text("Continued", "continued"))
+    yield* s.runPrompt("Continue")
+    expect(s.requests).toHaveLength(7)
+    expect(s.requests[6].messages.slice(0, -1)).toEqual(s.requests[0].messages.slice(0, -1))
   })
 
   scenario("resends whole history as text after payload too large when it cannot be shortened", function* (s) {

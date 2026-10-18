@@ -1,0 +1,223 @@
+diff --git a/chunk-bun-3qwevekk.js b/chunk-bun-3qwevekk.js
+index 46ee4c121df9751428c48905d2aaa09a1fd12b73..f79348b9ff5e75aab0e62c70b33e4e7af6a38d90 100644
+--- a/chunk-bun-3qwevekk.js
++++ b/chunk-bun-3qwevekk.js
+@@ -3265,6 +3265,9 @@
+   set content(value) {
+     if (this._content !== value) {
+       this._content = value;
++      // A preview belongs to its exact content revision. Markdown updates both
++      // atomically through updateStreamingPreview instead of reusing old text.
++      this._initialStyledText = undefined;
+       this.invalidateHighlights();
+       if (this._streaming && this._filetype && !this._drawUnstyledText) {
+         this.requestRender();
+@@ -3331,6 +3334,7 @@
+   set filetype(value) {
+     if (this._filetype !== value) {
+       this._filetype = value;
++      this._initialStyledText = undefined;
+       this.invalidateHighlights();
+     }
+   }
+@@ -3340,6 +3344,7 @@
+   set syntaxStyle(value) {
+     if (this._syntaxStyle !== value) {
+       this._syntaxStyle = value;
++      this._initialStyledText = undefined;
+       this.invalidateHighlights();
+     }
+   }
+@@ -3349,6 +3354,7 @@
+   set conceal(value) {
+     if (this._conceal !== value) {
+       this._conceal = value;
++      this._initialStyledText = undefined;
+       this.invalidateHighlights();
+     }
+   }
+@@ -3454,6 +3460,19 @@
+       this._shouldRenderTextBuffer = false;
+     }
+   }
++  applyHighlightFallback(content) {
++    if (this._filetype === "markdown" && this._initialStyledText) {
++      this.textBuffer.setStyledText(this._initialStyledText);
++    } else {
++      this.textBuffer.setText(content);
++    }
++    this.setRenderedLineSources(undefined);
++    this._shouldRenderTextBuffer = true;
++    this._isHighlighting = false;
++    this._highlightsDirty = false;
++    this.updateTextInfo();
++    this.requestRender();
++  }
+   async startHighlight() {
+     const content = this._content;
+     const filetype = this._filetype;
+@@ -3474,6 +3493,12 @@
+       if (this.isDestroyed)
+         return;
+       let highlights = result.highlights ?? [];
++      // An unavailable parser must not replace already-parsed Markdown with raw
++      // syntax. A later content/style update can retry without a timer loop.
++      if (filetype === "markdown" && this._initialStyledText && (result.error || highlights.length === 0)) {
++        this.applyHighlightFallback(content);
++        return;
++      }
+       if (this._onHighlight && highlights.length >= 0) {
+         const context = {
+           content,
+@@ -3518,6 +3543,14 @@
+         }
+         if (this.isDestroyed)
+           return;
++        // An inline parser can fail while block captures still succeed. Prefer
++        // the current Markdown preview if highlighting lost all concealment.
++        if (filetype === "markdown" && this._conceal && this._initialStyledText
++          && chunks.map((chunk) => chunk.text).join("") === content
++          && this._initialStyledText.chunks.map((chunk) => chunk.text).join("") !== content) {
++          this.applyHighlightFallback(content);
++          return;
++        }
+         const styledText = new StyledText2(chunks);
+         this.textBuffer.setStyledText(styledText);
+         this.setRenderedLineSources(renderedLineSources);
+@@ -3535,16 +3568,10 @@
+         this.requestRender();
+         return;
+       }
+-      console.warn("Code highlighting failed, falling back to plain text:", error);
++      console.warn("Code highlighting failed, using the available preview or plain text:", error);
+       if (this.isDestroyed)
+         return;
+-      this.textBuffer.setText(content);
+-      this.setRenderedLineSources(undefined);
+-      this._shouldRenderTextBuffer = true;
+-      this._isHighlighting = false;
+-      this._highlightsDirty = false;
+-      this.updateTextInfo();
+-      this.requestRender();
++      this.applyHighlightFallback(content);
+     }
+   }
+   async runHighlights() {
+diff --git a/index.bun.js b/index.bun.js
+index 2f632a0997900d97e166b78e8ffbc3e44ead2b12..6699ab699e96ed7ed306a2f1c48e6b215ee4d6dc 100644
+--- a/index.bun.js
++++ b/index.bun.js
+@@ -12169,9 +12169,28 @@
+   createDefaultChunk(text, link) {
+     return this.createChunk(text, "default", link);
+   }
++  createSourceStyledText(content, baseHighlight = "default") {
++    const tokens = x.lexInline(content);
++    // Retain source spelling (including escapes and delimiter choice) while
++    // providing inline styles before the asynchronous highlighter completes.
++    if (tokens.map((token) => token.raw).join("") !== content) {
++      return new StyledText2([this.createChunk(content, baseHighlight)]);
++    }
++    const groups = {
++      strong: "markup.strong",
++      em: "markup.italic",
++      codespan: "markup.raw",
++      del: "markup.strikethrough",
++      link: "markup.link",
++      image: "markup.link"
++    };
++    return new StyledText2(tokens.map((token) => this.createChunk(token.raw, groups[token.type] ?? baseHighlight)));
++  }
+   createInitialStyledText(token) {
+-    if (!this._streaming)
+-      return;
++    // Keep a current parsed fallback after completion as well as while streaming.
++    if (!this._conceal) {
++      return this.createSourceStyledText(token.raw);
++    }
+     const chunks = [];
+     if ("tokens" in token && Array.isArray(token.tokens)) {
+       this.renderInlineContent(token.tokens, chunks);
+@@ -12381,6 +12400,9 @@
+     renderable.marginBottom = marginBottom;
+   }
+   createMarkdownCodeRenderable(content, id, marginBottom = 0, onChunks = this._linkifyMarkdownChunks, baseHighlight, initialStyledText) {
++    if (!this._conceal) {
++      initialStyledText = this.createSourceStyledText(content, baseHighlight);
++    }
+     return new CodeRenderable2(this.ctx, {
+       id,
+       content,
+@@ -12564,7 +12586,7 @@
+   }
+   applyListChildRenderable(renderable, token, previousToken, id) {
+     if ((token.type === "text" || token.type === "paragraph") && renderable instanceof CodeRenderable2) {
+-      this.applyMarkdownCodeRenderable(renderable, this.normalizeScrollbackMarkdownBlockRaw(token.raw), 0);
++      this.applyMarkdownCodeRenderable(renderable, this.normalizeScrollbackMarkdownBlockRaw(token.raw), 0, undefined, this.createInitialStyledText(token));
+       return true;
+     }
+     if (token.type === "list" && renderable instanceof BoxRenderable2) {
+@@ -12641,10 +12663,8 @@
+     });
+   }
+   applyMarkdownCodeRenderable(renderable, content, marginBottom, baseHighlight, initialStyledText) {
+-    if (initialStyledText && renderable.streaming && renderable.drawUnstyledText && renderable.isHighlighting) {
+-      renderable.updateStreamingPreview(content, initialStyledText);
+-    } else {
+-      renderable.initialStyledText = initialStyledText;
++    if (!this._conceal) {
++      initialStyledText = this.createSourceStyledText(content, baseHighlight);
+     }
+     renderable.filetype = "markdown";
+     renderable.syntaxStyle = this._syntaxStyle;
+@@ -12655,7 +12675,13 @@
+     renderable.streaming = true;
+     renderable.baseHighlight = baseHighlight;
+     renderable.onHighlight = this._highlightMarkdownLinks;
+-    renderable.content = content;
++    // Apply the preview after styling/concealment and pair it with this content.
++    if (initialStyledText) {
++      renderable.updateStreamingPreview(content, initialStyledText);
++    } else {
++      renderable.initialStyledText = undefined;
++      renderable.content = content;
++    }
+     renderable.marginBottom = marginBottom;
+   }
+   applyBlockquoteRenderable(renderable, token, marginBottom) {
+@@ -13275,7 +13301,7 @@
+           }
+           this.destroyUnusedDefaultRenderable(custom.renderable);
+         }
+-        this.updateBlockRenderable(existing, block.token, blockIndex, blocks[i + 1]?.token);
++        this.updateBlockRenderable(existing, block.token, blockIndex, blocks[i + 1]?.token, forceTableRefresh);
+         existing.renderable.marginBottom = 0;
+         if (existing.marginTop !== block.marginTop) {
+           this.applyMargins(existing.renderable, block.marginTop, 0);
+@@ -13362,7 +13388,7 @@
+       const shouldForceRefresh = forceTableRefresh;
+       if (existing && existing.token === token) {
+         if (shouldForceRefresh) {
+-          this.updateBlockRenderable(existing, token, blockIndex, nextToken);
++          this.updateBlockRenderable(existing, token, blockIndex, nextToken, forceTableRefresh);
+           existing.tokenRaw = token.raw;
+         } else {
+           this.applyInterBlockMargin(existing, token, nextToken);
+@@ -13373,7 +13399,7 @@
+       if (existing && existing.tokenRaw === token.raw && existing.token.type === token.type) {
+         existing.token = token;
+         if (shouldForceRefresh) {
+-          this.updateBlockRenderable(existing, token, blockIndex, nextToken);
++          this.updateBlockRenderable(existing, token, blockIndex, nextToken, forceTableRefresh);
+           existing.tokenRaw = token.raw;
+         } else {
+           this.applyInterBlockMargin(existing, token, nextToken);
+@@ -13399,7 +13425,7 @@
+           continue;
+         }
+         this.destroyUnusedDefaultRenderable(custom.renderable);
+-        this.updateBlockRenderable(existing, token, blockIndex, nextToken);
++        this.updateBlockRenderable(existing, token, blockIndex, nextToken, forceTableRefresh);
+         existing.token = token;
+         existing.tokenRaw = token.raw;
+         existing.tracksInterBlockMargin = true;

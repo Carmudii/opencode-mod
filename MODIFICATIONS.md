@@ -1,0 +1,108 @@
+# OpenCode Mod
+
+This fork starts at upstream OpenCode `v2.0.25`
+(`b44eea9e204024db2b480a136ece29d790d5f593`) and retains its MIT license and
+history. The maintained branch is `master`.
+
+## Included changes
+
+- Image attachments retain the existing serialized history between normal
+  compactions. The old request-time budget replaced different older images as
+  new ones arrived, invalidating the cached prefix.
+- Textual compaction reuses the complete structured history when it fits,
+  preserving the initial system prompt, model, tools and session affinity.
+  Capacity fallback remains available.
+- Inline images above a soft 25 MiB threshold trigger automatic textual
+  compaction after the primary model consumes new attachments. Remote images
+  and fresh tool-result images are included in the unseen-image guard.
+- Payload-size errors fail explicitly without a lossy automatic compaction or
+  generic retry. Stored images remain available for the next primary request.
+- The terminal client can deliver events without a timer batch; reasoning uses
+  Markdown, and renderer previews remain stable across asynchronous highlighting.
+- Session tabs have a distinct background. Chat, Shell, Write and Patch cards
+  share consistent gutters, including narrow layouts.
+- Global Settings can enable automatic backgrounding and adjust its delay from
+  1 to 3,600 seconds (default 5 seconds). The feature remains opt-in.
+
+The OpenTUI Bun renderer correction is maintained as a normal Bun
+`patchedDependencies` entry. Installation applies it from the committed patch
+and lockfile; native source changes are already part of this repository.
+
+## Build
+
+Use **Bun 1.4.2**, as pinned by `packageManager`, and **Node.js 24** for the
+upstream build and check tooling. Node.js 20 cannot load the TypeScript lint
+plugins or run the documentation checks. From this checkout:
+
+```sh
+bun install --frozen-lockfile
+bun run build:mod
+```
+
+The build includes the web UI and produces the executable for the current
+platform under `packages/cli/dist/cli-<platform>-<arch>/bin/opencode`. For macOS
+Apple Silicon:
+
+```sh
+./packages/cli/dist/cli-darwin-arm64/bin/opencode --version
+./packages/cli/dist/cli-darwin-arm64/bin/opencode
+```
+
+The build command preserves the pinned OpenCode version and forwards additional
+arguments to the native CLI builder. It does not depend on a personal OpenCode
+source cache, runtime registration or configuration directory.
+
+An already-running service continues using its existing core until restarted.
+Activate a replacement after active model work finishes. Persistent shells need
+native terminal handoff, or must finish before an ordinary service restart.
+Reopening only the TUI does not replace the service.
+
+## Configuration and limits
+
+Provider credentials, passwords, conversation databases, memory and personal
+configuration remain outside this repository. Existing supported OpenCode
+configuration continues to select models and providers.
+
+The optional character-streaming proxy, custom launcher, Loop plugin and Apple
+Terminal background synchronizer are separate global customizations. They are
+not required to build the native fork and are not bundled here.
+
+The cache fix removes a verified client-side history mutation. Actual compaction,
+cache eviction, server/model changes and capacity fallback can still cause a
+cache miss. Existing sessions may need one warm-up or compaction when previously
+omitted images are restored. Provider image/payload limits still apply.
+
+## Maintaining the fork
+
+Make future changes in this source tree, commit them to `master`, and rebuild.
+Keep the dependency patch and `bun.lock` together when updating OpenTUI.
+
+For upstream updates, configure `upstream` to
+`https://github.com/anomalyco/opencode.git`, fetch the desired release, and merge
+that reviewed release into `master`. Resolve conflicts and rerun affected tests
+before building. This replaces repeated edits to an installed source cache;
+upstream API changes still need review.
+
+## Verification
+
+Run the repository check with `bun run check`. Run package tests from their
+package directories; the repository intentionally rejects tests from its root.
+
+The image-prefix work was verified with nine offline historical serialization
+snapshots, focused core/installer tests, TypeScript checks, and a complete
+compiled-runtime fixture. The fixture checks stable primary/compaction prefixes,
+unchanged system/tools, newest-image delivery, continuation after compaction,
+explicit payload rejection with images retained on retry, and terminal handoff.
+It uses a local mock provider; it does not measure production vLLM cache hit rate
+or TTFT.
+
+A fresh macOS Apple Silicon checkout passed frozen dependency installation,
+`bun run check`, `bun run build:mod`, and the compiled-runtime fixture using
+Bun 1.4.2 and Node.js 24.15.0. The focused suites passed all 294 core tests,
+250 TUI tests, and 8 client connection tests.
+
+The retry fixtures now model the full-history fallback before smaller requests
+and verify preserved history and images after failure. TUI fixtures use typed
+store updates and distinguish the active-session endpoint from session IDs.
+The full monorepo unit-test suite has not been run; upstream nonfatal lint and
+build warnings remain.

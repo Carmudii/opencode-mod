@@ -1,3 +1,7 @@
+> **OpenCode Mod** is a maintained fork based on OpenCode v2.0.25, with native
+> image-cache, compaction, streaming, Markdown, and terminal UI improvements.
+> See [fork changes and build instructions](MODIFICATIONS.md) to build this version.
+
 <p align="center">
   <a href="https://opencode.ai">
     <picture>

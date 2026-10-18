@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Message, ToolResultPart, Media } from "@opencode/ai"
-import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
+import { imageBytes, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
@@ -177,56 +177,44 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 })
 
-describe("SessionModelRequest.boundImages", () => {
-  test("preserves images below the trigger", () => {
-    const messages = [Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png") })]
-    expect(boundImages(messages)).toBe(messages)
+describe("SessionModelRequest.imageBytes", () => {
+  test("measures encoded images without replacing history above the old threshold", () => {
+    const data = "a".repeat(9 * 1024 * 1024)
+    const messages = [0, 1, 2].map((id) =>
+      Message.user({ type: "media", media: Media.base64(data, "image/png"), filename: `${id}.png` }),
+    )
+    const before = JSON.stringify(messages)
+
+    expect(imageBytes(messages)).toBe(27 * 1024 * 1024)
+    expect(JSON.stringify(messages)).toBe(before)
   })
 
-  test("replaces oldest images until the retained payload reaches the target", () => {
-    const image = "a".repeat(9 * 1024 * 1024)
-    const text = Message.user("plain")
-    const third = Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "third.png" })
+  test("counts inline tool images and ignores remote images, PDFs and text", () => {
+    const uri = "data:image/png;base64,aGVsbG8="
     const messages = [
-      Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "first.png" }),
-      text,
-      Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "second.png" }),
-      third,
-    ]
-    const result = boundImages(messages)
-
-    expect(result[0]).toBeInstanceOf(Message)
-    expect(result[0]?.content).toEqual([Message.text(expect.stringContaining("image was removed"))])
-    expect(result[1]).toBe(text)
-    expect(result[2]).not.toBe(messages[2])
-    expect(result[2]?.content[0]).toMatchObject({ type: "text" })
-    expect(result[3]).toBe(third)
-  })
-
-  test("replaces images nested in tool results", () => {
-    const image = "a".repeat(13 * 1024 * 1024)
-    const result = boundImages([
+      Message.user({ type: "media", media: Media.base64("AAAA", "image/png") }),
+      Message.user({ type: "media", media: Media.base64("AAAA", "application/pdf") }),
       Message.tool(
         ToolResultPart.make({
-          id: "call_1",
+          id: "read_images",
           name: "read",
           result: {
             type: "content",
             value: [
-              { type: "file", uri: `data:image/png;base64,${image}`, mime: "image/png", name: "first.png" },
-              { type: "file", uri: `data:image/png;base64,${image}`, mime: "image/png", name: "second.png" },
+              { type: "file", uri, mime: "image/png" },
+              { type: "file", uri: "https://fixture.invalid/image.png", mime: "image/png" },
+              { type: "file", uri: "data:application/pdf;base64,AAAA", mime: "application/pdf" },
+              { type: "text", text: "Image read successfully" },
             ],
           },
         }),
       ),
-    ])
+    ]
+    expect(imageBytes(messages)).toBe(4 + Buffer.byteLength(uri))
+  })
 
-    expect(result[0]?.content[0]).toMatchObject({
-      type: "tool-result",
-      result: {
-        type: "content",
-        value: [{ type: "text" }, { type: "file", name: "second.png" }],
-      },
-    })
+  test("empty and text-only history has no image budget", () => {
+    expect(imageBytes([])).toBe(0)
+    expect(imageBytes([Message.user("plain text")])).toBe(0)
   })
 })

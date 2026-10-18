@@ -67,6 +67,49 @@ async function until(check: () => boolean, timeout = 2_000) {
   }
 }
 
+test("zero flush interval delivers ordered events before any timer turn and after connected status", async () => {
+  const fake = server()
+  const events: OpenCodeEvent[] = []
+  const statuses: string[] = []
+  const ctx = createRoot((dispose) => {
+    const connection = createClientConnection(fake.api, {
+      flushInterval: 0,
+      onEvent(event) {
+        events.push(event)
+        statuses.push(connection.status())
+      },
+    })
+    return { dispose, connection }
+  })
+  const microtasks = async (check: () => boolean) => {
+    for (let attempt = 0; attempt < 1000 && !check(); attempt++) await Promise.resolve()
+    expect(check()).toBe(true)
+  }
+  try {
+    await microtasks(() => fake.streams.length === 1)
+    const delta = {
+      id: "evt_delta",
+      created: 2,
+      type: "session.text.delta",
+      data: { sessionID: "ses_fixture", assistantMessageID: "msg_fixture", ordinal: 0, delta: "**bold**" },
+    }
+    const ended = {
+      id: "evt_ended",
+      created: 3,
+      type: "session.text.ended",
+      data: { sessionID: "ses_fixture", assistantMessageID: "msg_fixture", ordinal: 0, text: "**bold**" },
+    }
+    const input = [connected, delta, ended]
+    fake.streams[0].write(input.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""))
+    await microtasks(() => events.length === input.length)
+    expect(events).toEqual(input)
+    expect(statuses).toEqual(["connected", "connected", "connected"])
+  } finally {
+    ctx.dispose()
+  }
+  expect(fake.streams[0].aborted).toBe(true)
+})
+
 test("a stream that goes silent past the idle timeout is replaced", async () => {
   const fake = server()
   const ctx = setup(fake, 60)
@@ -86,6 +129,41 @@ test("a stream that goes silent past the idle timeout is replaced", async () => 
     fake.streams[1].write(`data: ${JSON.stringify({ ...connected, id: "evt_connected_2" })}\n\n`)
     await until(() => ctx.connection.status() === "connected" && ctx.events.length === 2)
     expect(ctx.connection.error()).toBeUndefined()
+  } finally {
+    ctx.dispose()
+  }
+})
+
+test("immediate event application failures stay observable and recover through reconnection", async () => {
+  const fake = server()
+  let fail = true
+  const events: OpenCodeEvent[] = []
+  const ctx = createRoot((dispose) => ({
+    dispose,
+    connection: createClientConnection(fake.api, {
+      flushInterval: 0,
+      onEvent(event) {
+        if (event.id === "evt_bad" && fail) {
+          fail = false
+          throw new Error("View update failed")
+        }
+        events.push(event)
+      },
+    }),
+  }))
+  try {
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
+    await until(() => ctx.connection.status() === "connected")
+    fake.streams[0].write(`data: ${JSON.stringify({ ...connected, id: "evt_bad" })}\n\n`)
+    await until(() => ctx.connection.status() === "reconnecting")
+    expect(ctx.connection.error()).toBe("View update failed")
+    expect(fake.streams[0].aborted).toBe(true)
+    await until(() => fake.streams.length === 2)
+    fake.streams[1].write(`data: ${JSON.stringify({ ...connected, id: "evt_recovered" })}\n\n`)
+    await until(() => ctx.connection.status() === "connected")
+    expect(ctx.connection.error()).toBeUndefined()
+    expect(events.map((event) => event.id)).toEqual(["evt_connected", "evt_recovered"])
   } finally {
     ctx.dispose()
   }

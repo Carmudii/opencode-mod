@@ -13,7 +13,13 @@ type Experiment = {
 // In-flight features anyone can opt into. Each entry is temporary: an
 // experiment either graduates (delete the entry, make the behavior
 // unconditional) or dies (delete the entry and the branch it gated).
-export const experiments: Experiment[] = []
+export const experiments: Experiment[] = [
+  {
+    id: "auto_background",
+    title: "Auto-background commands",
+    description: "Automatically background eligible shell and subagent calls, as with Ctrl+B. Set the delay in Settings (default: 5 seconds).",
+  },
+]
 
 export function DialogExperiments() {
   const config = useConfig()

@@ -100,6 +100,8 @@ const UNKNOWN_WINDOW = 200_000
 const TOOL_OUTPUT_MAX_CHARS = 1_250
 const IMAGE_TOKEN_ESTIMATE = 1_500
 const PDF_TOKEN_ESTIMATE = 2_000
+// A soft byte threshold: wait until the primary model has consumed newly attached images.
+const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024
 
 const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
 <template>
@@ -247,14 +249,16 @@ export const layer = Layer.effect(
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionProviderContext.isCheckpoint)) return false
-      return estimateContext(context) >= ceiling
+      return estimateContext(context) >= ceiling || imageCompactionDue(context)
     }
 
     /**
      *   first:  [E1 … E8][E9 E10]                  →  [S1 + "E9 E10"]
      *   again:  [S1 + "E9 E10"][E11 … E18][E19]    →  [S2 + "E19"]      S2 covers S1, E9 E10, and E11–E18
      *
-     * The model is sent the older part, then the summary prompt:
+     * When it fits, send the complete conversation, then the summary prompt. This keeps the cached prefix,
+     * including the most recent exchange, available to providers with sparse recurrent-state checkpoints.
+     * The older part remains the fallback when the complete conversation cannot leave enough output room:
      *
      *   [system][S1 + "E9 E10"][E11 … E18][prompt]    plus one nudge if the reply skips the template
      *
@@ -282,18 +286,28 @@ export const layer = Layer.effect(
       const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
-      const prepared = yield* prepare(context, split.older, budget)
+      const overhead = Token.estimate(prompt) + Token.estimate(NUDGE)
+      // Auto compaction starts at `budget`, so using that same ceiling for the full conversation would
+      // always cut its tail. Use the remaining input room while reserving the existing summary output cap.
+      // Unknown windows and provider-rejected contexts retain the normal conservative reduction path.
+      const limit = context.model.limit
+      const output = Math.min(limit.output > 0 ? limit.output : 32_000, 32_000)
+      const fullBudget =
+        limit.context > 0 ? Math.max(budget, Math.min(limit.input || limit.context, limit.context - output)) : budget
+      const full = trigger.reason !== "overflow" && estimateContext(context) + overhead <= fullBudget
+      const requestBudget = full ? fullBudget : budget
+      const prepared = yield* prepare(context, full ? context.messages : split.older, requestBudget)
 
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
       // template gets one reminder before it counts as a failure.
-      const send = (request: LLMRequest) =>
+      const send = (request: LLMRequest, options: StreamOptions) =>
         Effect.gen(function* () {
           const prompted = LLMRequest.update(request, { messages: [...request.messages, Message.user(prompt)] })
-          const reply = yield* stream(context, prompted, prepared.options)
+          const reply = yield* stream(context, prompted, options)
           if (filled(reply.text)) return { ...reply, recent: split.recent }
 
           const nudged = LLMRequest.update(prompted, { messages: [...prompted.messages, Message.user(NUDGE)] })
-          const retry = yield* stream(context, nudged, prepared.options)
+          const retry = yield* stream(context, nudged, options)
           if (filled(retry.text)) return { ...retry, recent: split.recent }
           return yield* Effect.fail<Failure>({
             error: {
@@ -305,8 +319,16 @@ export const layer = Layer.effect(
           })
         })
 
-      const overhead = Token.estimate(prompt) + Token.estimate(NUDGE)
-      return yield* deliver(trigger, prepared, split.recent, budget - overhead, send)
+      return yield* deliver(
+        trigger,
+        prepared,
+        split.recent,
+        requestBudget - overhead,
+        send,
+        full && split.older.length < context.messages.length
+          ? { target: budget - overhead, prepare: () => prepare(context, split.older, budget) }
+          : undefined,
+      )
     })
 
     /**
@@ -386,7 +408,8 @@ export const layer = Layer.effect(
       prepared: Prepared,
       recent: string,
       target: number,
-      send: (request: LLMRequest) => Effect.Effect<Result, AIError | Failure>,
+      send: (request: LLMRequest, options: StreamOptions) => Effect.Effect<Result, AIError | Failure>,
+      fallback?: { readonly target: number; readonly prepare: () => ReturnType<typeof prepare> },
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
       // The runner opened the manual compaction's message when it delivered the `/compact` item.
@@ -399,17 +422,30 @@ export const layer = Layer.effect(
       let rejections = 0
       let rejected: number | undefined
       let asText = false
+      let active = prepared
+      let reduction = fallback
+      let reduce = false
 
       while (true) {
-        const fits = !asText && estimateRequest(prepared.request) <= target
+        const fits = !asText && estimateRequest(active.request) <= target
+        // If the full history is too large, first summarize the original older prefix. Flattening the
+        // full request would instead favor the newest exchange, which is already preserved in `recent`.
+        if (reduction && (reduce || !fits)) {
+          const next = reduction
+          reduction = undefined
+          active = yield* next.prepare()
+          target = next.target
+          if (active.event.result) return yield* fromHook(context, active.event.result, recent)
+          continue
+        }
         const request = fits
-          ? prepared.request
-          : (flattenAndDropOldest(prepared.request, context, target) ??
+          ? active.request
+          : (flattenAndDropOldest(active.request, context, target) ??
             (rejections > 0
               ? undefined
               : asText
-                ? flattenAndDropOldest(prepared.request, context, Number.POSITIVE_INFINITY)
-                : prepared.request))
+                ? flattenAndDropOldest(active.request, context, Number.POSITIVE_INFINITY)
+                : active.request))
         if (!request) {
           return yield* Effect.fail<Failure>({
             error: {
@@ -420,14 +456,19 @@ export const layer = Layer.effect(
           })
         }
 
-        const attempt = yield* Effect.result(send(request))
+        const attempt = yield* Effect.result(send(request, active.options))
         if (Result.isSuccess(attempt)) return attempt.success
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
         const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
 
-        if (tooLarge && request === prepared.request) {
+        if (reduction && (tooLarge || isContextOverflowFailure(cause))) {
+          reduce = true
+          continue
+        }
+
+        if (tooLarge && request === active.request) {
           asText = true
           continue
         }
@@ -446,7 +487,7 @@ export const layer = Layer.effect(
           error,
           agent: context.agent.id,
           model: context.model.ref,
-          hook: prepared.retry,
+          hook: active.retry,
           retry: SessionRunnerRetry.isRetryable(cause),
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
@@ -695,6 +736,31 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
     messages,
   })
 
+const imageCompactionDue = (context: SessionContext.Loaded) => {
+  // Provider-native checkpoints may retain images; byte pressure must not repeatedly compact them.
+  if (context.model.compaction?.type === "native") return false
+  const seen = context.messages.findLastIndex(
+    (message) =>
+      message.type === "assistant" &&
+      message.model.providerID === context.model.ref.providerID &&
+      message.model.id === context.model.ref.id &&
+      message.time.completed !== undefined &&
+      message.error === undefined &&
+      (message.finish === "stop" || message.finish === "length" || message.finish === "tool-calls"),
+  )
+  if (seen < 0) return false
+  const supported = (messages: ReadonlyArray<SessionMessage.Info>) =>
+    SessionModelRequest.unsupportedParts(
+      toLLMMessages(messages, context.model.ref),
+      context.model.capabilities,
+      context.model.model.provider,
+    )
+  // That assistant's local tool outputs arrived after its model request. They and all later
+  // attachments must reach a primary request before a textual summary can replace the epoch.
+  if (SessionModelRequest.hasImages(supported(context.messages.slice(seen)))) return false
+  return SessionModelRequest.imageBytes(supported(context.messages)) > IMAGE_BYTES_TRIGGER
+}
+
 /**
  * `older` gets summarized; `recent`, the newest messages within `keep` tokens, is kept verbatim as text beside
  * the summary. Undefined when there is nothing to compact.
@@ -859,9 +925,7 @@ export const recentUserMessages = (
   const users = messages
     .filter((message) => message.type === "user")
     .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities),
-  )
+  const sendable = SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities)
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
 
@@ -875,12 +939,8 @@ export const estimatePrompt = (context: SessionContext.Loaded) => {
   const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
   const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
-  // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the
-  // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
-  // so image-heavy sessions can estimate high.
-  const sent = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities),
-  )
+  // Estimate the same unchanged media history that the runner sends.
+  const sent = SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities)
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
   const unmeasured = sent.filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
 

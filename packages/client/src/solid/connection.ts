@@ -63,6 +63,11 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
   }
 
   function publish(event: OpenCodeEvent) {
+    if (options.flushInterval === 0) {
+      // Keep each event atomic without holding it for another timer turn.
+      batch(() => options.onEvent(event))
+      return
+    }
     pending.push(event)
     if (flushTimer) return
     flushTimer = setTimeout(() => {
@@ -111,8 +116,8 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
       connectedAt = Date.now()
       touch()
       options.log?.info?.("event stream connected")
-      publish(first.value)
       setConnection({ status: "connected", attempt: 0, error: undefined })
+      publish(first.value)
 
       while (!signal.aborted) {
         const event = await iterator.next()

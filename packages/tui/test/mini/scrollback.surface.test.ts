@@ -314,7 +314,8 @@ test("renders monochrome scrollback as ASCII markdown", async () => {
     }))
 
     const rendered = output.join("").replace(/ +\n/g, "\n")
-    expect(rendered).toContain("# H?ading ->")
+    expect(rendered).toContain("H?ading ->")
+    expect(rendered).not.toContain("# H?ading ->")
     expect(rendered).toContain('| "quote"')
     expect(rendered).toContain("------------------------------------------------------------")
     expect(rendered).toContain("?  ?")
@@ -355,7 +356,8 @@ test("renders completed subagent markdown in monochrome mode", async () => {
       expect(commits).toHaveLength(1)
       expect(commits[0]?.trailingNewline).toBe(true)
       const output = render(commits)
-      expect(output).toContain("# Findings")
+      expect(output).toContain("Findings")
+      expect(output).not.toContain("# Findings")
       expect(output).toContain("- Caf? -> stable")
       expect(output).not.toMatch(/[^\x00-\x7f]/)
     } finally {

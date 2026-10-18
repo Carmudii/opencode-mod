@@ -70,7 +70,7 @@ export function ReasoningPart(props: {
 
   return (
     <Show when={content()}>
-      <box paddingLeft={3} flexDirection="column" flexShrink={0}>
+      <box paddingLeft={3} paddingRight={2} flexDirection="column" flexShrink={0}>
         <box
           border={!inMinimal() || expanded() ? ["left"] : undefined}
           customBorderChars={SplitBorder.customBorderChars}
@@ -95,12 +95,12 @@ export function ReasoningPart(props: {
               borderColor={theme.decrease(theme.background.base)}
               paddingLeft={inMinimal() ? 3 : 1}
             >
-              <code
-                filetype="markdown"
-                drawUnstyledText={false}
-                streaming={true}
+              <markdown
                 syntaxStyle={thinkingSyntax()}
                 content={content()}
+                streaming={!isDone()}
+                internalBlockMode="top-level"
+                tableOptions={{ style: "grid", cellPaddingX: 1 }}
                 conceal={ctx.markdownMode() === "rendered"}
                 fg={theme.text.muted}
               />
@@ -177,7 +177,7 @@ export function TextPart(props: {
   const plugins = usePlugin()
   return (
     <Show when={props.part.text.trim()}>
-      <box paddingLeft={3} flexShrink={0}>
+      <box paddingLeft={3} paddingRight={2} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
           syntaxStyle={syntax()}

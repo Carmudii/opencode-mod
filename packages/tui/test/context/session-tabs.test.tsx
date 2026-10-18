@@ -108,6 +108,8 @@ async function renderSessionTabs(
       time.viewed = Math.min(payload.idle, time.idle ?? payload.idle)
       return new Response(null, { status: 204 })
     }
+    // Let the shared fixture serve the active-session snapshot.
+    if (url.pathname === "/api/session/active") return undefined
     const sessionID = url.pathname.match(/^\/api\/session\/([^/]+)$/)?.[1]
     if (!sessionID) return undefined
     sessions.push(sessionID)
