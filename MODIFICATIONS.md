@@ -28,44 +28,140 @@ The OpenTUI Bun renderer correction is maintained as a normal Bun
 `patchedDependencies` entry. Installation applies it from the committed patch
 and lockfile; native source changes are already part of this repository.
 
-## Build
+## Requirements
 
-Use **Bun 1.4.2**, as pinned by `packageManager`, and **Node.js 24** for the
-upstream build and check tooling. Node.js 20 cannot load the TypeScript lint
-plugins or run the documentation checks. From this checkout:
+Install Git, GitHub CLI (`gh`), **Bun 1.4.2** as pinned by `packageManager`, and
+**Node.js 24**. Make sure these tools are available on `PATH` in the terminal
+used for the build:
+
+```sh
+gh --version
+bun --version
+node --version
+```
+
+Use a GitHub account with access to `Carmudii/opencode-mod`. If `gh` is not
+authenticated, run `gh auth login` first. Node.js 20 cannot load the upstream
+TypeScript lint plugins or run the documentation checks; select Node.js 24 in
+your shell before building or running checks.
+
+## Install on macOS Apple Silicon
+
+These instructions build the fork from source. If the checkout already exists,
+use [Updating an existing installation](#updating-an-existing-installation)
+instead of cloning into the same directory.
+
+```sh
+gh repo clone Carmudii/opencode-mod "$HOME/Documents/opencode-mod"
+cd "$HOME/Documents/opencode-mod"
+```
+
+Install the locked dependencies and build the CLI with its web UI:
 
 ```sh
 bun install --frozen-lockfile
 bun run build:mod
 ```
 
-The build includes the web UI and produces the executable for the current
-platform under `packages/cli/dist/cli-<platform>-<arch>/bin/opencode`. For macOS
-Apple Silicon:
+After the build succeeds, install the executable under the distinct name
+`opencode-mod`:
 
 ```sh
-./packages/cli/dist/cli-darwin-arm64/bin/opencode --version
-./packages/cli/dist/cli-darwin-arm64/bin/opencode
+mkdir -p "$HOME/.local/bin"
+install -m 755 \
+  packages/cli/dist/cli-darwin-arm64/bin/opencode \
+  "$HOME/.local/bin/opencode-mod"
+"$HOME/.local/bin/opencode-mod" --version
 ```
+
+The committed Bun patch and lockfile apply the OpenTUI correction during
+dependency installation. Native changes are already in the source tree, so
+building this checkout does not require manually patching an installed cache.
+
+## Run and activate
+
+From the project directory you want to work on, launch the installed fork:
+
+```sh
+"$HOME/.local/bin/opencode-mod"
+```
+
+To use the shorter `opencode-mod` command, add the following line once to your
+shell configuration, such as `~/.zshrc`, and open a new terminal:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+An existing `opencode` alias or custom launcher continues to select its own
+executable. Use the installed path above when you want to run this fork directly.
+
+The fork shares the default OpenCode service and configuration. A running service
+continues using its existing core, even if a newly built client reports the same
+version. After active model work and background commands finish, activate a
+replacement with:
+
+```sh
+"$HOME/.local/bin/opencode-mod" service restart
+"$HOME/.local/bin/opencode-mod"
+```
+
+Explicit service restart closes persistent terminals. Preserving ongoing shells
+requires native terminal handoff; wait for them to finish before using the restart
+command above. Reopening only the TUI does not replace the service.
+
+## Updating an existing installation
+
+Preserve any local edits before updating. From the existing checkout, update
+`master` and rebuild:
+
+```sh
+cd "$HOME/Documents/opencode-mod"
+git switch master
+git pull --ff-only origin master
+bun install --frozen-lockfile
+bun run build:mod
+```
+
+`--ff-only` stops if local and remote history have diverged; resolve that state
+before continuing. After a successful build, replace the installed executable:
+
+```sh
+install -m 755 \
+  packages/cli/dist/cli-darwin-arm64/bin/opencode \
+  "$HOME/.local/bin/opencode-mod"
+```
+
+Follow [Run and activate](#run-and-activate) to restart the service when ongoing
+work has finished. Pulling source or rebuilding alone does not activate a new
+core in the running service.
+
+## Building for other platforms
+
+From this checkout, `bun install --frozen-lockfile` followed by `bun run build:mod`
+builds for the current platform. The executable is written under
+`packages/cli/dist/cli-<platform>-<arch>/bin/opencode`.
+Use the matching output when installing on another architecture; the installation
+commands above target macOS Apple Silicon.
 
 The build command preserves the pinned OpenCode version and forwards additional
 arguments to the native CLI builder. It does not depend on a personal OpenCode
-source cache, runtime registration or configuration directory.
-
-An already-running service continues using its existing core until restarted.
-Activate a replacement after active model work finishes. Persistent shells need
-native terminal handoff, or must finish before an ordinary service restart.
-Reopening only the TUI does not replace the service.
+source cache, runtime registration or configuration directory. See
+[`script/build-mod.ts`](script/build-mod.ts) and the
+[`CLI builder`](packages/cli/script/build.ts) for supported build arguments.
 
 ## Configuration and limits
 
 Provider credentials, passwords, conversation databases, memory and personal
 configuration remain outside this repository. Existing supported OpenCode
-configuration continues to select models and providers.
+configuration continues to select models and providers. Global `AGENTS.md`
+instructions are also separate from the repository's contributor instructions.
 
 The optional character-streaming proxy, custom launcher, Loop plugin and Apple
 Terminal background synchronizer are separate global customizations. They are
-not required to build the native fork and are not bundled here.
+not required to build the native fork and are not bundled here. Keep a separate
+private backup of the settings, credentials and session data you need when
+moving machines; cloning this repository does not recreate that personal setup.
 
 The cache fix removes a verified client-side history mutation. Actual compaction,
 cache eviction, server/model changes and capacity fallback can still cause a

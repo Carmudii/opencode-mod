@@ -1,6 +1,6 @@
 > **OpenCode Mod** is a maintained fork based on OpenCode v2.0.25, with native
 > image-cache, compaction, streaming, Markdown, and terminal UI improvements.
-> See [fork changes and build instructions](MODIFICATIONS.md) to build this version.
+> See the [installation, usage, and update guide](MODIFICATIONS.md) for this fork.
 
 <p align="center">
   <a href="https://opencode.ai">
@@ -48,6 +48,9 @@
 ---
 
 ### Installation
+
+For OpenCode Mod, follow the [fork installation guide](MODIFICATIONS.md#install-on-macos-apple-silicon).
+The package-manager and installer commands below install the upstream OpenCode distribution.
 
 ```bash
 # YOLO
