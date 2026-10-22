@@ -47,6 +47,8 @@ function isBackgroundOpen(event: MouseEvent) {
 }
 
 export type HomeSessionsViewProps = {
+  compact?: boolean
+  activeSession?: string
   language: ReturnType<typeof useLanguage>
   groups: HomeSessionGroup[]
   loading: boolean
@@ -105,11 +107,16 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
     <section
       ref={props.onSetHoverTarget}
       class="min-h-0 min-w-0 flex-1 flex flex-col"
+      classList={{ "home-sessions-compact": props.compact }}
       aria-label={props.language.t("sidebar.project.recentSessions")}
     >
       <div
-        class="sticky top-0 z-30 shrink-0 bg-v2-background-bg-base pb-1 pt-6 md:pb-3 lg:pt-12"
-        onWheel={props.onWheel}
+        class={
+          props.compact
+            ? "relative z-30 shrink-0 pb-3"
+            : "sticky top-0 z-30 shrink-0 bg-v2-background-bg-base pb-1 pt-6 md:pb-3 lg:pt-12"
+        }
+        onWheel={(event) => !props.compact && props.onWheel(event)}
       >
         <HomeSessionSearch
           {...props}
@@ -117,7 +124,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           hoveredSession={hover.sessionID}
           onHoverSession={(sessionID) => setHover("sessionID", sessionID)}
         />
-        <Show when={props.groups.length > 0 && props.canCreateSession}>
+        <Show when={!props.compact && props.groups.length > 0 && props.canCreateSession}>
           <div class="pointer-events-none absolute right-0 top-[68px] z-20 flex md:top-[84px] lg:top-[108px]">
             <Button
               data-action="home-new-session"
@@ -132,14 +139,23 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           </div>
         </Show>
       </div>
-      <div class="pointer-events-none sticky top-[68px] z-40 h-0 -mr-3 md:top-[84px] lg:top-[108px]">
+      <div
+        class="pointer-events-none sticky top-[68px] z-40 h-0 -mr-3 md:top-[84px] lg:top-[108px]"
+        hidden={props.compact}
+      >
         <div
           ref={props.onSetThumbTrack}
           data-component="home-session-scroll-track"
           class="relative ml-auto h-[calc(100cqh-68px)] w-3 md:h-[calc(100cqh-84px)] lg:h-[calc(100cqh-108px)]"
         />
       </div>
-      <div class="-mr-3 min-h-[calc(100cqh-64px)] md:min-h-[calc(100cqh-72px)] lg:min-h-[calc(100cqh-96px)]">
+      <div
+        class={
+          props.compact
+            ? "min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            : "-mr-3 min-h-[calc(100cqh-64px)] md:min-h-[calc(100cqh-72px)] lg:min-h-[calc(100cqh-96px)]"
+        }
+      >
         <Show
           when={!props.loading}
           fallback={
@@ -152,25 +168,29 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
             when={props.groups.length > 0}
             fallback={
               <HomeSessionsEmpty
-                onNewSession={props.canCreateSession ? props.onCreateSession : undefined}
+                onNewSession={!props.compact && props.canCreateSession ? props.onCreateSession : undefined}
                 language={props.language}
               />
             }
           >
-            <div ref={props.onSetContent} class="flex flex-col pt-1 pr-3 pb-16 md:pt-3">
+            <div
+              ref={props.onSetContent}
+              class={props.compact ? "flex flex-col pb-3" : "flex flex-col pt-1 pr-3 pb-16 md:pt-3"}
+            >
               {/* Index keeps group subtrees mounted when the group arrays are
                   rebuilt, so store updates cannot recreate rows mid-gesture. */}
               <Index each={props.groups}>
                 {(group, index) => (
                   <>
                     <HomeSessionGroupHeader
+                      compact={props.compact}
                       title={group().title}
                       titleOpacity={props.titleOpacity(group().id)}
                       onSetRef={(element) => props.onSetHeader(group().id, element)}
                       elevated={index === 0}
                     />
                     <div
-                      class={`flex min-w-0 flex-col gap-px pt-2 md:pt-4 ${index === props.groups.length - 1 ? "" : "mb-6"}`}
+                      class={`flex min-w-0 flex-col gap-px ${props.compact ? "pt-1 mb-3" : `pt-2 md:pt-4 ${index === props.groups.length - 1 ? "" : "mb-6"}`}`}
                     >
                       {/* Rows key by session ID: session.sync replaces the
                           stored session object wholesale, so reference-keyed
@@ -470,6 +490,7 @@ function HomeSessionSearchResultRow(
 }
 
 function HomeSessionGroupHeader(props: {
+  compact?: boolean
   title: string
   titleOpacity: number
   onSetRef: (element: HTMLDivElement) => void
@@ -482,7 +503,11 @@ function HomeSessionGroupHeader(props: {
         pointer-events-none sticky top-[68px] flex h-7 min-w-0 items-center justify-between
         bg-v2-background-bg-base ps-1.5 md:ps-3 md:top-[84px] lg:top-[108px]
       `}
-      classList={{ "home-session-group-header z-[5]": !!props.elevated, "z-10": !props.elevated }}
+      classList={{
+        "home-session-group-header z-[5]": !!props.elevated,
+        "z-10": !props.elevated,
+        "home-session-group-compact": props.compact,
+      }}
     >
       <div class={HOME_SECTION_LABEL} style={{ opacity: props.titleOpacity }}>
         {props.title}
@@ -649,6 +674,7 @@ function HomeSessionRow(
         <button
           type="button"
           data-component="home-session-row"
+          aria-current={props.activeSession === sessionID() ? "page" : undefined}
           aria-haspopup="menu"
           aria-expanded={!!menu()}
           class={`

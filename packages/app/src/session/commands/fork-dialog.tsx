@@ -5,7 +5,7 @@ import { useComposerState } from "@/composer/persistence"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { List } from "@opencode/ui/list"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { base64Encode } from "@opencode/util/encode"
@@ -33,6 +33,7 @@ export const DialogFork: Component = () => {
   const prompt = useComposerState()
   const dialog = useDialog()
   const language = useLanguage()
+  const showToast = useToast()
   const server = useServer()
 
   const messages = createMemo((): ForkableMessage[] => {

@@ -8,7 +8,7 @@ import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { Icon } from "@opencode/ui/icon"
 import { TextInput } from "@opencode/ui/text-input"
 import { useSpring } from "@opencode/ui/motion-spring"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import type { FormAnswer, FormInfo, FormMultiselectField, FormStringField } from "@opencode/client/promise"
 import { useLanguage } from "@/runtime/i18n/language"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -16,6 +16,7 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useServerSDK } from "@/runtime/server/client"
 import { ScopedKey } from "@/runtime/server/scope"
 import { useCommand } from "@/shell/commands/command"
+import { usePlatform } from "@/runtime/platform/platform"
 
 const cache = new Map<string, { tab: number; answers: string[][]; custom: string[]; customOn: boolean[] }>()
 
@@ -81,7 +82,9 @@ function Option(props: {
 export const SessionQuestionDock: Component<{ request: FormInfo; onSubmit: () => void }> = (props) => {
   const serverSDK = useServerSDK()
   const language = useLanguage()
+  const showToast = useToast()
   const command = useCommand()
+  const platform = usePlatform()
   const cacheKey = ScopedKey.from(serverSDK.scope, props.request.id)
 
   const questions = createMemo(() =>
@@ -96,7 +99,7 @@ export const SessionQuestionDock: Component<{ request: FormInfo; onSubmit: () =>
 
   const total = createMemo(() => questions().length)
 
-  const cached = cache.get(cacheKey)
+  const cached = platform.temporary ? undefined : cache.get(cacheKey)
 
   const [store, setStore] = createStore({
     tab: cached?.tab ?? 0,
@@ -254,7 +257,7 @@ export const SessionQuestionDock: Component<{ request: FormInfo; onSubmit: () =>
   onCleanup(() => {
     if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
 
-    if (replied) return
+    if (replied || platform.temporary) return
     cache.set(cacheKey, {
       tab: store.tab,
       answers: store.answers.map((a) => (a ? [...a] : [])),

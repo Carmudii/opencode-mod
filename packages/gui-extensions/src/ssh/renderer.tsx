@@ -1,4 +1,4 @@
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { createMemo, createRoot, lazy, onCleanup, Suspense, type JSX } from "solid-js"
 import { Command, createKeyed, MenuItem, onIdle, Server, Style, type ServerEntry, type Setup } from "../sdk"
 import type { SshConfig, SshItem } from "./contract"
@@ -10,6 +10,8 @@ import { createSshController } from "./state"
 const loadDialog = () => import("./dialog")
 
 const setup: Setup<typeof definition> = (ctx) => {
+  const showToast = useShowToast()
+
   // SSH lives in the desktop main process.
   if (ctx.build.platform !== "desktop") return
   const router = ctx.router

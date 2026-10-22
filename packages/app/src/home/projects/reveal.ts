@@ -4,10 +4,11 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { errorMessage } from "@/shell/layout/helpers"
 import type { LocalProject } from "@/shell/state/layout"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 
 export function useRevealProject() {
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
 
   const available = (conn: ServerConnection.Any) =>

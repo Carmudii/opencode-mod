@@ -1,10 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { tabKey } from "../utils/app"
+import { selectSession } from "../utils/session-navigation"
 import { fileDiff, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 
 test("review and terminal follow the session tab and stay mounted", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
+  // Leave room for the chat navigation and split review minimum without clamping either stored chat width.
+  await page.setViewportSize({ width: 1800, height: 900 })
   const a = { id: "ses_side_a", title: "Alpha session" }
   const b = { id: "ses_side_b", title: "Beta session" }
 
@@ -26,9 +28,9 @@ test("review and terminal follow the session tab and stay mounted", async ({ pag
   const terminal = page.locator('[data-component="terminal"]')
   const terminalPanel = page.locator('[data-component="terminal-panel"]')
 
-  const switchTab = async (title: string) => {
-    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
-    await expectSessionTitle(page, title)
+  const switchSession = async (session: { id: string; title: string }) => {
+    await selectSession(page, session)
+    await expectSessionTitle(page, session.title)
   }
 
   const transition = () => chat.evaluate((element) => getComputedStyle(element).transitionDuration)
@@ -45,7 +47,7 @@ test("review and terminal follow the session tab and stay mounted", async ({ pag
   await mark(review)
   await mark(terminal)
 
-  await switchTab(b.title)
+  await switchSession(b)
   await expect(review).toBeHidden()
   await expect(terminal).toBeHidden()
   await expect(terminalPanel).toHaveAttribute("data-size-animated", "false")
@@ -59,7 +61,7 @@ test("review and terminal follow the session tab and stay mounted", async ({ pag
   await expect(chat).toHaveCSS("width", "520px")
   await expect(terminalPanel).toHaveCSS("height", "180px")
 
-  await switchTab(a.title)
+  await switchSession(a)
   await expect(review).toBeVisible()
   await expect(terminal).toBeVisible()
   await expect(chat).toHaveCSS("width", "580px")
@@ -226,17 +228,19 @@ test("terminal stacks under review by default and spans the bottom when configur
   await expect
     .poll(() =>
       page.evaluate(() => {
+        const main = document.querySelector("main")?.getBoundingClientRect()
         const review = document.querySelector("#review-panel")?.getBoundingClientRect()
         const terminal = document.querySelector("#terminal-panel")?.getBoundingClientRect()
         const sidebar = document.querySelector('#review-panel [data-slot="session-review-v2-sidebar"]')
 
         // The side region appears before its lazy review content after reload.
-        if (!review || !terminal || !sidebar) return false
+        if (!main || !review || !terminal || !sidebar) return false
         const gap = terminal.top - review.bottom
 
+        // The bottom dock spans the session area beside the persistent chat navigation.
         return (
-          terminal.left <= 9 &&
-          terminal.right >= window.innerWidth - 9 &&
+          Math.abs(terminal.left - main.left) <= 9 &&
+          Math.abs(terminal.right - main.right) <= 9 &&
           gap >= 7 &&
           gap <= 9 &&
           sidebar.getBoundingClientRect().width >= 240

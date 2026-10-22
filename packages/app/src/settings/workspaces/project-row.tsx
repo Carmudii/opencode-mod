@@ -9,7 +9,7 @@ import type { LocalProject } from "@/shell/state/layout"
 import { displayName } from "@opencode/ui/project-avatar"
 import { errorMessage } from "@/shell/layout/helpers"
 import { ProjectIcon } from "@/shell/layout/project-icon"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { ProjectOptions } from "./project-options"
 
 export function SettingsProjectRow(props: {
@@ -18,6 +18,7 @@ export function SettingsProjectRow(props: {
   onOpen: (project: LocalProject) => void
 }) {
   const language = useLanguage()
+  const showToast = useToast()
   const global = useGlobal()
 
   const [store, setStore] = createStore({

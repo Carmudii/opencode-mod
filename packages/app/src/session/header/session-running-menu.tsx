@@ -12,7 +12,7 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import { useOpenSessionRoute } from "@/session/session-identity-header"
 import { errorMessage } from "@/shell/layout/helpers"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { SessionWorkingIndicator } from "./session-working-indicator"
 
 const neutral = "light-dark(var(--v2-text-text-base), #ffffff)"
@@ -36,6 +36,7 @@ export function SessionRunningMenu(props: {
   title?: string
 }) {
   const language = useLanguage()
+  const showToast = useToast()
   const openRoute = useOpenSessionRoute()
   const server = useServer()
   const sdk = useServerSDK()

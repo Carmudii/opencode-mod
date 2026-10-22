@@ -2,7 +2,7 @@ import { For, Show, createMemo, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { Button } from "@opencode/ui/button"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import fuzzysort from "fuzzysort"
 import {
   DEFAULT_PALETTE_KEYBIND,
@@ -245,6 +245,7 @@ export function createKeybindSettingsController(
   },
   language: Pick<LanguageContext, "locale" | "t"> = useLanguage(),
 ) {
+  const showToast = useToast()
   const [store, setStore] = createStore({ active: null as string | null })
   const overrides = createMemo(() => keybinds(input.settings.current.keybinds))
 

@@ -4,6 +4,7 @@ import { CurrentSessionProviders } from "../storybook/current-session-story"
 import { editThenTestDocument, reviewDiffs } from "../storybook/current-session-fixtures"
 import { File } from "./file"
 import { SessionReview, type SessionReviewComment } from "./session-review"
+import { SessionReviewFilePreviewV2 } from "../v2/components/session-review-file-preview-v2"
 
 function ReviewStory(props: { split?: boolean }) {
   return (
@@ -49,7 +50,7 @@ export const UnifiedDark = {
 }
 
 function InteractiveCommentsStory() {
-  const [state, setState] = createStore({ comments: [] as SessionReviewComment[] })
+  const [state, setState] = createStore<{ comments: SessionReviewComment[] }>({ comments: [] })
   const file = "src/review.ts"
 
   const diffs = [
@@ -81,6 +82,45 @@ function InteractiveCommentsStory() {
 }
 
 export const InteractiveComments = { render: () => <InteractiveCommentsStory /> }
+
+export const PanelComments = {
+  args: { split: false },
+  render: (args: { split: boolean }) => {
+    const [state, setState] = createStore<{ comments: SessionReviewComment[]; refreshed: boolean }>({
+      comments: [],
+      refreshed: false,
+    })
+
+    const file = "src/review.ts"
+    const before = "export const first = 1\nexport const value = 'before'\nexport const last = 3\n"
+    const after = "export const first = 1\nexport const value = 'after'\nexport const last = 3\n"
+
+    return (
+      <CurrentSessionProviders document={editThenTestDocument}>
+        <div class="mx-auto h-full w-full max-w-[1100px] overflow-auto bg-background-base">
+          <button type="button" onClick={() => setState("refreshed", true)}>
+            Refresh diff
+          </button>
+          <SessionReviewFilePreviewV2
+            file={file}
+            diff={{
+              file,
+              before,
+              after: state.refreshed ? `${after}// Refreshed\n` : after,
+              additions: state.refreshed ? 2 : 1,
+              deletions: 1,
+            }}
+            diffStyle={args.split ? "split" : "unified"}
+            comments={state.comments}
+            onLineComment={(comment) =>
+              setState("comments", (comments) => [...comments, { id: `comment-${comments.length + 1}`, ...comment }])
+            }
+          />
+        </div>
+      </CurrentSessionProviders>
+    )
+  },
+}
 
 const gitDiffs = [
   {

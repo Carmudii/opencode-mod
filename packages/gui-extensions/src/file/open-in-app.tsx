@@ -5,7 +5,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { Spinner } from "@opencode/ui/spinner"
 import { SplitButton, SplitButtonAction, SplitButtonMenuTrigger } from "@opencode/ui/split-button"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createLatest, useExtension, type Context, type OS, type MountedSession, type SessionScreen } from "../sdk"
 import type { OpenApp } from "./apps"
@@ -60,7 +60,7 @@ function fileManagerApp(os: OS) {
 }
 
 // A rejection's reason: usually an Error, else whatever the platform rejected with.
-const showRequestError = (ctx: Context, err: Error | string) => {
+const showRequestError = (ctx: Context, err: Error | string, showToast: ReturnType<typeof useShowToast>) => {
   showToast({
     variant: "error",
     title: ctx.t("common.requestFailed"),
@@ -69,6 +69,7 @@ const showRequestError = (ctx: Context, err: Error | string) => {
 }
 
 export function useOpenInApp(input: { session: MountedSession; path: () => string; request?: OpenRequest }) {
+  const showToast = useShowToast()
   const ctx = useExtension()
   const desktop = ctx.desktop
   const shared = useShared()
@@ -147,7 +148,7 @@ export function useOpenInApp(input: { session: MountedSession; path: () => strin
         : desktop.launch(target, openWith)
 
     launched
-      .catch((err) => showRequestError(ctx, err))
+      .catch((err) => showRequestError(ctx, err, showToast))
       .finally(() => {
         request.set(undefined)
       })
@@ -168,7 +169,7 @@ export function useOpenInApp(input: { session: MountedSession; path: () => strin
           description: target,
         })
       })
-      .catch((err) => showRequestError(ctx, err))
+      .catch((err) => showRequestError(ctx, err, showToast))
   }
 
   return {

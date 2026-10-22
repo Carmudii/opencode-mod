@@ -187,7 +187,7 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && !isContextOverflowFailure(llmFailure)
+          llmFailure && llmError && !isContextOverflowFailure(llmFailure) && !isPayloadTooLarge(llmFailure)
             ? yield* restore(
                 input.retry(
                   llmFailure,
@@ -287,6 +287,10 @@ export const make = Effect.gen(function* () {
 
   return { attempt }
 })
+
+/** Retrying cannot reduce the payload, and summary compaction can discard unseen images. */
+const isPayloadTooLarge = (failure: AIError) =>
+  failure.reason._tag === "InvalidRequest" && failure.reason.classification === "payload-too-large"
 
 const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"

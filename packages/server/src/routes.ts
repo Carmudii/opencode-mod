@@ -32,9 +32,10 @@ import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Workspace } from "@opencode/core/workspace"
 import { Watcher } from "@opencode/core/filesystem/watcher"
-import { HttpRouter } from "effect/http"
+import { HttpRouter, HttpServer } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
-import { Context, Effect, Layer, Option } from "effect"
+import { Context, Effect, Layer, Option, Scope } from "effect"
+import { ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Api } from "./api"
 import { ServerAuth } from "./auth"
 import { CorsConfig } from "./cors"
@@ -47,6 +48,7 @@ import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { ServerInfo } from "./server-info"
+import { Temporary } from "./temporary"
 import type { ServerOptions } from "./options"
 
 const applicationServiceNodes = [
@@ -112,6 +114,7 @@ function makeRoutes<AuthError, AuthServices>(
   // Runtime-profile replacements (e.g. workerd) applied after the standard set, so later entries win.
   overrides: LayerNode.Replacements,
   instances?: InstanceNode,
+  temporary = true,
 ) {
   const standard: LayerNode.Replacements = [
     Database.node.replace(Database.configured(options.database)),
@@ -162,6 +165,37 @@ function makeRoutes<AuthError, AuthServices>(
   return serviceLayer.pipe(
     Layer.flatMap((context) => {
       const services = Layer.succeedContext(context)
+      const child: Temporary.ChildFactory = (replacements) =>
+        Effect.gen(function* () {
+          // A fresh memo map prevents sharing host-global mutable services with the parent or another lease.
+          const context = yield* Layer.buildWithMemoMap(
+            makeRoutes(
+              ServerAuth.Config.configLayer({ password: Option.none() }),
+              { ...options, password: undefined, database: { path: ":memory:" }, events: { persist: false }, pty: {} },
+              () => [],
+              [
+                ...overrides,
+                ...replacements,
+                Database.node.replace(Database.configured({ path: ":memory:" })),
+                Bus.node.replace(Bus.configured({ persist: false })),
+                PersistentPty.node.replace(PersistentPty.configured({})),
+              ],
+              instances,
+              false,
+            ).pipe(Layer.provide(HttpServer.layerServices)),
+            Layer.makeMemoMapUnsafe(),
+            yield* Scope.Scope,
+          )
+          yield* Context.get(context, Database.Service).db.run("PRAGMA temp_store = MEMORY").pipe(Effect.orDie)
+          const pty = Context.get(context, PersistentPty.Service)
+          yield* Effect.addFinalizer(() => pty.shutdown().pipe(Effect.orDie))
+          return Context.get(context, HttpRouter.HttpRouter).asHttpEffect().pipe(Effect.provideContext(context))
+        }).pipe(
+          Effect.mapError(
+            () => new ServiceUnavailableError({ service: "temporary", message: "Temporary backend could not start" }),
+          ),
+        )
+      const leases = temporary ? Temporary.layer(child).pipe(Layer.provide(services)) : Temporary.disabled
       const requestServices = Layer.merge(
         Layer.succeedContext(
           Context.pick(
@@ -175,19 +209,20 @@ function makeRoutes<AuthError, AuthServices>(
         ),
         ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
       )
-      const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+      const api = Layer.merge(HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }), Temporary.routes).pipe(
         Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
+        Layer.provide(leases),
         Layer.provide(formLocationLayer),
         Layer.provide(sessionLocationLayer),
         Layer.provide(layer),
-        Layer.provide(authorizationLayer),
+        Layer.provide(temporary ? authorizationLayer : Temporary.authorizationLayer),
         Layer.provide(schemaErrorLayer),
         Layer.provide(auth),
         HttpRouter.provideRequest(requestServices),
         Layer.provideMerge(services),
         Layer.provideMerge(HttpRouter.layer),
       )
-      return Layer.merge(api, V1Migration.layer.pipe(Layer.provide(services)))
+      return temporary ? Layer.merge(api, V1Migration.layer.pipe(Layer.provide(services))) : api
     }),
   )
 }

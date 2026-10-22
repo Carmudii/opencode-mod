@@ -159,7 +159,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
       : undefined
 
   return (
-    <div class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}>
+    <div data-component="composer-host" class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}>
       <input
         ref={props.controller.setFileInput}
         type="file"
@@ -296,6 +296,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           />
           <Show when={!props.controller.value()}>
             <div
+              data-slot="composer-placeholder"
               dir={state.mode === "normal" ? "auto" : "ltr"}
               class="pointer-events-none absolute inset-x-0 top-0 px-4 pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
               classList={{ "font-mono!": state.mode === "shell" }}
@@ -309,8 +310,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </Show>
         </ScrollView>
 
-        <div class="flex h-11 items-center px-2">
+        <div data-slot="composer-toolbar" class="flex h-11 items-center px-2">
           <div
+            data-slot="composer-attach-control"
             class="flex shrink-0 items-center"
             aria-hidden={state.mode === "shell"}
             inert={state.mode === "shell" ? true : undefined}
@@ -353,7 +355,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 )}
               </Show>
               <Show when={props.modelControlsVisible ?? true}>
-                {props.modelControl}
+                <div data-slot="composer-model-control" class="contents">
+                  {props.modelControl}
+                </div>
                 <Show when={view.variant} keyed>
                   {(control) => (
                     <Show when={control.options().length > 1}>

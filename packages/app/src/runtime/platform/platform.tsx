@@ -32,6 +32,15 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  /** This window keeps chat state in memory and must not synchronize it with persistent windows. */
+  temporary?: boolean
+
+  /** Whether this app scope owns document input while a temporary chat is open. */
+  active?: Accessor<boolean>
+
+  /** End this temporary namespace and discard its in-memory history before returning to the regular draft. */
+  closeTemporary?(): Promise<void>
+
   /** App version */
   version?: string
 

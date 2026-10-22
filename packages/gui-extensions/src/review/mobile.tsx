@@ -1,10 +1,12 @@
 import { onCleanup, Show } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { SessionReview } from "@opencode/session-ui/session-review"
-import { createKeyed, useExtension, type MountedSession } from "../sdk"
+import { createKeyed, Style, useExtension, type MountedSession } from "../sdk"
 import type Review from "./index"
 import type { ReviewModel } from "./model"
 import { ReviewEmpty, ReviewTitle } from "./parts"
+import { GitWorkspaceButton } from "./git-toolbar"
+import appearance from "./appearance.css?inline"
 
 type ScrollState = {
   scroll?: HTMLDivElement
@@ -18,9 +20,13 @@ export default function SessionMobileReview(props: { review: ReviewModel; sessio
   const ctx = useExtension<typeof Review>()
   const links = ctx.links
   const mobileDiff = ctx.stores.mobileDiff
+  ctx.add(Style, appearance)
 
   return (
-    <div class="relative h-full overflow-hidden">
+    <div class="review-surface review-mobile relative h-full overflow-hidden">
+      <div class="review-mobile-tools">
+        <GitWorkspaceButton review={props.review} />
+      </div>
       <Show when={!props.review.deferRender()}>
         <SessionReviewTab
           review={props.review}

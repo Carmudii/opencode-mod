@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { REMOTE_SERVER, SERVER, expectPath, project, seed, session, sessionHref, type TabSeed } from "../utils/app"
 import { mockServers, type MockServerConfig } from "../utils/mock-server"
+import { openChatNavigation, selectSession } from "../utils/session-navigation"
 import { expectSessionTitle } from "../utils/waits"
 
 const directoryA = "C:/server-a"
@@ -140,6 +141,7 @@ test("settings opened from a remote session sweep every server and keep the remo
   await settings.getByRole("button", { name: "Back to app" }).click()
   await expect(settings).toBeHidden()
   await expectPath(page, sessionHref(sessionB.id, REMOTE_SERVER))
+  await expectSessionTitle(page, sessionB.title)
   await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toContainText(sessionB.title)
   await page.keyboard.press("Control+]")
   await expect(page).toHaveURL("/settings")
@@ -157,7 +159,12 @@ test("auto-accept responds for an unfocused server session and its child", async
   await view.listed(SERVER, directoryA)
   await page.keyboard.press("Escape")
 
-  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionB.id, REMOTE_SERVER)}"])`).click()
+  const navigation = await openChatNavigation(page)
+  await navigation
+    .getByRole("button")
+    .filter({ has: page.getByText(new URL(REMOTE_SERVER).host, { exact: true }) })
+    .click()
+  await selectSession(page, sessionB, { server: REMOTE_SERVER })
   await expectSessionTitle(page, sessionB.title)
   await view.transport.waitForConnection()
 

@@ -23,7 +23,7 @@ import { pathKey } from "@/workspaces/path-key"
 import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "@/session/commands/export"
 import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { archiveHomeSession } from "./archive"
 import type { HomeController } from "../model"
 import { buildHomeSessionRecords, homeProjectForSession, homeSessionLocation, type HomeSessionRecord } from "./records"
@@ -41,11 +41,12 @@ export type HomeSessionGroup = {
 
 export type OpenSessionOptions = { background?: boolean }
 
-export function createHomeSessionsController(home: HomeController) {
+export function createHomeSessionsController(home: HomeController, shortcuts: Accessor<boolean> = () => true) {
   const tabs = useTabs()
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
   const queryClient = useQueryClient()
 
@@ -145,39 +146,43 @@ export function createHomeSessionsController(home: HomeController) {
       })
   })
 
-  command.register("home.palette", () => [
-    {
-      id: "command.palette",
-      title: language.t("command.palette"),
-      hidden: true,
-      onSelect: async () => {
-        const conn = home.server.focused()
+  command.register("home.palette", () =>
+    shortcuts()
+      ? [
+          {
+            id: "command.palette",
+            title: language.t("command.palette"),
+            hidden: true,
+            onSelect: async () => {
+              const conn = home.server.focused()
 
-        if (!conn) return
-        const ctx = home.server.focusedContext()
+              if (!conn) return
+              const ctx = home.server.focusedContext()
 
-        if (!ctx) return
-        const { HomeCommandPalette } = await import("./command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              const directory = entry.project?.worktree ?? entry.directory
-              ctx.projects.open(directory)
-              ctx.projects.touch(directory)
-              void startTransition(() => {
-                const tab = tabs.addSessionTab({ server, sessionId: sessionID })
-                tabs.select(tab)
-              })
-            }}
-          />
-        ))
-      },
-    },
-  ])
+              if (!ctx) return
+              const { HomeCommandPalette } = await import("./command-palette")
+              void dialog.show(() => (
+                <HomeCommandPalette
+                  server={conn}
+                  onSelectSession={(entry) => {
+                    if (!entry.sessionID || !entry.directory || !entry.server) return
+                    const sessionID = entry.sessionID
+                    const server = entry.server
+                    const directory = entry.project?.worktree ?? entry.directory
+                    ctx.projects.open(directory)
+                    ctx.projects.touch(directory)
+                    void startTransition(() => {
+                      const tab = tabs.addSessionTab({ server, sessionId: sessionID })
+                      tabs.select(tab)
+                    })
+                  }}
+                />
+              ))
+            },
+          },
+        ]
+      : [],
+  )
 
   const rename = async (server: ServerConnection.Key, session: SessionInfo, title: string) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
@@ -408,7 +413,10 @@ function groupSessions(records: HomeSessionRecord[], language: ReturnType<typeof
   const now = new Date()
   const today = localDay(now)
   const yesterday = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
-  const day = (record: HomeSessionRecord) => localDay(new Date(record.session.time.updated ?? record.session.time.created))
+
+  const day = (record: HomeSessionRecord) =>
+    localDay(new Date(record.session.time.updated ?? record.session.time.created))
+
   const todaySessions = records.filter((record) => day(record) === today)
   const yesterdaySessions = records.filter((record) => day(record) === yesterday)
   const olderSessions = records.filter((record) => day(record) !== today && day(record) !== yesterday)

@@ -28,6 +28,7 @@ import { createMediaQuery } from "@solid-primitives/media"
 import type { createTimelineProjection } from "./projection"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
 import { filterVirtualIndexes } from "./virtual-items"
+import { usePlatform } from "@/runtime/platform/platform"
 
 const fallbackItemSize = 60
 
@@ -92,11 +93,13 @@ type ViewProps = {
 
 export function createTimelineVirtualizer(input: Input) {
   const language = useLanguage()
+  const platform = usePlatform()
   const active = () => input.active?.() !== false
   const isDesktop = createMediaQuery("(min-width: 768px)")
-  const topOffset = () => (input.showHeader() ? 64 : isDesktop() ? 0 : 16)
+  const inlineHeader = () => platform.platform !== "web" && input.showHeader()
+  const topOffset = () => (inlineHeader() ? 64 : isDesktop() ? 0 : 16)
   const ownerSessionKey = input.sessionKey()
-  const entry = cache.get(ownerSessionKey)
+  const entry = platform.temporary ? undefined : cache.get(ownerSessionKey)
   const cached = entry?.presentationKey === input.presentationKey?.() ? entry : undefined
   const initialMeasurements = cached?.measurements
   const coldBottomMount = !initialMeasurements?.length && input.pinned()
@@ -886,10 +889,11 @@ export function createTimelineVirtualizer(input: Input) {
           onScroll={handleListScroll}
           onClick={input.onSelectionInteraction}
           class="relative min-w-0 w-full h-full"
-          style={{ "--sticky-accordion-top": input.showHeader() ? "48px" : "0px" }}
+          style={{ "--sticky-accordion-top": inlineHeader() ? "48px" : "0px" }}
         >
-          <Show when={input.showHeader()} fallback={<div aria-hidden="true" class="h-4 md:hidden" />}>
-            {props.header}
+          <Show when={input.showHeader()}>{props.header}</Show>
+          <Show when={!inlineHeader()}>
+            <div aria-hidden="true" class="h-4 md:hidden" />
           </Show>
           <div
             data-timeline-virtual-content
@@ -921,12 +925,14 @@ export function createTimelineVirtualizer(input: Input) {
 
   onCleanup(() => {
     cache.delete(ownerSessionKey)
-    cache.set(ownerSessionKey, {
-      measurements: virtualizer.takeSnapshot(),
-      toolOpen: { ...toolOpen },
-      patchGroupKeys,
-      presentationKey: input.presentationKey?.(),
-    })
+
+    if (!platform.temporary)
+      cache.set(ownerSessionKey, {
+        measurements: virtualizer.takeSnapshot(),
+        toolOpen: { ...toolOpen },
+        patchGroupKeys,
+        presentationKey: input.presentationKey?.(),
+      })
 
     while (cache.size > 16) cache.delete(cache.keys().next().value!)
     coldPending = false

@@ -5,6 +5,7 @@ import { expected, messages } from "../utils/markdown-sessions"
 import { expectPath, seed, sessionHref, type SeedInput } from "../utils/app"
 import type { MockServerConfig } from "../utils/mock-server"
 import { fixture, installTimelineSettings, mockStressTimeline } from "../utils/session-fixture"
+import { selectSession } from "../utils/session-navigation"
 
 test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" })
 
@@ -76,17 +77,17 @@ test("paints cold and warm session tabs at the latest message", async ({ page })
 
   // Cold: the first painted frame of the destination is already at its tail.
   const cold = await sampleTabPaint(page, fixture.targetID)
-  await tab(page, fixture.targetID).click()
+  await switchSession(page, fixture.targetID)
   const coldPaint = await cold.firstPaint()
   expect(coldPaint.last).toBe(true)
   expect(Math.abs(coldPaint.bottomError ?? Infinity)).toBeLessThanOrEqual(1)
   await expectAtTail(page, fixture.expected.targetMessageIDs.at(-1)!)
 
   // Warm: the cached view paints at its tail without replacing a node it painted first.
-  await tab(page, fixture.sourceID).click()
+  await switchSession(page, fixture.sourceID)
   await expectAtTail(page, fixture.expected.sourceMessageIDs.at(-1)!)
   const warm = await sampleTabPaint(page, fixture.targetID)
-  await tab(page, fixture.targetID).click()
+  await switchSession(page, fixture.targetID)
   const warmPaint = await warm.firstPaint()
   expect(warmPaint.last).toBe(true)
   expect(Math.abs(warmPaint.bottomError ?? Infinity)).toBeLessThanOrEqual(1)
@@ -153,9 +154,9 @@ test("recovers from a failed cold history load when another session is selected"
   )
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
-  await tab(page, fixture.targetID).click()
+  await switchSession(page, fixture.targetID)
   await expect(page.getByRole("heading", { name: "Something went wrong", exact: true })).toBeVisible()
-  await tab(page, fixture.sourceID).click()
+  await switchSession(page, fixture.sourceID)
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
   await expect(page.getByRole("heading", { name: "Something went wrong", exact: true })).toHaveCount(0)
 })
@@ -164,16 +165,16 @@ test("focuses Find in the selected cached timeline", async ({ page }) => {
   await openTabs(page, { pageMessages: placeholderHistory })
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
-  await tab(page, fixture.targetID).click()
+  await switchSession(page, fixture.targetID)
   await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
-  await tab(page, fixture.sourceID).click()
+  await switchSession(page, fixture.sourceID)
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
   await page.keyboard.press("ControlOrMeta+f")
   const search = page.locator('[data-component="timeline-search-bar"] input')
   await expect(search).toBeFocused()
   await page.keyboard.type("History")
   await expect(search).toHaveValue("History")
-  await tab(page, fixture.targetID).click()
+  await switchSession(page, fixture.targetID)
   await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
   await page.keyboard.press("ControlOrMeta+f")
   await expect(search).toBeFocused()
@@ -250,11 +251,11 @@ test("disposes the old workspace's shell while destination history is loading", 
   const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
 
   try {
-    await tab(page, fixture.targetID).click()
+    await switchSession(page, fixture.targetID)
     await requested.promise
-    await expect(page.locator("[data-session-title]")).toHaveText(fixture.expected.targetTitle)
+    await expect(page.locator('header [data-slot="web-route-title"]')).toHaveText(fixture.expected.targetTitle)
     output.text += "Output after returning\n"
-    await tab(page, fixture.sourceID).click()
+    await switchSession(page, fixture.sourceID)
     await expect(shell.locator('[data-slot="bash-result"]')).toContainText("Output after returning")
     expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
     expect(reads.length).toBeGreaterThan(1)
@@ -308,7 +309,7 @@ test("waits for the requested session's history before constructing its cold tim
   await expectAtTail(page, fixture.expected.sourceMessageIDs.at(-1)!)
 
   try {
-    await tab(page, fixture.targetID).click()
+    await switchSession(page, fixture.targetID)
     await requested.promise
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(0)
     release.resolve()
@@ -384,7 +385,7 @@ for (const grouped of [true, false]) {
     await expect(shell.locator('[data-slot="bash-result"]')).toHaveText(`Output for ${fixture.sourceID}`)
     const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
 
-    await tab(page, fixture.targetID).click()
+    await switchSession(page, fixture.targetID)
     await expect(page.getByText(`Answer for ${fixture.targetID}`, { exact: true })).toBeVisible()
     await expect(shell).toHaveCount(0)
     expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
@@ -412,7 +413,7 @@ for (const grouped of [true, false]) {
     await expectPath(page, sessionHref(fixture.targetID))
     await expect(page.getByText(`Answer for ${fixture.targetID}`, { exact: true })).toBeVisible()
     await page.setViewportSize({ width: 900, height: 650 })
-    await tab(page, fixture.sourceID).click()
+    await switchSession(page, fixture.sourceID)
     await expect(page.getByText("Updated while inactive", { exact: true })).toBeVisible()
     await expect(trigger).toHaveAttribute("aria-expanded", "true")
     await expect(shell.locator('[data-slot="bash-result"]')).toHaveText(`Output for ${fixture.sourceID}`)
@@ -441,11 +442,14 @@ function placeholderHistory(id: string) {
   }
 }
 
-function tab(page: Page, sessionID: string) {
-  return page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`)
+function switchSession(page: Page, sessionID: string) {
+  return selectSession(page, {
+    id: sessionID,
+    title: sessionID === fixture.sourceID ? fixture.expected.sourceTitle : fixture.expected.targetTitle,
+  })
 }
 
-// The source and target sessions open as titlebar tabs of one expanded project.
+// Retain both sessions in the tab store and navigate through their sidebar history rows.
 async function openTabs(page: Page, input: Partial<MockServerConfig>, extra: SeedInput = {}) {
   const mock = await mockStressTimeline(page, input)
   await seed(page, {

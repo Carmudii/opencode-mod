@@ -2,6 +2,50 @@
   user-select: none;
 }
 
+.web-shell [data-slot="titlebar-v2"] {
+  background: var(--web-chat-background, var(--v2-background-bg-base));
+}
+
+.web-titlebar-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  inline-size: 100%;
+  block-size: 52px;
+  padding-inline: 16px;
+}
+
+.web-route-title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--v2-text-text-strong);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 530;
+}
+
+.web-titlebar-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 767px) {
+  .web-titlebar-content {
+    padding-inline: 8px;
+  }
+
+  .web-route-title {
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
 [data-slot="vertical-tabs-sidebar"] [data-slot="vertical-tabs"] {
   display: flex;
   flex: 1;

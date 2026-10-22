@@ -4,7 +4,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
 import { type ServerHealth } from "@/runtime/server/health"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { useExtensionServers } from "@/runtime/extension/servers"
 
 export function sortServerConnections(input: {
@@ -35,6 +35,7 @@ export function useServerActionsController() {
   const extensions = useExtensionServers()
   const tabs = useTabs()
   const language = useLanguage()
+  const showToast = useToast()
 
   const remove = async (key: ServerConnection.Key) => {
     try {

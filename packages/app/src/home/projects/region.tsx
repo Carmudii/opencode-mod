@@ -6,10 +6,12 @@ export function HomeProjects(props: {
   projects: HomeProjectsController
   scroll: HomeScrollController
   dropdown?: boolean
+  compact?: boolean
 }) {
   return (
     <HomeProjectsView
       dropdown={props.dropdown}
+      compact={props.compact}
       language={props.projects.copy.language}
       servers={props.projects.server.list()}
       projects={props.projects.project.list()}

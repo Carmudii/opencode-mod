@@ -1,5 +1,6 @@
 import { createMemo, lazy, on, onCleanup, Suspense } from "solid-js"
-import { Command, createKeyed, onIdle, Panel, type Setup } from "../sdk"
+import { bindExtension, Command, createKeyed, onIdle, Panel, type Setup } from "../sdk"
+import { PersistentTerminals } from "./contract"
 import type Terminal from "./index"
 import { createTerminalModel, type TerminalWorkspace } from "./model"
 
@@ -9,6 +10,16 @@ const setup: Setup<typeof Terminal> = (ctx) => {
   const sessions = ctx.sessions
   const layout = ctx.layout
   const model = createTerminalModel({ storage: ctx.storage, sessions })
+  const PersistentTerminal = lazy(() => import("./persistent"))
+
+  ctx.provide(PersistentTerminals, {
+    list: (server, sessionID) => server.client.experimental.persistentPty.list({ sessionID }),
+    View: bindExtension((props) => (
+      <Suspense fallback={<div role="status">{ctx.t("loading")}</div>}>
+        <PersistentTerminal {...props} ghostty={model.ghostty} />
+      </Suspense>
+    )),
+  })
 
   onCleanup(model.dispose)
   // The host withdraws the listener with the extension.

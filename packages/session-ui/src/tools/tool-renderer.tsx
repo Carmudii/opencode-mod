@@ -1402,16 +1402,19 @@ export function ToolDisplay(
                   onOpenChange={props.onOpenChange}
                   subtitle={taskSubtitle() ?? errorSubtitle()}
                   href={taskHref()}
-                  onSubtitleClick={(event) => {
-                    if (!data.navigateToSession) return
+                  onSubtitleClick={
+                    taskId() && data.navigateToSession
+                      ? (event) => {
+                          if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+                            return
+                          const id = taskId()
 
-                    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                    const id = taskId()
-
-                    if (!id) return
-                    event.preventDefault()
-                    data.navigateToSession(id)
-                  }}
+                          if (!id) return
+                          event.preventDefault()
+                          data.navigateToSession?.(id)
+                        }
+                      : undefined
+                  }
                 />
               )
             }}

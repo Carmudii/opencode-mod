@@ -1,10 +1,40 @@
 import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
+import { createMemoryDraftStore } from "@/runtime/persistence/memory-drafts"
 import type { Platform } from "./platform"
 
-export function createWebPlatform(version: string) {
+export function createWebPlatform(version: string, options: { temporary?: boolean } = {}) {
+  const temporary = options.temporary === true
+  const memory = new Map<string, string>()
+  const abort = temporary ? new AbortController() : undefined
+  const drafts = temporary ? createMemoryDraftStore() : undefined
+
   const platform: Platform = {
     platform: "web",
-    draftStore: createBrowserDraftStore(),
+    temporary,
+    storage: temporary
+      ? (name = "default") => ({
+          getItem: (key) => memory.get(JSON.stringify([name, key])) ?? null,
+          setItem: (key, value) => {
+            if (abort?.signal.aborted) return
+            memory.set(JSON.stringify([name, key]), value)
+          },
+          removeItem: (key) => {
+            memory.delete(JSON.stringify([name, key]))
+          },
+        })
+      : undefined,
+    draftStore: drafts ?? createBrowserDraftStore(),
+    fetch: abort
+      ? Object.assign(
+          async (resource: RequestInfo | URL, init?: RequestInit) => {
+            abort.signal.throwIfAborted()
+            const request = new Request(resource, init)
+
+            return globalThis.fetch(new Request(request, { signal: AbortSignal.any([request.signal, abort.signal]) }))
+          },
+          { preconnect() {} },
+        )
+      : undefined,
     version,
     openExternal(value) {
       if (!URL.canParse(value)) return
@@ -15,6 +45,8 @@ export function createWebPlatform(version: string) {
     },
     restart: async () => window.location.reload(),
     async notify(title, description, onClick) {
+      if (temporary) return
+
       if (!("Notification" in window)) return
 
       const permission =
@@ -42,6 +74,12 @@ export function createWebPlatform(version: string) {
   return {
     platform,
     currentServerUrl: getCurrentServerUrl(),
+    dispose() {
+      if (!abort || abort.signal.aborted) return
+      abort.abort()
+      drafts?.dispose()
+      memory.clear()
+    },
   }
 }
 

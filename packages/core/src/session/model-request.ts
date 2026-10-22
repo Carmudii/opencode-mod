@@ -39,10 +39,6 @@ import { SessionSystemPrompt } from "./system-prompt.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
 
-const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
-const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
-const IMAGE_REMOVED =
-  "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
 const GENERATION_KEYS = new Set(Object.keys(GenerationOptions.fields))
 // Used when the catalog has no output limit for the model.
 const OUTPUT_TOKEN_FALLBACK = 32_000
@@ -155,19 +151,19 @@ const mediaBytes = (media: Media.Asset) => {
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
-  replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
+  replace: (media: { mime: string; name: string | undefined }) => string | undefined,
 ) =>
   messages.map((message) => {
     const content = message.content.map((part) => {
       if (part.type === "media") {
-        const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
+        const text = replace({ mime: part.media.mediaType, name: part.filename })
         return text === undefined ? part : Message.text(text)
       }
       if (part.type !== "tool-result" || part.result.type !== "content") return part
       const result = part.result
       const value = result.value.map((item): Content => {
         if (item.type !== "file") return item
-        const text = replace({ mime: item.mime, name: item.name, bytes: () => Buffer.byteLength(item.uri) })
+        const text = replace({ mime: item.mime, name: item.name })
         return text === undefined ? item : { type: "text", text }
       })
       return value.every((item, index) => item === result.value[index])
@@ -185,34 +181,42 @@ export const unsupportedParts = (
   provider?: string,
 ) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider))
 
-export const boundImages = (messages: LLMRequest["messages"]) => {
-  const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
-  const sizes = messages.flatMap((message) =>
-    message.content.flatMap((part) => {
-      if (part.type === "media") return isImage(part.media.mediaType) ? [mediaBytes(part.media)] : []
-      if (part.type !== "tool-result" || part.result.type !== "content") return []
-      return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && isImage(item.mime) ? [Buffer.byteLength(item.uri)] : [],
-      )
-    }),
-  )
-  // Replay the images in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
-  // A new image then moves the cut only every (trigger - target) bytes instead of on every request, so the replaced
-  // prefix, and with it the provider's prompt cache, stays the same between cuts.
-  let cut = 0
-  let kept = 0
-  for (const size of sizes) {
-    kept += size
-    if (kept <= IMAGE_BYTES_TRIGGER) continue
-    while (kept > IMAGE_BYTES_TARGET) kept -= sizes[cut++]!
-  }
-  if (cut === 0) return messages
+const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
 
-  let index = 0
-  return replaceMedia(messages, (media) => {
-    if (!isImage(media.mime)) return
-    return index++ < cut ? IMAGE_REMOVED : undefined
-  })
+/** Includes remote/provider-referenced images, which carry no inline byte budget. */
+export const hasImages = (messages: LLMRequest["messages"]) =>
+  messages.some((message) =>
+    message.content.some((part) =>
+      part.type === "media"
+        ? isImage(part.media.mediaType)
+        : part.type === "tool-result" &&
+          part.result.type === "content" &&
+          part.result.value.some((item) => item.type === "file" && isImage(item.mime)),
+    ),
+  )
+
+/** Encoded inline image bytes, measured without changing any previously sent history. */
+export const imageBytes = (messages: LLMRequest["messages"]) => {
+  return messages.reduce(
+    (total, message) =>
+      total +
+      message.content.reduce((sum, part) => {
+        if (part.type === "media" && isImage(part.media.mediaType)) return sum + mediaBytes(part.media)
+        if (part.type !== "tool-result" || part.result.type !== "content") return sum
+        return (
+          sum +
+          part.result.value.reduce(
+            (bytes: number, item: Content) =>
+              bytes +
+              (item.type === "file" && isImage(item.mime) && item.uri.startsWith("data:")
+                ? Buffer.byteLength(item.uri)
+                : 0),
+            0,
+          )
+        )
+      }, 0),
+    0,
+  )
 }
 
 type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
@@ -294,7 +298,9 @@ export const layer = Layer.effect(
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         system: shaped.system,
-        messages: boundImages(unsupportedParts(shaped.messages, model.capabilities, model.model.provider)),
+        // Size reduction belongs to compaction. Replacing an earlier image here invalidates
+        // the prefix shared with the previous request, including sparse recurrent-state caches.
+        messages: unsupportedParts(shaped.messages, model.capabilities, model.model.provider),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         generation: Object.keys(generation).length === 0 ? undefined : generation,

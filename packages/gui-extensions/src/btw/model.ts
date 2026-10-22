@@ -1,6 +1,6 @@
 import { batch, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import type { MountedSession, SetupContext } from "../sdk"
 import type Btw from "./index"
 
@@ -12,6 +12,7 @@ const instructions = [
 
 /** One-shot side questions per session, one tab each, stored until the tab closes. */
 export function createBtw(ctx: SetupContext<typeof Btw>) {
+  const showToast = useShowToast()
   const controllers = new Map<string, AbortController>()
   const [requests, setRequests] = createStore<{ pending: string[] }>({ pending: [] })
   const saved = (session: MountedSession) => ctx.stores.chats(session)

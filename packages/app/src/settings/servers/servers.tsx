@@ -6,7 +6,7 @@ import { ServerHealthIndicator } from "@/servers/registry/row"
 import { ExtensionServerRow } from "@/servers/registry/extension-row"
 import { AddServerMenu } from "@/servers/registry/add-menu"
 import { useLanguage } from "@/runtime/i18n/language"
-import { ServerConnection, serverName } from "@/runtime/server/registry"
+import { ServerConnection, serverName, useServers } from "@/runtime/server/registry"
 import { useServerCollectionController } from "@/servers/registry/controller"
 import { DialogServer } from "@/servers/connect/dialog"
 import { SettingsList } from "@/settings/list"
@@ -23,6 +23,7 @@ export const SettingsServerGeneral: Component<{
 }> = (props) => {
   const dialog = useDialog()
   const language = useLanguage()
+  const servers = useServers()
   const controller = useServerCollectionController()
   const health = createMemo(() => controller.collection.health()[props.entry.key])
 
@@ -31,7 +32,7 @@ export const SettingsServerGeneral: Component<{
 
   // An HTTP server that rejects its saved credentials signs in again through the edit dialog.
   const signedOut = (server: ServerConnection.Any) =>
-    server.type === "http" && health()?.unauthorized ? server : undefined
+    servers.canManage && server.type === "http" && health()?.unauthorized ? server : undefined
 
   return (
     <>

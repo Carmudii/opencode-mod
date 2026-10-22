@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opencode-harness2"
+version = "0.1.0"
+description = "Pinned Google Harness2 with isolated upstream and optional OpenCode V2 runtimes"
+requires-python = ">=3.12,<3.14"
+license = "Apache-2.0"
+dependencies = [
+  "harness2 @ git+https://github.com/google-research/harness2.git@1cfe254e8d25b15f37048c3730134686abe60335",
+]
+
+[project.scripts]
+opencode-harness2 = "opencode_harness2.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["opencode_harness2*"]
+
+[tool.setuptools.package-data]
+opencode_harness2 = ["upstream.json"]

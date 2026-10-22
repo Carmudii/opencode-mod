@@ -166,13 +166,19 @@ export async function mockRemoteServer(
   return mock
 }
 
-// Opens Settings from Home (through the Tabs drawer below 800px) and waits until it has focus.
+// Opens Settings from the web sidebar, revealing its drawer when needed, and waits until it has focus.
 export async function openSettings(page: Page, input: WorkspaceInput) {
   const workspace = await mockWorkspace(page, { sessions: [], ...input })
   await page.goto("/")
 
-  if ((page.viewportSize()?.width ?? 1280) < 800) await page.getByRole("button", { name: "Tabs", exact: true }).click()
-  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const settingsButton = page.getByRole("button", { name: "Settings", exact: true })
+  const sidebar = page.getByRole("button", { name: "Open sidebar", exact: true })
+  await expect
+    .poll(async () => (await settingsButton.isVisible()) || (await sidebar.isVisible()), { timeout: APP_READY_TIMEOUT })
+    .toBe(true)
+
+  if (!(await settingsButton.isVisible())) await sidebar.click()
+  await settingsButton.click()
   const settings = page.getByTestId("settings-screen")
   await expect(settings).toBeFocused({ timeout: APP_READY_TIMEOUT })
 

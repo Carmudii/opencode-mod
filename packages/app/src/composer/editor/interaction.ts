@@ -309,7 +309,18 @@ export function createComposerEditor(input: {
 
   const restoreFocus = (cursor = draft.state.cursor ?? promptLength(draft.state.prompt)) => {
     requestAnimationFrame(() => {
-      editor?.focus()
+      if (!editor?.isConnected) return
+
+      const focused = document.activeElement
+      const popup = focused?.closest('[role="menu"], [role="dialog"]')
+
+      // A draft can finish loading after the user opens another control. Its deferred autofocus
+      // must not dismiss that control or escape a dialog's focus trap.
+      if (popup && !popup.contains(editor)) return
+
+      if (focused?.matches('[aria-expanded="true"][aria-haspopup]')) return
+
+      editor.focus()
       setEditorCursor(editor, cursor)
     })
   }

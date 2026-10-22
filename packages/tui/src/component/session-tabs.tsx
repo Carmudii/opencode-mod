@@ -1294,6 +1294,7 @@ function HorizontalSessionTabs(props: {
   const data = props.controller ? undefined : useData()
   const dimensions = useTerminalDimensions()
   const theme = useTheme()
+  const hoverBackground = createMemo(() => tint(theme.background.raised.base, theme.background.raised.high, 0.5))
   const config = useConfig().data
   const animations = () => props.animations ?? config.animations ?? true
   const [addHovered, setAddHovered] = createSignal(false)
@@ -1527,6 +1528,7 @@ function HorizontalSessionTabs(props: {
     <box
       ref={(element) => (strip = element)}
       height={1}
+      backgroundColor={theme.background.raised.base}
       flexShrink={0}
       position="relative"
       flexDirection="row"
@@ -1567,7 +1569,7 @@ function HorizontalSessionTabs(props: {
           const dragged = () => dragging() === tab.sessionID
           const background = createMemo(() => {
             const lifted = (hovered() === tab.sessionID || dragged()) && !selected()
-            const base = lifted ? theme.background.action.primary.hovered : theme.background.base
+            const base = lifted ? hoverBackground() : theme.background.raised.base
             // A dragged tab lifts to full selected elevation while it is held.
             return tint(base, theme.decrease(theme.background.raised.base), dragged() ? 1 : selection())
           })
@@ -1767,7 +1769,7 @@ function HorizontalSessionTabs(props: {
         <text
           width={ADD_TAB_WIDTH}
           fg={addHovered() ? theme.text.base : theme.text.muted}
-          bg={addHovered() ? theme.background.action.primary.hovered : undefined}
+          bg={addHovered() ? hoverBackground() : undefined}
           selectable={false}
           onMouseOver={() => setAddHovered(true)}
           onMouseOut={() => setAddHovered(false)}

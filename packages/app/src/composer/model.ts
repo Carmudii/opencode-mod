@@ -16,7 +16,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { resolveBlobUrl } from "@/runtime/persistence/drafts"
 import { useData, useServer } from "@/runtime/server/current"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { formatServerError } from "@/runtime/server/errors"
 import { Skill } from "@opencode/schema/skill"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
@@ -52,6 +52,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
   const prompt = adapter.state
   let editor: HTMLDivElement | undefined
@@ -367,7 +368,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       picker: platform.openAttachmentPickerDialog,
       directory: () => sdk().directory,
       destination: useAttachmentDestination(adapter.controls),
-      isDialogActive: () => !!dialog.active,
+      isDialogActive: () => platform.active?.() === false || !!dialog.active,
       duplicate: () => showToast({ title: language.t("prompt.toast.attachmentDuplicate.title") }),
       onUploadError: (error) =>
         showToast({
@@ -385,6 +386,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       getPathForFile: platform.getPathForFile,
       onDragCancel: platform.onDragCancel,
       store: platform.draftStore?.putBlob,
+      discardOnCleanup: platform.temporary,
     },
     view: {
       placeholder,

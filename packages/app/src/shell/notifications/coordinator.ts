@@ -1,13 +1,18 @@
 import { onCleanup } from "solid-js"
+import { Option, Schema } from "effect"
 
 const FOCUS_LOCK = "opencode:notification-focus"
 
 const MAX_CLAIMED = 500
 
-export function createNotificationCoordinator() {
+type FocusLease = { pending: boolean; release?: () => void }
+
+type NotificationAction = () => Promise<void | (() => void)> | void
+
+export function createNotificationCoordinator(options: { temporary?: boolean } = {}) {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks
   const claimed = new Set<string>()
-  const focus = { pending: false, release: undefined as (() => void) | undefined }
+  const focus: FocusLease = { pending: false }
 
   const updateFocus = () => {
     if (typeof document === "undefined" || !document.hasFocus()) {
@@ -47,11 +52,11 @@ export function createNotificationCoordinator() {
     })
   }
 
-  const once = async (kind: "sound" | "system", eventID: string, run: () => Promise<unknown> | void) => {
+  const once = async (kind: "sound" | "system", eventID: string, run: NotificationAction) => {
     const key = `${kind}:${eventID}`
 
     const execute = async () => {
-      if (!claim(kind, key, claimed)) return
+      if (!claim(kind, key, claimed, options.temporary)) return
       await run()
     }
 
@@ -60,10 +65,10 @@ export function createNotificationCoordinator() {
   }
 
   return {
-    sound(eventID: string, run: () => Promise<unknown> | void) {
+    sound(eventID: string, run: NotificationAction) {
       return once("sound", eventID, run)
     },
-    system(eventID: string, run: () => Promise<unknown> | void) {
+    system(eventID: string, run: NotificationAction) {
       return once("system", eventID, async () => {
         if (typeof document !== "undefined" && document.hasFocus()) return
 
@@ -77,14 +82,18 @@ export function createNotificationCoordinator() {
   }
 }
 
-function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>) {
+function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>, temporary = false) {
   if (claimed.has(eventID)) return false
 
-  if (typeof localStorage !== "undefined") {
+  if (!temporary && typeof localStorage !== "undefined") {
     try {
       const storageKey = `opencode:notification-${kind}`
-      const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]")
-      const events = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+
+      const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(
+        localStorage.getItem(storageKey) ?? "[]",
+      )
+
+      const events = Option.getOrElse(parsed, () => []).filter(Schema.is(Schema.String))
 
       if (events.includes(eventID)) {
         claimed.add(eventID)

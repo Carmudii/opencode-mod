@@ -1,7 +1,9 @@
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Do not edit generated client files directly.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
-- The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
+- The default branch in this fork is `master`; the initial upstream base is `v2.0.25`.
+- Default new branches and worktrees to `master`, or `origin/master` when the local `master` ref is unavailable, and default pull requests to target `master`. Use another base or target branch when the requester explicitly instructs it.
+- Local `main` ref may not exist; use `master` or `origin/master` for diffs. Fetch reviewed upstream updates through the `upstream` remote.
 
 ## Live TUI Testing
 

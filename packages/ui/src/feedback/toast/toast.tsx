@@ -1,8 +1,9 @@
 import { Toaster, toast, type ToasterProps } from "solid-sonner"
 import { boundToastDescription } from "./description"
 import { isRTL } from "@kobalte/core/i18n"
-import type { ComponentProps, JSX } from "solid-js"
-import { createContext, onCleanup, onMount, splitProps, useContext } from "solid-js"
+import type { ComponentProps, JSX, ParentProps } from "solid-js"
+import { createContext, For, onCleanup, onMount, Show, splitProps, useContext } from "solid-js"
+import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useI18n } from "../../context/i18n"
 import "../../actions/button/button.css"
@@ -11,6 +12,9 @@ import "./toast.css"
 export interface ToastRegionProps extends ToasterProps {}
 
 function ToastRegion(props: ToastRegionProps) {
+  const scope = useToastScope()
+
+  if (scope) return <ScopedToastRegion scope={scope} />
   const i18n = useI18n()
   const [local, rest] = splitProps(props, ["class", "className", "style", "toastOptions", "swipeDirections"])
   onMount(() => {
@@ -107,6 +111,7 @@ function ToastActions(props: ComponentProps<"div">) {
 
 function ToastCloseButton(props: ComponentProps<"button">) {
   const i18n = useI18n()
+  const controls = useToaster()
   const toastId = useContext(ToastContext)
   const [local, rest] = splitProps(props, ["children", "onClick"])
 
@@ -119,7 +124,7 @@ function ToastCloseButton(props: ComponentProps<"button">) {
       onClick={(event) => {
         if (local.onClick instanceof Function) local.onClick(event)
 
-        if (!event.defaultPrevented && toastId !== undefined) toaster.dismiss(toastId)
+        if (!event.defaultPrevented && toastId !== undefined) controls.dismiss(toastId)
       }}
     >
       {local.children ?? <CloseIcon />}
@@ -207,6 +212,160 @@ export interface ToastOptions {
   actions?: ToastAction[]
 }
 
+type ScopedToast = {
+  id: number
+  key?: string
+  options?: ToastOptions
+  render?: (props: { toastId: number }) => JSX.Element
+}
+
+/** A disposable toast owner whose payloads never enter Sonner's process-wide history. */
+export function createToastScope() {
+  const [state, setState] = createStore<{ items: ScopedToast[] }>({ items: [] })
+  const timers = new Map<number, ReturnType<typeof setTimeout>>()
+  let disposed = false
+
+  const dismiss = (id?: number) => {
+    for (const [key, timer] of timers) {
+      if (id !== undefined && key !== id) continue
+      clearTimeout(timer)
+      timers.delete(key)
+    }
+
+    setState("items", (items) => (id === undefined ? [] : items.filter((item) => item.id !== id)))
+
+    return id
+  }
+
+  const add = (item: ScopedToast, options?: { duration?: number; persistent?: boolean }) => {
+    if (disposed) return item.id
+    dismiss(item.id)
+    setState("items", (items) => [...items, item])
+    const duration = options?.persistent ? Infinity : (options?.duration ?? 5000)
+
+    if (Number.isFinite(duration))
+      timers.set(
+        item.id,
+        setTimeout(() => dismiss(item.id), duration),
+      )
+
+    return item.id
+  }
+
+  return {
+    items: () => state.items,
+    showToast(options: ToastOptions | string) {
+      if (disposed) return 0
+      const opts = normalizeToastOptions(options)
+      const key = toastKey(opts)
+      const previous = state.items.find((item) => item.key === key)
+      const id = previous && state.items.at(-1)?.id === previous.id ? previous.id : --toastV2Id
+
+      if (previous) dismiss(previous.id)
+
+      return add({ id, key, options: opts }, opts)
+    },
+    toaster: {
+      show(render: (props: { toastId: number }) => JSX.Element, options?: Parameters<typeof toaster.show>[1]) {
+        if (disposed) return 0
+
+        return add({ id: --toastV2Id, render }, options)
+      },
+      dismiss,
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      dismiss()
+    },
+  }
+}
+
+const ToastScopeContext = createContext<ReturnType<typeof createToastScope>>()
+
+export function ToastScopeProvider(props: ParentProps<{ value?: ReturnType<typeof createToastScope> }>) {
+  return <ToastScopeContext.Provider value={props.value}>{props.children}</ToastScopeContext.Provider>
+}
+
+export function useToastScope() {
+  return useContext(ToastScopeContext)
+}
+
+export function useShowToast() {
+  return useToastScope()?.showToast ?? showToast
+}
+
+export function useToaster() {
+  return useToastScope()?.toaster ?? toaster
+}
+
+function ScopedToastRegion(props: { scope: ReturnType<typeof createToastScope> }) {
+  const i18n = useI18n()
+
+  return (
+    <ol
+      class="toast-v2-region toast-v2-region--scoped"
+      dir={isRTL(i18n.locale()) ? "rtl" : "ltr"}
+      aria-live="polite"
+      aria-relevant="additions text"
+    >
+      <For each={props.scope.items()}>
+        {(item) => (
+          <li class={`toast-v2 toast-v2--${item.options?.variant ?? "default"}`} tabIndex={0}>
+            <Show when={item.options} fallback={<div data-content>{item.render?.({ toastId: item.id })}</div>}>
+              {(options) => (
+                <>
+                  <Show when={options().icon}>
+                    {(icon) => {
+                      const value = icon()
+
+                      return <div data-icon>{value instanceof Function ? value() : value}</div>
+                    }}
+                  </Show>
+                  <div data-content>
+                    <Show when={options().title}>{(title) => <div data-title>{title()}</div>}</Show>
+                    <Show when={options().description}>
+                      {(description) => <div data-description>{description()}</div>}
+                    </Show>
+                  </div>
+                  <button
+                    type="button"
+                    data-close-button
+                    aria-label={i18n.t("ui.common.dismiss")}
+                    onClick={() => props.scope.toaster.dismiss(item.id)}
+                  >
+                    <CloseIcon />
+                  </button>
+                  <Show when={options().actions?.length}>
+                    <Toast.Actions>
+                      <For each={options().actions}>
+                        {(action) => (
+                          <button
+                            type="button"
+                            data-component="button-v2"
+                            data-variant={action.variant === "secondary" ? "ghost" : "neutral"}
+                            data-size="small"
+                            onClick={() => {
+                              if (action.onClick !== "dismiss") action.onClick()
+                              props.scope.toaster.dismiss(item.id)
+                            }}
+                          >
+                            {action.label}
+                          </button>
+                        )}
+                      </For>
+                    </Toast.Actions>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </li>
+        )}
+      </For>
+    </ol>
+  )
+}
+
 interface ActiveToast {
   id: number
   key: string
@@ -219,19 +378,8 @@ const activeToastByKey = new Map<string, ActiveToast>()
 const activeToastById = new Map<number, ActiveToast>()
 
 export function showToast(options: ToastOptions | string) {
-  // SAFETY: `options` is declared `ToastOptions | string`; `typeof` separates the string shorthand from the object.
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see SAFETY above
-  const opts = boundToastDescription(typeof options === "string" ? { description: options } : options)
-
-  const key = JSON.stringify({
-    title: opts.title,
-    description: opts.description,
-    variant: opts.variant,
-    duration: opts.duration,
-    persistent: opts.persistent,
-    actions: opts.actions?.map((action) => [action.label, action.variant]),
-  })
-
+  const opts = normalizeToastOptions(options)
+  const key = toastKey(opts)
   const active = activeToastByKey.get(key)
   const toasts = toast.getToasts()
 
@@ -253,6 +401,23 @@ export function showToast(options: ToastOptions | string) {
   publishToast(entry)
 
   return entry.id
+}
+
+function normalizeToastOptions(options: ToastOptions | string) {
+  // SAFETY: `options` is declared `ToastOptions | string`; `typeof` separates the string shorthand from the object.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see SAFETY above
+  return boundToastDescription(typeof options === "string" ? { description: options } : options)
+}
+
+function toastKey(opts: ToastOptions) {
+  return JSON.stringify({
+    title: opts.title,
+    description: opts.description,
+    variant: opts.variant,
+    duration: opts.duration,
+    persistent: opts.persistent,
+    actions: opts.actions?.map((action) => [action.label, action.variant]),
+  })
 }
 
 function publishToast(entry: ActiveToast) {

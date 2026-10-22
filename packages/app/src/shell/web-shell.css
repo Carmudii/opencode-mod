@@ -1,0 +1,250 @@
+.web-shell,
+.chat-navigation-drawer {
+  --web-chat-background: #fff;
+  --web-sidebar-background: #f9f9f9;
+  --web-composer-background: #f4f4f4;
+  --web-chat-foreground: #0d0d0d;
+  --web-motion-duration: 300ms;
+  --web-motion-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --v2-background-bg-base: var(--web-chat-background);
+  --v2-background-bg-layer-01: var(--web-composer-background);
+  --color-v2-background-bg-base: var(--web-chat-background);
+  --color-v2-background-bg-layer-01: var(--web-composer-background);
+  background: var(--web-sidebar-background);
+}
+
+[data-color-scheme="dark"] .web-shell,
+[data-color-scheme="dark"] .chat-navigation-drawer {
+  --web-chat-background: #0e0e0e;
+  --web-sidebar-background: #000;
+  --web-composer-background: #212121;
+  --web-chat-foreground: #ededed;
+}
+
+.web-shell [data-component="new-session"] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--web-chat-background);
+}
+
+.web-shell [data-slot="session-chat-panel"] > div:first-child {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.web-new-session-layout {
+  display: flex;
+  min-height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px calc(32px + 20dvh);
+}
+
+.web-new-session-content {
+  width: 100%;
+  max-width: 768px;
+  animation: web-chat-enter 180ms var(--web-motion-ease) both;
+}
+
+.web-welcome-heading {
+  margin: 0;
+  color: var(--web-chat-foreground);
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 32px;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.web-new-session-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.web-home-empty {
+  padding-bottom: calc(24px + 20dvh);
+  background: var(--web-chat-background);
+}
+
+.web-shell [data-component="composer-host"] {
+  container-type: inline-size;
+}
+
+.web-shell [data-component="composer"] {
+  --composer-input-row: 1;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) max-content;
+  align-items: end;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px;
+  border-radius: 26px;
+  background: var(--web-composer-background);
+  box-shadow: none;
+  transition: background-color 150ms ease;
+}
+
+.web-shell [data-component="composer"]:has([data-slot="composer-attachments"]) {
+  --composer-input-row: 2;
+}
+
+.web-shell [data-slot="composer-attachments"] {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.web-shell [data-component="composer-scroll"] {
+  grid-column: 1 / -1;
+  grid-row: var(--composer-input-row);
+  min-width: 0;
+  min-height: 36px;
+  max-height: min(180px, 35dvh);
+}
+
+.web-shell [data-component="composer-editor"],
+.web-shell [data-slot="composer-placeholder"] {
+  min-height: 36px;
+  padding: 5px 12px;
+  font-size: 16px;
+  line-height: 26px;
+}
+
+.web-shell [data-slot="composer-toolbar"] {
+  display: contents;
+}
+
+.web-shell [data-slot="composer-attach-control"],
+.web-shell [data-slot="composer-controls"],
+.web-shell [data-slot="composer-actions"] {
+  grid-row: calc(var(--composer-input-row) + 1);
+  align-self: end;
+  height: 36px;
+  margin: 0;
+}
+
+.web-shell [data-slot="composer-attach-control"] {
+  grid-column: 1;
+  justify-content: center;
+}
+
+.web-shell [data-slot="composer-controls"] {
+  grid-column: 2;
+  height: auto;
+  min-height: 36px;
+  overflow: visible;
+  mask-image: none;
+}
+
+.web-shell [data-slot="composer-controls"] > div {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 36px;
+  flex-wrap: wrap;
+}
+
+.web-shell [data-slot="composer-controls"] > div > button {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+/* Model names yield space to the other selectors; extra controls can wrap without being clipped. */
+.web-shell [data-slot="composer-model-control"] {
+  display: flex;
+  flex: 1 1 100px;
+  min-width: min(100px, 100%);
+  max-width: 220px;
+}
+
+.web-shell [data-slot="composer-model-control"] > div,
+.web-shell [data-action="composer-model"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.web-shell [data-slot="composer-actions"] {
+  grid-column: 3;
+}
+
+.web-shell [data-action="composer-attach"],
+.web-shell [data-action="composer-submit"] {
+  min-width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+@container (min-width: 640px) {
+  .web-shell [data-component="composer"] {
+    grid-template-columns: 36px minmax(0, 1fr) minmax(0, max-content) max-content;
+  }
+
+  .web-shell [data-component="composer-scroll"] {
+    grid-column: 2;
+  }
+
+  .web-shell [data-component="composer-editor"],
+  .web-shell [data-slot="composer-placeholder"] {
+    padding-inline: 0;
+  }
+
+  .web-shell [data-slot="composer-attach-control"],
+  .web-shell [data-slot="composer-controls"],
+  .web-shell [data-slot="composer-actions"] {
+    grid-row: var(--composer-input-row);
+  }
+
+  .web-shell [data-slot="composer-controls"] {
+    grid-column: 3;
+    max-width: min(360px, 45cqw);
+  }
+
+  .web-shell [data-slot="composer-actions"] {
+    grid-column: 4;
+  }
+}
+
+@media (max-width: 767px) {
+  .web-new-session-layout {
+    padding: 24px 16px calc(24px + 12dvh);
+  }
+
+  .web-home-empty {
+    padding-bottom: calc(24px + 12dvh);
+  }
+}
+
+@media (max-height: 600px) {
+  .web-new-session-layout {
+    align-items: flex-start;
+    padding-block: 32px 72px;
+  }
+}
+
+@keyframes web-chat-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .web-shell {
+    --web-motion-duration: 0ms;
+  }
+
+  .web-new-session-content {
+    animation: none;
+  }
+
+  .web-shell [data-component="composer"] {
+    transition: none;
+  }
+}

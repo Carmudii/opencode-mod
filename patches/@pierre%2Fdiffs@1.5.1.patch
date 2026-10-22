@@ -1,0 +1,22 @@
+diff --git a/dist/managers/InteractionManager.js b/dist/managers/InteractionManager.js
+index 20fe22dfeec141a172a9be6763c4d9cf3c808ea5..cbdd6e3365d1857a464085bc58c44e644af7b014 100644
+--- a/dist/managers/InteractionManager.js
++++ b/dist/managers/InteractionManager.js
+@@ -81,6 +81,17 @@ var InteractionManager = class {
+ 		}
+ 		this.syncPointerListeners(pre);
+ 		this.updateInteractiveLineAttributes();
++		// Highlighting can replace the rows while keeping the pre and pointer session.
++		// Reattach the utility to the current row instead of its detached predecessor.
++		const hovered = this.hoveredLine;
++		if (hovered != null && (!pre.contains(hovered.lineElement) || !pre.contains(hovered.numberElement))) {
++			const target = this.targetForSelectionPoint({
++				lineNumber: hovered.lineNumber,
++				side: hovered.type === "diff-line" ? hovered.annotationSide : void 0
++			});
++			if (target == null) this.clearHoveredLine();
++			else this.setHoveredLine({ ...this.toEventBaseProps(target), numberColumn: hovered.numberColumn });
++		}
+ 		this.renderSelection();
+ 		this.placeUtility();
+ 	}

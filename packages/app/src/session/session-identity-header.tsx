@@ -24,12 +24,24 @@ import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory, isWorkspaceDirectory } from "@/workspaces/paths"
 import { sessionHref } from "@/shell/routes/session"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
+import { TitlebarSession } from "@/shell/titlebar/right-slot"
 import { sessionTitle } from "./title"
 import { SessionWorkingIndicator } from "./header/session-working-indicator"
 import "./session-identity-header.css"
 
 export function SessionTitleHeader(props: ParentProps) {
+  const platform = usePlatform()
+
+  if (platform.platform === "web")
+    return (
+      <TitlebarSession>
+        <div data-session-title class="web-session-header relative min-w-0 w-full">
+          {props.children}
+        </div>
+      </TitlebarSession>
+    )
+
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
@@ -52,6 +64,7 @@ export function SessionProjectMenu(props: {
 }) {
   const server = useServer()
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
   const layout = useLayout()
   const settingsSurface = useSettingsSurface()

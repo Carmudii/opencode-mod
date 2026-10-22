@@ -1,8 +1,10 @@
 import { Extension } from "../sdk"
+import { PersistentTerminals } from "./contract"
 import en from "./i18n/en"
 
 export default Extension.define({
   id: "terminal",
+  provides: { persistent: PersistentTerminals },
   i18n: {
     en,
     am: () => import("./i18n/am"),

@@ -33,6 +33,8 @@ export function createHomeController() {
       projects()[0],
   )
 
+  const draftDirectory = createMemo(() => newSessionProject()?.worktree || focusedSync()?.data.path.directory)
+
   createEffect(() => {
     const list = servers.visible
 
@@ -114,6 +116,17 @@ export function createHomeController() {
       homedir,
       selected: selectedProject,
       newSession: newSessionProject,
+      draftDirectory,
+      openNewChat: () => {
+        const conn = focusedServer()
+        const directory = draftDirectory()
+
+        if (!conn || !directory) return
+
+        if (newSessionProject()) return openProjectNewSession(conn, directory)
+        // A fresh web client can compose in the server's working directory before opening its first project.
+        void tabs.newDraft({ server: ServerConnection.key(conn), directory })
+      },
       forServer: (conn: ServerConnection.Any) => global.ensureServerCtx(conn).projects.list(),
       select: (conn: ServerConnection.Any, directory: string) => {
         const key = ServerConnection.key(conn)

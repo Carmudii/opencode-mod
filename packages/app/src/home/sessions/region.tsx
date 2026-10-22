@@ -3,16 +3,30 @@ import type { HomeSessionSearchController } from "./search"
 import type { HomeSessionsController } from "./controller"
 import { HomeSessionsView } from "./view"
 import { Show } from "solid-js"
+import { useLayout } from "@/shell/state/layout"
 
 export function HomeSessions(props: {
   sessions: HomeSessionsController
   search: HomeSessionSearchController
   scroll: HomeScrollController
+  compact?: boolean
 }) {
+  const layout = useLayout()
+
+  const activeSession = () => {
+    const route = layout.route()
+
+    return props.compact && route.type === "session" && route.server === props.sessions.session.server()
+      ? route.sessionId
+      : undefined
+  }
+
   return (
     <Show when={props.sessions.session.server()}>
       {(server) => (
         <HomeSessionsView
+          compact={props.compact}
+          activeSession={activeSession()}
           language={props.sessions.copy.language}
           groups={props.sessions.data.groups()}
           loading={props.sessions.data.loading()}

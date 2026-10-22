@@ -5,13 +5,14 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { ScrollView } from "@opencode/ui/scroll-view"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { Markdown } from "@opencode/session-ui/markdown"
 import { useExtension, type MountedSession } from "../sdk"
 import type { BtwModel } from "./model"
 
 export default function SessionBtwPanel(props: { btw: BtwModel; session: MountedSession; id: string }) {
   const ctx = useExtension()
+  const showToast = useShowToast()
   const system = ctx.system
   const answer = () => props.btw.answer(props.session, props.id)
   // A new token for each answer, so the copied mark clears when the answer changes.

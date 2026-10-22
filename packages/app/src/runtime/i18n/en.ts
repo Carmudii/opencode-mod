@@ -1046,6 +1046,31 @@ export const dict = {
   "workspace.delete.confirm": "Delete “{{name}}”?",
   "workspace.delete.location": "Location",
   "workspace.delete.button": "Delete worktree",
+  "sidebar.navigation": "Chat navigation",
+  "sidebar.open": "Open sidebar",
+  "sidebar.close": "Close sidebar",
+  "sidebar.newChat": "New chat",
+  "sidebar.search": "Search chats",
+  "sidebar.savedChats": "Drafts and recent chats",
+  "sidebar.savedChats.empty": "No drafts or recent chats",
+  "sidebar.drafts": "Drafts",
+  "sidebar.draft": "Draft {{number}}",
+  "sidebar.deleteDraft": "Delete draft: {{name}}",
+  "sidebar.welcome": "What can I help with?",
+  "temporary.new": "Enable Temporary for this new chat",
+  "temporary.label": "Temporary",
+  "temporary.chat": "Temporary chat",
+  "temporary.conversations": "Temporary conversations",
+  "temporary.starting": "Opening…",
+  "temporary.description":
+    "Chat history and drafts stay in memory and disappear when Temporary ends or this page reloads. File changes and activity on external services are retained.",
+  "temporary.end": "End temporary chat and discard history",
+  "temporary.failed": "Could not start a temporary chat",
+  "temporary.unavailable":
+    "The server could not start temporary mode. Check the connection and server version, then try again.",
+  "temporary.expired": "This temporary chat has ended. Start a new chat to use Temporary again.",
+  "temporary.closeFailed": "Could not end the temporary chat. Check the connection and try again.",
+  "temporary.back": "Open regular OpenCode",
 }
 
 export default dict

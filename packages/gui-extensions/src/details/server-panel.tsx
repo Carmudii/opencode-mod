@@ -2,7 +2,7 @@ import { Popover } from "@kobalte/core/popover"
 import type { PluginInfo } from "@opencode/client"
 import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { getDirectory } from "@opencode/util/path"
 import { useMutation } from "@tanstack/solid-query"
@@ -171,6 +171,7 @@ function LspMenu(props: ServiceMenuProps) {
 }
 
 function McpMenu(props: ServiceMenuProps) {
+  const showToast = useShowToast()
   const ctx = useExtension()
   const system = ctx.system
   const data = () => props.session.server.data
@@ -546,6 +547,7 @@ function ServiceBody(props: ServiceBodyProps) {
 }
 
 function ServiceConfigLink(props: { session: MountedSession; directory: string; service: Service }) {
+  const showToast = useShowToast()
   const ctx = useExtension()
   const desktop = ctx.desktop
   const system = ctx.system

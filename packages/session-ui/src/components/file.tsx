@@ -18,6 +18,7 @@ import {
   Virtualizer,
 } from "@pierre/diffs"
 import { type PreloadFileDiffResult, type PreloadMultiFileDiffResult } from "@pierre/diffs/ssr"
+import { Predicate } from "effect"
 import { createMediaQuery } from "@solid-primitives/media"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { ComponentProps, createEffect, createMemo, createSignal, onCleanup, onMount, Show, splitProps } from "solid-js"
@@ -60,6 +61,7 @@ type SharedProps<T> = {
   selectedLines?: SelectedLineRange | null
   commentedLines?: SelectedLineRange[]
   onLineNumberSelectionEnd?: (selection: SelectedLineRange | null) => void
+  gutterUtilityLabel?: string
   onRendered?: () => void
   class?: string
   classList?: ComponentProps<"div">["classList"]
@@ -121,6 +123,7 @@ const sharedKeys = [
   "onLineSelected",
   "onLineSelectionEnd",
   "onLineNumberSelectionEnd",
+  "gutterUtilityLabel",
   "onRendered",
   "preloadedDiff",
 ] as const
@@ -141,6 +144,8 @@ type MouseHit = {
 
 type ViewerConfig = {
   enableLineSelection: () => boolean
+  gutterUtilityLabel: () => string | undefined
+  onGutterUtilityClick: (range: SelectedLineRange) => void
   selectedLines: () => SelectedLineRange | null | undefined
   commentedLines: () => SelectedLineRange[]
   onLineSelectionEnd: (range: SelectedLineRange | null) => void
@@ -353,6 +358,46 @@ function useFileViewer(config: ViewerConfig) {
   })
 
   createEffect(() => {
+    rendered()
+    const label = config.gutterUtilityLabel()
+    const root = getRoot()
+
+    if (!label || !root) return
+
+    // Pierre owns pointer dragging; supply the localized name and keyboard
+    // activation that its built-in utility button does not provide.
+    const labelButton = () => {
+      const button = root.querySelector("[data-utility-button]")
+
+      if (button instanceof HTMLButtonElement) button.ariaLabel = label
+    }
+
+    const observer = new MutationObserver(labelButton)
+    observer.observe(root, { childList: true, subtree: true })
+    labelButton()
+    onCleanup(() => observer.disconnect())
+
+    makeEventListener(root, "click", (event) => {
+      if (!(event instanceof MouseEvent)) return
+
+      if (event.detail !== 0) return
+
+      const button = event.composedPath().find((node) => node instanceof HTMLButtonElement)
+
+      if (!(button instanceof HTMLButtonElement) || !button.hasAttribute("data-utility-button")) return
+
+      const hit = config.lineFromMouseEvent(event)
+      const number = button.closest("[data-column-number]")
+      const line = hit.line ?? (number instanceof HTMLElement ? Number(number.dataset.columnNumber) : undefined)
+
+      if (line === undefined || !Number.isInteger(line) || line < 1) return
+      event.preventDefault()
+      event.stopPropagation()
+      config.onGutterUtilityClick(lastSelection ?? { start: line, end: line, side: hit.side })
+    })
+  })
+
+  createEffect(() => {
     if (!config.enableLineSelection()) return
 
     makeEventListener(container, "mousedown", handleMouseDown)
@@ -422,10 +467,12 @@ function useFileViewer(config: ViewerConfig) {
 
 type Viewer = ReturnType<typeof useFileViewer>
 
-type ModeAdapter = Omit<ViewerConfig, "enableLineSelection" | "selectedLines" | "commentedLines" | "onLineSelectionEnd">
+type ModeAdapter = Omit<ViewerConfig, keyof ModeConfig>
 
 type ModeConfig = {
   enableLineSelection: () => boolean
+  gutterUtilityLabel: () => string | undefined
+  onGutterUtilityClick: (range: SelectedLineRange) => void
   selectedLines: () => SelectedLineRange | null | undefined
   commentedLines: () => SelectedLineRange[] | undefined
   onLineSelectionEnd: (range: SelectedLineRange | null) => void
@@ -448,6 +495,8 @@ type VirtualStrategy = {
 function useModeViewer(config: ModeConfig, adapter: ModeAdapter) {
   return useFileViewer({
     enableLineSelection: config.enableLineSelection,
+    gutterUtilityLabel: config.gutterUtilityLabel,
+    onGutterUtilityClick: config.onGutterUtilityClick,
     selectedLines: config.selectedLines,
     commentedLines: () => config.commentedLines() ?? [],
     onLineSelectionEnd: config.onLineSelectionEnd,
@@ -802,9 +851,9 @@ function TextViewer<T>(props: TextFileProps<T>) {
   const [local, others] = splitProps(props, textKeys)
 
   const text = () => {
-    const value = local.file.contents as unknown
+    const value: unknown = local.file.contents
 
-    if (typeof value === "string") return value
+    if (Predicate.isString(value)) return value
 
     if (Array.isArray(value)) return value.join("\n")
 
@@ -822,14 +871,14 @@ function TextViewer<T>(props: TextFileProps<T>) {
   }
 
   const bytes = createMemo(() => {
-    const value = local.file.contents as unknown
+    const value: unknown = local.file.contents
 
-    if (typeof value === "string") return value.length
+    if (Predicate.isString(value)) return value.length
 
     if (Array.isArray(value)) {
       return value.reduce(
         // oxlint-disable-next-line no-base-to-string -- array parts coerced intentionally
-        (sum, part) => sum + (typeof part === "string" ? part.length + 1 : String(part).length + 1),
+        (sum, part) => sum + (Predicate.isString(part) ? part.length + 1 : String(part).length + 1),
         0,
       )
     }
@@ -947,6 +996,8 @@ function TextViewer<T>(props: TextFileProps<T>) {
   viewer = useModeViewer(
     {
       enableLineSelection: () => props.enableLineSelection === true,
+      gutterUtilityLabel: () => local.gutterUtilityLabel,
+      onGutterUtilityClick: (range) => props.onGutterUtilityClick?.(range),
       selectedLines: () => local.selectedLines,
       commentedLines: () => local.commentedLines,
       onLineSelectionEnd: (range) => local.onLineSelectionEnd?.(range),
@@ -1009,7 +1060,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
       draw: (value) => {
         const contents = text()
         value.render({
-          file: typeof local.file.contents === "string" ? local.file : { ...local.file, contents },
+          file: Predicate.isString(local.file.contents) ? local.file : { ...local.file, contents },
           lineAnnotations: [],
           containerWrapper: viewer.container,
         })
@@ -1021,7 +1072,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
   useAnnotationRerender<LineAnnotation<T>>({
     viewer,
     current: () => instance,
-    annotations: () => (local.annotations as LineAnnotation<T>[] | undefined) ?? [],
+    annotations: () => local.annotations ?? [],
   })
 
   // -- cleanup --
@@ -1073,6 +1124,13 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
     viewer.lastSelection = fixed
     active.setSelectedLines(fixed)
     restoreShadowTextSelection(preserve?.root, preserve?.text)
+  }
+
+  const onGutterUtilityClick = (range: SelectedLineRange) => {
+    const fixed = fixDiffSelection(viewer.getRoot(), range)
+
+    if (fixed === null) return
+    props.onGutterUtilityClick?.(fixed ?? range)
   }
 
   const adapter: ModeAdapter = {
@@ -1135,6 +1193,8 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
   viewer = useModeViewer(
     {
       enableLineSelection: () => props.enableLineSelection === true,
+      gutterUtilityLabel: () => local.gutterUtilityLabel,
+      onGutterUtilityClick,
       selectedLines: () => local.selectedLines,
       commentedLines: () => local.commentedLines,
       onLineSelectionEnd: (range) => local.onLineSelectionEnd?.(range),
@@ -1155,8 +1215,8 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
       return Math.max(before.length, after.length) > 500_000
     }
 
-    const before = typeof local.before?.contents === "string" ? local.before.contents : ""
-    const after = typeof local.after?.contents === "string" ? local.after.contents : ""
+    const before = Predicate.isString(local.before?.contents) ? local.before.contents : ""
+    const after = Predicate.isString(local.after?.contents) ? local.after.contents : ""
 
     return Math.max(before.length, after.length) > 500_000
   })
@@ -1180,6 +1240,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
       ...createDefaultOptions(props.diffStyle),
       ...others,
       ...lineCallbacks,
+      onGutterUtilityClick: props.onGutterUtilityClick ? onGutterUtilityClick : undefined,
     }
 
     const perf = large() ? { ...base, ...largeOptions } : base
@@ -1215,8 +1276,8 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
     // Worker render options override per-viewer options, including the large-file fallback.
     const workerPool = getWorkerPool(large() ? "none" : "word-line")
     const virtualizer = virtuals.get()
-    const beforeContents = typeof local.before?.contents === "string" ? local.before.contents : ""
-    const afterContents = typeof local.after?.contents === "string" ? local.after.contents : ""
+    const beforeContents = Predicate.isString(local.before?.contents) ? local.before.contents : ""
+    const afterContents = Predicate.isString(local.after?.contents) ? local.after.contents : ""
     const done = preserve(viewer)
 
     onCleanup(done)
@@ -1303,7 +1364,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
   useAnnotationRerender<DiffLineAnnotation<T>>({
     viewer,
     current: () => instance,
-    annotations: () => (local.annotations as DiffLineAnnotation<T>[] | undefined) ?? [],
+    annotations: () => local.annotations ?? [],
   })
 
   // -- cleanup --

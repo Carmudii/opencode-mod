@@ -5,9 +5,11 @@ import { Menu } from "@opencode/ui/menu"
 import { For, Show } from "solid-js"
 import { useServerAddItems } from "@/runtime/extension/servers"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useServers } from "@/runtime/server/registry"
 
 /** The add-server button; extensions that add their own kinds of server turn it into a menu. */
 export function AddServerMenu(props: { onAddServer: () => void; compact?: boolean }) {
+  if (!useServers().canManage) return null
   const language = useLanguage()
   const items = useServerAddItems()
 

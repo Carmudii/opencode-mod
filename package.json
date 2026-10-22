@@ -7,6 +7,7 @@
   "type": "module",
   "packageManager": "bun@1.4.2",
   "scripts": {
+    "build:mod": "bun run script/build-mod.ts",
     "dev": "bun run --cwd packages/cli src/index.ts",
     "dev:live": "sh -c 'OPENCODE_TUI_CHANNEL=dev OPENCODE_PASSWORD=\"$(opencode service get password)\" exec bun run dev \"$@\" --server \"$(opencode service status)\"' --",
     "dev:vite": "bun run --cwd packages/cli --conditions=browser dev/vite.ts",
@@ -143,7 +144,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/anomalyco/opencode"
+    "url": "https://github.com/Carmudii/opencode-mod"
   },
   "license": "MIT",
   "prettier": {
@@ -169,6 +170,7 @@
     "solid-js": "catalog:"
   },
   "patchedDependencies": {
+    "@opentui/core@0.6.6": "patches/@opentui%2Fcore@0.6.6.patch",
     "@ai-sdk/openai-compatible@2.0.41": "patches/@ai-sdk%2Fopenai-compatible@2.0.41.patch",
     "@dnd-kit/dom@0.5.0": "patches/@dnd-kit%2Fdom@0.5.0.patch",
     "@npmcli/agent@4.0.2": "patches/@npmcli%2Fagent@4.0.2.patch",
@@ -185,6 +187,7 @@
     "ghostty-web@github:anomalyco/ghostty-web#83c0a07": "patches/ghostty-web@0.3.0.patch",
     "vite@8.2.2": "patches/vite@8.2.2.patch",
     "@modelcontextprotocol/client@2.0.0": "patches/@modelcontextprotocol%2Fclient@2.0.0.patch",
-    "@corvu/drawer@0.2.4": "patches/@corvu%2Fdrawer@0.2.4.patch"
+    "@corvu/drawer@0.2.4": "patches/@corvu%2Fdrawer@0.2.4.patch",
+    "@pierre/diffs@1.5.1": "patches/@pierre%2Fdiffs@1.5.1.patch"
   }
 }

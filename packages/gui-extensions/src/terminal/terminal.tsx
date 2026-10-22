@@ -3,7 +3,7 @@ import { useTheme } from "@opencode/ui/theme/context"
 import { resolveThemeVariant } from "@opencode/ui/theme/resolve"
 import { resolveThemeVariantV2 } from "@opencode/ui/theme/v2/resolve"
 import type { HexColor, ResolvedV2Theme } from "@opencode/ui/theme/types"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { createPtyClient } from "@opencode/client/solid"
 import type { FitAddon, Terminal as Term } from "ghostty-web"
 import { Option, Predicate, Schema } from "effect"
@@ -182,6 +182,7 @@ const persistTerminal = (input: {
 
 export const Terminal = (props: TerminalProps) => {
   const extension = useExtension()
+  const showToast = useShowToast()
   const appearance = extension.appearance
   const keybinds = extension.keybinds
   const system = extension.system

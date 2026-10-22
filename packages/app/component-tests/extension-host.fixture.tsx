@@ -100,7 +100,7 @@ function fakeApis(storage: (extension: string) => Storage): HostApiFactories {
     servers: () => servers,
     workspaces: () => workspaces,
     desktop: () => undefined,
-    sessions: () => ({ list: () => [], current: () => undefined }),
+    sessions: () => ({ list: () => [], current: () => undefined, open() {} }),
     screen: () => ({ current: () => undefined }),
     layout: () => layout,
     storage,
@@ -324,6 +324,7 @@ const web: Platform = {
 function standIn(overrides: Partial<Interface>): Interface {
   return {
     sessions: () => [],
+    openSession() {},
     current: () => undefined,
     screen: () => undefined,
     scope: () => ServerScope.local,

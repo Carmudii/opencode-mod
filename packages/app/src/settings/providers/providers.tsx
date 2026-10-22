@@ -5,7 +5,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { popularProviders, useProviders } from "@/providers/catalog/providers"
 import { consoleProviderGroup } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -44,6 +44,7 @@ export const SettingsProviders: Component<{
 }> = (props) => {
   const dialog = useDialog()
   const language = useLanguage()
+  const showToast = useToast()
   const serverSdk = useServerSDK()
   const providers = useProviders(() => props.directory)
   const integrations = useIntegrations(() => props.directory)

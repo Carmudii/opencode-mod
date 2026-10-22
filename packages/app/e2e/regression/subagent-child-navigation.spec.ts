@@ -3,6 +3,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { expectPath, SERVER, sessionHref } from "../utils/app"
 import { currentSession } from "../utils/mock-server"
+import { openChatNavigation, selectSession } from "../utils/session-navigation"
 import { assistantMessage, session, sessionID, setupTimeline, textPart, userMessage } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
@@ -35,11 +36,33 @@ const taskDescription = "Inspect child navigation"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
+test("web header keeps root progress while viewing an idle child", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "SubagentHeaderProgress",
+    sessions: [
+      { id: parentID, title: parentTitle },
+      { id: childID, title: childTitle, parentID },
+    ],
+    sessionStatus: { [parentID]: { type: "running" } },
+    seed: { tabs: [parentID] },
+  })
+  await page.goto(sessionHref(childID))
+  await expectSessionTitle(page, childTitle)
+  const header = page.locator('[data-slot="titlebar-v2"]')
+  await expect(
+    header.locator('[data-component="session-progress-indicator-v2"]').filter({ visible: true }),
+  ).toHaveCount(1)
+  await expect(
+    header.locator("[data-session-title]").getByRole("heading", { name: childTitle, exact: true }),
+  ).toBeVisible()
+  await expect(page).toHaveURL(sessionHref(childID))
+})
+
 test("navigates to a subagent child session missing from the session list", async ({ page }) => {
   await setup(page)
   await openChildFromParent(page)
 
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
   await expect(page.getByRole("heading", { name: parentTitle })).toHaveCount(0)
 
   await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toBeVisible()
@@ -61,11 +84,14 @@ test("keeps the parent title anchored when opening a subagent", async ({ page })
     // Measuring before then can read the detached heading, whose empty bounds put the start at 0.
     const agents = page.getByRole("button", { name: "Used 1 Agent", exact: true })
     await expect(agents).toBeVisible()
-    const start = await titleInlineStart(page.locator("[data-session-title]").getByRole("heading", { name: parentTitle }))
+
+    const start = await titleInlineStart(
+      page.locator("[data-session-title]").getByRole("heading", { name: parentTitle }),
+    )
 
     await agents.click()
-    await page.locator(`a[href="${sessionHref(childID)}"]`).click()
-    await expectSessionTitle(page, taskDescription)
+    await childCard(page).click()
+    await expectChildSession(page)
 
     const breadcrumb = page.locator('[data-slot="session-title-parent"]')
 
@@ -126,6 +152,7 @@ test("opens a directly linked nested subagent in its root session tab", async ({
   await expect(tabs.locator(`a[href="${sessionHref(grandchildID)}"]`)).toHaveCount(1)
   await expect(tabs).toHaveCount(1)
   await expect(tabs.locator('[data-slot="tab-title"]')).toHaveText(parentTitle)
+  await expectSessionTitle(page, grandchildTitle)
 })
 
 test("shows the full ancestor path and navigates to an earlier subagent", async ({ page }) => {
@@ -186,13 +213,13 @@ test("shows parent lineage while the child timeline loads", async ({ page }) => 
   await page.goto(sessionHref(parentID))
   await expectSessionTitle(page, parentTitle)
   await page.getByRole("button", { name: "Used 1 Agent", exact: true }).click()
-  await page.locator(`a[href="${sessionHref(childID)}"]`).click()
+  await childCard(page).click()
   await Promise.all([requested.promise, expect(page).toHaveURL(sessionHref(childID))])
   await Promise.all([
     expect(page.locator('[data-slot="session-title-parent"]')).toHaveText(parentTitle),
     expect(page.locator('[data-slot="session-title-child"]')).toHaveText(childTitle),
   ]).finally(() => release.resolve())
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
 })
 
 test("keeps the parent visible while the child session resolves", async ({ page }) => {
@@ -211,19 +238,19 @@ test("keeps the parent visible while the child session resolves", async ({ page 
   await expectSessionTitle(page, parentTitle)
 
   await page.getByRole("button", { name: "Used 1 Agent", exact: true }).click()
-  await page.locator(`a[href="${sessionHref(childID)}"]`).click()
+  await childCard(page).click()
   await requested.promise
   await Promise.all([expect(page).toHaveURL(sessionHref(parentID)), expectSessionTitle(page, parentTitle)]).finally(
     () => release.resolve(),
   )
 
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
 })
 
 test("keeps the parent tab selected while a loaded child session resolves", async ({ page }) => {
   await setup(page)
   await openChildFromParent(page)
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
   await page.goBack()
   await Promise.all([expect(page).toHaveURL(sessionHref(parentID)), expectSessionTitle(page, parentTitle)])
 
@@ -242,28 +269,28 @@ test("keeps the parent tab selected while a loaded child session resolves", asyn
     has: page.locator('[data-slot="tab-title"]', { hasText: parentTitle }),
   })
 
-  await page.locator(`a[href="${sessionHref(childID)}"]`).click()
+  await childCard(page).click()
   await Promise.all([requested.promise, expect(page).toHaveURL(sessionHref(childID))])
   await Promise.all([
     expect(parentTab).toHaveAttribute("data-active", "true"),
     expect(page.locator('[data-slot="session-title-parent"]')).toHaveText(parentTitle),
   ]).finally(() => release.resolve())
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
 
-  const home = page.getByRole("button", { name: "Home" })
-  await home.click()
-  await expect(page).toHaveURL("/")
+  const navigation = await openChatNavigation(page)
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
   const childTab = page.locator(`[data-slot="titlebar-tabs"] a[href="${sessionHref(childID)}"]`)
   await expect(childTab).toHaveCount(1)
-  await childTab.click()
-  await Promise.all([expect(page).toHaveURL(sessionHref(childID)), expectSessionTitle(page, taskDescription)])
+  await selectSession(page, { id: parentID, title: parentTitle }, { routeSessionID: childID })
+  await Promise.all([expect(page).toHaveURL(sessionHref(childID)), expectChildSession(page)])
 })
 
 test("shows the not found fallback when the viewed session is deleted", async ({ page }) => {
   const events: OpenCodeEvent[] = []
   await setup(page, () => events.splice(0, 1))
   await openChildFromParent(page)
-  await expectSessionTitle(page, taskDescription)
+  await expectChildSession(page)
 
   events.push({
     id: "evt_session_deleted",
@@ -300,6 +327,7 @@ test.describe("session ID links", () => {
       .press("Enter")
     await expectPath(page, sessionHref(target))
     await expect(page.locator(`[data-titlebar-tab-link][href$="/session/${target}"]`)).toContainText("Linked session")
+    await expectSessionTitle(page, "Linked session")
   })
 
   test("does not navigate to an ID that is absent from the current server", async ({ page }) => {
@@ -359,6 +387,19 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
   )
 }
 
+async function expectChildSession(page: Page) {
+  await expectSessionTitle(page, taskDescription)
+  await expect(
+    page.locator("[data-session-title]").getByRole("heading", { name: taskDescription, exact: true }),
+  ).toBeVisible()
+}
+
+function childCard(page: Page) {
+  return page
+    .locator('[data-component="task-tool-card"]')
+    .filter({ has: page.getByText(taskDescription, { exact: true }) })
+}
+
 function titleInlineStart(title: Locator) {
   return title.evaluate((element) => {
     const range = document.createRange()
@@ -376,7 +417,7 @@ async function openChildFromParent(page: Page) {
   await expectSessionTitle(page, parentTitle)
   await page.getByRole("button", { name: "Used 1 Agent", exact: true }).click()
 
-  const card = page.locator(`a[href="${sessionHref(childID)}"]`)
+  const card = childCard(page)
   await expect(card).toBeVisible()
   await card.click()
 

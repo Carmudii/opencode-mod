@@ -11,6 +11,8 @@ import file from "./file"
 import fileRenderer from "./file/renderer"
 import review from "./review"
 import reviewRenderer from "./review/renderer"
+import activity from "./activity"
+import activityRenderer from "./activity/renderer"
 import details from "./details"
 import detailsRenderer from "./details/renderer"
 import browser from "./browser"
@@ -42,6 +44,7 @@ export const builtins = Extension.compose(
   { ...terminal, renderer: eager(terminalRenderer) },
   { ...file, renderer: eager(fileRenderer) },
   { ...review, renderer: eager(reviewRenderer) },
+  { ...activity, renderer: eager(activityRenderer) },
   { ...details, renderer: eager(detailsRenderer) },
   { ...browser, renderer: eager(browserRenderer) },
   { ...pairing, renderer: eager(pairingRenderer) },

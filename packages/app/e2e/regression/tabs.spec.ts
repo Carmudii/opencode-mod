@@ -15,6 +15,7 @@ import { mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
+import { installDesktopApp } from "../utils/desktop-app"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -23,6 +24,10 @@ const b = { id: "ses_tab_b", title: "Tab B session" }
 const c = { id: "ses_tab_c", title: "Tab C session" }
 
 test.use({ serviceWorkers: "block" })
+
+test.beforeEach(async ({ page }) => {
+  await installDesktopApp(page)
+})
 
 test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse down", async ({ page }) => {
   const workspace = await mockWorkspace(page, {
@@ -894,6 +899,72 @@ test("tab shortcuts cycle side-panel tabs when the side panel is focused with mu
   await reviewTab.click()
   await page.keyboard.press("Control+Tab")
   await expectPath(page, sessionHref(beta.id))
+})
+
+test.describe("rename", () => {
+  const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
+  const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true })
+  // Rename requests (`PATCH /api/session/:id`); the mock stores the new title for later reads.
+  const renames: { sessionID: string; body: unknown }[] = []
+
+  test.beforeEach(async ({ page }) => {
+    renames.length = 0
+    page.on("request", (request) => {
+      const match = new URL(request.url()).pathname.match(/^\/api\/session\/([^/]+)$/)
+
+      if (request.method() === "PATCH" && match) renames.push({ sessionID: match[1]!, body: request.postDataJSON() })
+    })
+    await mockStressTimeline(page)
+    await page.goto("/")
+    await page.locator('[data-component="home-session-row"]').filter({ hasText: fixture.expected.targetTitle }).click()
+    await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
+  })
+
+  test("renames and closes the session tab from its context menu", async ({ page }) => {
+    const tab = tabs(page).filter({ hasText: fixture.expected.targetTitle })
+    await tab.click({ button: "right" })
+    await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeHidden()
+    await expect(tab).toBeFocused()
+    await tab.press("Shift+F10")
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+    const input = page.locator('[data-slot="tab-title"][contenteditable="true"]')
+    await expect(input).toBeFocused()
+    await input.fill("Renamed from tab")
+    await input.press("Enter")
+    await expect(heading(page, "Renamed from tab")).toBeVisible()
+    await expect.poll(() => renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed from tab" } }])
+    await page.reload()
+    await expect(heading(page, "Renamed from tab")).toBeVisible()
+    const renamed = tabs(page).filter({ hasText: "Renamed from tab" })
+    await renamed.click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Close tab", exact: true }).click()
+    await expect(renamed).toBeHidden()
+    await page.getByRole("button", { name: "Home", exact: true }).click()
+    await expect(
+      page.locator('[data-component="home-session-row"]').filter({ hasText: "Renamed from tab" }),
+    ).toBeVisible()
+  })
+
+  test("renames an inactive tab without switching sessions", async ({ page }) => {
+    await page.getByRole("button", { name: "Home", exact: true }).click()
+    await page.locator('[data-component="home-session-row"]').filter({ hasText: fixture.expected.sourceTitle }).click()
+    await expect(heading(page, fixture.expected.sourceTitle)).toBeVisible()
+    await tabs(page).filter({ hasText: fixture.expected.targetTitle }).click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+    const input = page.locator('[data-slot="tab-title"][contenteditable="true"]')
+    await expect(input).toBeFocused()
+    await input.fill("Inactive tab renamed")
+    await input.press("Tab")
+    await expect(heading(page, fixture.expected.sourceTitle)).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/session/${fixture.sourceID}$`))
+    await tabs(page).filter({ hasText: "Inactive tab renamed" }).click()
+    await expect(heading(page, "Inactive tab renamed")).toBeVisible()
+    expect(renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Inactive tab renamed" } }])
+    await page.reload()
+    await expect(heading(page, "Inactive tab renamed")).toBeVisible()
+  })
 })
 
 // Windows has no native menu bar: the titlebar menu owns Paste, which only the desktop edit action can perform.

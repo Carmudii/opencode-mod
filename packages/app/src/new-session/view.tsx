@@ -14,6 +14,7 @@ import {
   type PromptProjectController,
 } from "@/new-session/project/selector"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useProviders } from "@/providers/catalog/providers"
 import { NEW_SESSION_CONTENT_WIDTH } from "@/new-session/layout"
@@ -39,6 +40,9 @@ export function NewSessionView(props: {
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
 }) {
+  const platform = usePlatform()
+  const language = useLanguage()
+
   const [onboarding, setOnboarding, , onboardingReady] = persisted(
     Persist.global("workspace-onboarding"),
     WorkspaceOnboardingSchema,
@@ -55,16 +59,25 @@ export function NewSessionView(props: {
     <div class="@container relative flex flex-col min-h-0 h-full flex-1">
       <div
         data-component="new-session"
-        class="relative flex-1 min-h-0 overflow-hidden rounded-[10px] bg-v2-background-bg-base shadow-[var(--v2-elevation-raised)]"
+        class="relative flex-1 min-h-0 overflow-hidden bg-v2-background-bg-base"
+        classList={{ "rounded-[10px] shadow-[var(--v2-elevation-raised)]": platform.platform === "desktop" }}
       >
         <ComposerDropzone
           active={props.composer.state.drag === "active"}
           input={props.composer.model.selection.current()?.capabilities.input}
         />
-        <div class="absolute inset-x-0 top-[25.375%] flex justify-center px-6">
-          <div class={NEW_SESSION_CONTENT_WIDTH}>
-            <NewSessionWordmark />
-            <div class="mt-8 flex flex-col gap-8">
+        <div
+          class={
+            platform.platform === "web"
+              ? "web-new-session-layout"
+              : "absolute inset-x-0 top-[25.375%] flex justify-center px-6"
+          }
+        >
+          <div class={platform.platform === "web" ? "web-new-session-content" : NEW_SESSION_CONTENT_WIDTH}>
+            <Show when={platform.platform === "web"} fallback={<NewSessionWordmark />}>
+              <h1 class="web-welcome-heading">{language.t("sidebar.welcome")}</h1>
+            </Show>
+            <div class={platform.platform === "web" ? "web-new-session-composer" : "mt-8 flex flex-col gap-8"}>
               <Composer model={props.composer} />
               <Show when={props.project.empty()}>
                 <PromptProjectAddButton controller={props.project} />

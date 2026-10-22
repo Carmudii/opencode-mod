@@ -1,4 +1,7 @@
 import { For } from "solid-js"
+import { createStore } from "solid-js/store"
+import { DataProvider } from "../context/data"
+import { ToolDisplay } from "../tools/tool-renderer"
 import { ToolErrorCard } from "./tool-error-card"
 
 const docs = `### Overview
@@ -109,6 +112,48 @@ export const All = {
           )}
         </For>
       </div>
+    )
+  },
+}
+
+export const CallbackNavigation = {
+  render: () => {
+    const [state, setState] = createStore({ count: 0, sessionID: "none" })
+
+    return (
+      <DataProvider
+        data={{ session: [], session_status: {}, session_diff: {} }}
+        directory="/project"
+        onNavigateToSession={(sessionID) => setState({ sessionID, count: state.count + 1 })}
+      >
+        <ToolDisplay
+          id="failed-child"
+          tool="subagent"
+          status="error"
+          error="Agent failed"
+          input={{ description: "Inspect failed agent" }}
+          metadata={{ sessionID: "ses_private_child" }}
+        />
+        <ToolDisplay
+          id="failed-without-child"
+          tool="subagent"
+          status="error"
+          error="Agent failed"
+          input={{ description: "No child available" }}
+          metadata={{}}
+        />
+        <ToolDisplay
+          id="failed-shell"
+          tool="shell"
+          status="error"
+          error="Command failed"
+          input={{ command: "echo example" }}
+          metadata={{}}
+        />
+        <p role="status">
+          Opened {state.sessionID} {state.count} times
+        </p>
+      </DataProvider>
     )
   },
 }

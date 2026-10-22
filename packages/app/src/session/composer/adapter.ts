@@ -5,6 +5,7 @@ import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { createSessionMessageHandoff } from "@/session/handoff"
 import { useWorkspaceLocation } from "@/workspaces/location"
+import { usePlatform } from "@/runtime/platform/platform"
 
 export function createActiveComposerAdapter(input: {
   sessionID: string
@@ -21,6 +22,7 @@ export function createActiveComposerAdapter(input: {
   const data = useData()
   const server = useServerSDK()
   const location = useWorkspaceLocation()
+  const platform = usePlatform()
 
   const adapter: ActiveComposerAdapter = {
     kind: "active-session",
@@ -33,7 +35,12 @@ export function createActiveComposerAdapter(input: {
     session: () => ({
       id,
       directory: location().directory,
-      handoff: createSessionMessageHandoff(input.sessionKey(), id, server.event),
+      handoff: createSessionMessageHandoff(
+        input.sessionKey(),
+        id,
+        server.event,
+        platform.temporary ? platform.active : undefined,
+      ),
       api: server.api.session,
       data,
       current: () => data.session.get(id),

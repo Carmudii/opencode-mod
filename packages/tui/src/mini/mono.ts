@@ -101,10 +101,9 @@ function monoCode(renderable: CodeRenderable): void {
 
   const initialDescriptor = Object.getOwnPropertyDescriptor(CodeRenderable.prototype, "initialStyledText")
   const contentDescriptor = Object.getOwnPropertyDescriptor(CodeRenderable.prototype, "content")
-  if (!initialDescriptor?.set || !contentDescriptor?.get || !contentDescriptor.set) return
+  if (!initialDescriptor?.set || !contentDescriptor?.get) return
   const initialSetter = initialDescriptor.set.bind(renderable)
   const contentGetter = contentDescriptor.get.bind(renderable)
-  const contentSetter = contentDescriptor.set.bind(renderable)
   // oxlint-disable-next-line no-restricted-globals -- OpenTUI does not expose its eager styled-text cache publicly.
   const initial = Reflect.get(renderable, "_initialStyledText")
   Object.defineProperty(renderable, "initialStyledText", {
@@ -117,12 +116,12 @@ function monoCode(renderable: CodeRenderable): void {
     configurable: true,
     get: contentGetter,
     set(value: string) {
-      // oxlint-disable-next-line no-restricted-globals -- OpenTUI does not expose its eager styled-text cache publicly.
-      if (renderable.filetype !== "markdown" || !isStyledText(Reflect.get(renderable, "_initialStyledText"))) {
-        renderable.drawUnstyledText = true
-        renderable.initialStyledText = stringToStyledText(value)
-      }
-      contentSetter(renderable.filetype === "markdown" ? value : monoText(value))
+      const content = renderable.filetype === "markdown" ? value : monoText(value)
+      if (content === contentGetter()) return
+      // Direct assignments have no parsed preview for the new source. Pair a
+      // fresh plain preview with it instead of retaining an older revision.
+      renderable.drawUnstyledText = true
+      renderable.updateStreamingPreview(content, stringToStyledText(value))
     },
   })
 
@@ -130,15 +129,16 @@ function monoCode(renderable: CodeRenderable): void {
     renderable.initialStyledText = initial
   } else {
     renderable.drawUnstyledText = true
-    renderable.initialStyledText = stringToStyledText(renderable.content)
   }
   if (!renderable.drawUnstyledText) return
 
-  // Refresh the eager buffer with the transformed initial text. Highlighted
-  // chunks continue through onChunks without changing the Markdown source.
+  // Refresh atomically: assigning content separately clears its parsed preview.
+  // Preserve Markdown source for highlighting while drawing the ASCII preview.
   const content = renderable.content
-  renderable.content = ""
-  renderable.content = content
+  renderable.updateStreamingPreview(
+    renderable.filetype === "markdown" ? content : monoText(content),
+    isStyledText(initial) ? initial : stringToStyledText(content),
+  )
 }
 
 function monoTreeSitter(client: TreeSitterClient): TreeSitterClient {

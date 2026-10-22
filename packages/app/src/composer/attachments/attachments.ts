@@ -6,7 +6,7 @@ import { uuid } from "@/runtime/persistence/uuid"
 import type { ComposerPrompt } from "../types"
 import type { ImageAttachmentPart, PathAttachmentPart } from "../state"
 import type { AttachmentDestination } from "./destination"
-import { uploads } from "./uploads"
+import { useUploads } from "./uploads"
 
 type PromptTarget = {
   current: () => ComposerPrompt
@@ -29,6 +29,7 @@ export type ComposerAttachmentConfig = {
   getPathForFile?: (file: File) => string
   onDragCancel?: (callback: () => void) => () => void
   store?: (file: File) => Promise<{ id: string; url: string }>
+  discardOnCleanup?: boolean
 }
 
 export function createComposerAttachments(
@@ -40,6 +41,7 @@ export function createComposerAttachments(
     setDraggingType: (type: "image" | "@mention" | null) => void
   },
 ) {
+  const uploads = useUploads()
   const clearDrag = () => {
     input.setDraggingType(null)
   }
@@ -55,6 +57,11 @@ export function createComposerAttachments(
 
   // Uploads this composer started; they finish (or fail) even if the composer unmounts.
   const [pending, setPending] = createStore<{ ids: string[] }>({ ids: [] })
+  onCleanup(() => {
+    if (!input.discardOnCleanup) return
+
+    for (const item of uploads.items()) if (pending.ids.includes(item.id)) item.cancel()
+  })
 
   // Media the model reads natively travels inline with the prompt, so its bytes live in the draft
   // store. Everything else, including text, reaches the model as a path on the server that its
@@ -64,7 +71,8 @@ export function createComposerAttachments(
     const mime = await attachmentMime(file)
     const destination = input.destination()
 
-    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
+    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES)
+      return addInline(file, mime, target, clipboard)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
     if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
@@ -73,7 +81,12 @@ export function createComposerAttachments(
     return true
   }
 
-  const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
+  const addInline = async (
+    file: File,
+    mime: string,
+    target: NonNullable<ReturnType<typeof capture>>,
+    clipboard: boolean,
+  ) => {
     const blob = input.store ? await input.store(file) : await createBlobReference(file)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
@@ -245,7 +258,10 @@ export function createComposerAttachments(
     /** Uploads still in flight for this composer; sending waits for them. */
     pending: () => uploads.items().filter((item) => pending.ids.includes(item.id)),
     cancel(id: string) {
-      uploads.items().find((item) => item.id === id)?.cancel()
+      uploads
+        .items()
+        .find((item) => item.id === id)
+        ?.cancel()
     },
     pick(fallback: () => void, done: () => void) {
       if (!input.picker) {

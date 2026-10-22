@@ -31,9 +31,13 @@ import { VcsHandler } from "./handlers/vcs"
 import { EventFeed } from "./event-feed"
 import { MigrationHandler } from "./handlers/migration"
 import { ConfigHandler } from "./handlers/config"
+import { TemporaryHandler } from "./handlers/temporary"
+import { GitWorkspaceHandler } from "./handlers/git-workspace"
 
 export const handlers = Layer.mergeAll(
   ServerHandler,
+  TemporaryHandler,
+  GitWorkspaceHandler,
   DebugHandler,
   MigrationHandler,
   LocationHandler,

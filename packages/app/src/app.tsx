@@ -18,6 +18,8 @@ import { TabsProvider } from "@/shell/tabs/tabs"
 import { ErrorPage } from "@/shell/errors/error"
 import { AppRoutes, File, preloadRoute } from "@/shell/routes/routes"
 import { ExtensionRoot } from "@/runtime/extension/root"
+import { usePlatform } from "@/runtime/platform/platform"
+import { NotificationProvider } from "@/shell/notifications/toast"
 
 export { preloadRoute }
 
@@ -48,10 +50,13 @@ function BodyTypography() {
 export function AppBaseProviders(
   props: ParentProps<{
     locale?: Locale
+    portalMount?: HTMLElement
     onNativeTranslations?: Parameters<typeof LanguageProvider>[0]["onNativeTranslations"]
     onThemeApplied?: (mode: "light" | "dark", scheme: "system" | "light" | "dark") => void
   }>,
 ) {
+  const platform = usePlatform()
+
   return (
     <MetaProvider>
       <Font />
@@ -64,17 +69,20 @@ export function AppBaseProviders(
           <UiI18nBridge>
             <ErrorBoundary
               fallback={(error) => {
-                void import("@sentry/solid").then(({ captureException }) => captureException(error))
+                if (!platform.temporary)
+                  void import("@sentry/solid").then(({ captureException }) => captureException(error))
 
                 return <ErrorPage error={error} />
               }}
             >
               <QueryProvider>
-                <DialogProvider>
-                  <ExtensionRoot>
-                    <FileComponentProvider component={File}>{props.children}</FileComponentProvider>
-                  </ExtensionRoot>
-                </DialogProvider>
+                <NotificationProvider>
+                  <DialogProvider mount={props.portalMount} active={platform.active?.() ?? true}>
+                    <ExtensionRoot>
+                      <FileComponentProvider component={File}>{props.children}</FileComponentProvider>
+                    </ExtensionRoot>
+                  </DialogProvider>
+                </NotificationProvider>
               </QueryProvider>
             </ErrorBoundary>
           </UiI18nBridge>

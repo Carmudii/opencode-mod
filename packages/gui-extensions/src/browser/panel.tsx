@@ -7,7 +7,7 @@ import { LineCommentEditor } from "@opencode/ui/line-comment"
 import { Loader } from "@opencode/ui/loader"
 import { Keybind } from "@opencode/ui/keybind"
 import { Menu } from "@opencode/ui/menu"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -71,6 +71,7 @@ export default function SessionBrowserPane(props: {
   model: Model
 }) {
   const extension = useExtension()
+  const showToast = useShowToast()
   const keybinds = extension.keybinds
   const desktop = extension.desktop
   const embeds = extension.embeds
@@ -1117,6 +1118,7 @@ function SiteInformation(props: {
   clear: () => Promise<void> | undefined
 }) {
   const extension = useExtension()
+  const showToast = useShowToast()
 
   // `load` counts openings and clears, so a count for an earlier one never replaces a later one.
   const [state, setState] = createStore<{ open: boolean; cookies?: number; clearing: boolean; load: number }>({

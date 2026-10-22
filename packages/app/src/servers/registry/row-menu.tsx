@@ -4,7 +4,7 @@ import { Menu } from "@opencode/ui/menu"
 import { type Component, Show } from "solid-js"
 import type { ServerActionsController } from "@/servers/registry/controller"
 import { useLanguage } from "@/runtime/i18n/language"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 
 export const ServerRowMenu: Component<{
   server: ServerConnection.Any
@@ -13,6 +13,7 @@ export const ServerRowMenu: Component<{
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }> = (props) => {
+  if (!useServers().canManage) return null
   const language = useLanguage()
   const key = ServerConnection.key(props.server)
 

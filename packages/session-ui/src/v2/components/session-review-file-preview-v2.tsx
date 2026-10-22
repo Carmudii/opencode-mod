@@ -107,11 +107,11 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
   let scrollRef: HTMLDivElement | undefined
   let focusToken = 0
 
-  const [store, setStore] = createStore({
-    selection: null as SelectedLineRange | null,
-    commenting: null as SelectedLineRange | null,
-    opened: null as string | null,
-  })
+  const [store, setStore] = createStore<{
+    selection: SelectedLineRange | null
+    commenting: SelectedLineRange | null
+    opened: string | null
+  }>({ selection: null, commenting: null, opened: null })
 
   const view = createMemo(() => ({
     ...normalize(props.diff),
@@ -242,20 +242,21 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
         deletionLines: view().fileDiff.deletionLines.length,
       })}
       hunkSeparators={view().fileDiff.isPartial ? "simple" : "line-info-basic"}
-      enableLineSelection={lineCommentsEnabled()}
+      enableLineSelection={false}
       enableGutterUtility={lineCommentsEnabled()}
+      gutterUtilityLabel={lineCommentsEnabled() ? i18n.t("ui.lineComment.submit") : undefined}
+      onLineEnter={({ event }: { event: PointerEvent }) => {
+        if (event.buttons !== 0 || store.commenting || commentsUi.note.editing()) return
+        // Leaving an existing comment must release its range so + follows the new row.
+        commentsUi.note.select(null)
+      }}
       onLineSelected={(range: SelectedLineRange | null) => {
         if (!lineCommentsEnabled()) return
         commentsUi.onLineSelected(range)
       }}
-      onLineSelectionEnd={(range: SelectedLineRange | null) => {
-        if (!lineCommentsEnabled()) return
-        commentsUi.onLineSelectionEnd(range)
-      }}
-      onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
+      onGutterUtilityClick={lineCommentsEnabled() ? commentsUi.onLineSelectionEnd : undefined}
       annotations={commentsUi.annotations()}
       renderAnnotation={commentsUi.renderAnnotation}
-      renderGutterUtility={lineCommentsEnabled() ? commentsUi.renderGutterUtility : undefined}
       selectedLines={store.selection}
       commentedLines={commentedLines()}
       media={{

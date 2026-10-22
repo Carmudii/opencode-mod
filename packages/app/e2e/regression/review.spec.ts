@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
 import { SERVER, holdRoute, project, provider, session, workspaceKey } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { selectSession } from "../utils/session-navigation"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -57,15 +58,15 @@ test("Git initialization belongs to its session and refreshes after a session sw
   await request.arrived
   await expect(pending).toBeDisabled()
 
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
+  await selectSession(page, workspace.sessions[1]!)
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
   await expect(pending).toHaveCount(0)
 
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
+  await selectSession(page, workspace.sessions[0]!)
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(pending).toBeDisabled()
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
+  await selectSession(page, workspace.sessions[1]!)
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
 
@@ -80,7 +81,7 @@ test("Git initialization belongs to its session and refreshes after a session sw
   await expect(init).toHaveCount(0)
   await expect(page.getByText("Request failed", { exact: true })).toHaveCount(0)
 
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
+  await selectSession(page, workspace.sessions[0]!)
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(panel.getByRole("button", { name: "Git changes", exact: true })).toBeVisible()
   await expect(pending).toHaveCount(0)
@@ -89,7 +90,7 @@ test("Git initialization belongs to its session and refreshes after a session sw
 test("a rejected Git init releases its session's button without showing an error in another session", async ({
   page,
 }) => {
-  await openSession(page, {
+  const workspace = await openSession(page, {
     name: "ReviewInitFailure",
     project: { vcs: undefined },
     sessions: [
@@ -102,14 +103,14 @@ test("a rejected Git init releases its session's button without showing an error
   const init = page.locator("#review-panel").getByRole("button", { name: "Create Git repository", exact: true })
   await init.click()
   await request.arrived
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
+  await selectSession(page, workspace.sessions[1]!)
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
   const response = page.waitForResponse((item) => new URL(item.url()).pathname === "/api/vcs/init")
   request.release()
   expect((await response).status()).toBe(501)
   await expect(page.getByText("Request failed", { exact: true })).toHaveCount(0)
-  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
+  await selectSession(page, workspace.sessions[0]!)
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(init).toBeEnabled()
 })
@@ -406,7 +407,7 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
   const button = page.getByRole("button", { name: "Toggle session context", exact: true })
 
   for (const item of cases) {
-    await page.locator("[data-titlebar-tab-slot]", { hasText: item.title }).click()
+    await selectSession(page, item)
     await expectSessionTitle(page, item.title)
     await expect(button).toHaveText(item.text)
   }
@@ -927,9 +928,9 @@ test("restores review state and the side-panel tab per session", async ({ page }
   const selectedFile = (file: string) =>
     expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(file)
 
-  const switchSession = async (title: string) => {
-    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
-    await expectSessionTitle(page, title)
+  const switchSession = async (session: (typeof sessions)[number]) => {
+    await selectSession(page, session)
+    await expectSessionTitle(page, session.title)
   }
 
   // Each session selects a file other than the first, which the review would show without a stored selection.
@@ -940,7 +941,7 @@ test("restores review state and the side-panel tab per session", async ({ page }
   await panel.getByRole("button", { name: "README.md" }).click()
   await selectedTab("README.md")
 
-  await switchSession("Beta review state")
+  await switchSession(sessions[1]!)
   await toggle.click()
   await expect(review).toHaveAttribute("aria-selected", "true")
   await page.getByRole("button", { name: "Git changes" }).click()
@@ -950,30 +951,30 @@ test("restores review state and the side-panel tab per session", async ({ page }
   await page.getByRole("button", { name: "Toggle session context" }).click()
   await selectedTab("Context")
 
-  await switchSession("Gamma review state")
+  await switchSession(sessions[2]!)
   await toggle.click()
   await panel.getByRole("button", { name: "Open file" }).click()
   await selectedTab("Open file")
 
-  await switchSession("Alpha review state")
+  await switchSession(sessions[0]!)
   await selectedTab("README.md")
   await review.click()
   await selectedFile("gamma.ts")
   await panel.getByRole("tab", { name: "README.md", exact: true }).click()
-  await switchSession("Beta review state")
+  await switchSession(sessions[1]!)
   await selectedTab("Context")
-  await switchSession("Gamma review state")
+  await switchSession(sessions[2]!)
   await selectedTab("Open file")
 
   await page.reload()
   await expectSessionTitle(page, "Gamma review state")
   await selectedTab("Open file")
-  await switchSession("Beta review state")
+  await switchSession(sessions[1]!)
   await selectedTab("Context")
   await review.click()
   await expect(page.getByRole("button", { name: "Branch changes" })).toBeVisible()
   await selectedFile("beta.ts")
-  await switchSession("Alpha review state")
+  await switchSession(sessions[0]!)
   await selectedTab("README.md")
   await panel.getByRole("tab", { name: "README.md", exact: true }).press("Home")
   await expect(review).toHaveAttribute("aria-selected", "true")

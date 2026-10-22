@@ -44,6 +44,7 @@ export const DialogServer: Component<{
   server?: ServerConnection.Http
   onSave?: (server: ServerConnection.Http) => void
 }> = (props) => {
+  if (!useServers().canManage) return null
   const dialog = useDialog()
   const language = useLanguage()
   const platform = usePlatform()

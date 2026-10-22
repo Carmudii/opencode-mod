@@ -12,6 +12,10 @@ export type PairingCode = { code: string; expires_in: number }
 
 export type PairingSession = { token: string }
 
+export type TemporaryID = string
+
+export type TemporaryCapabilities = { history: "memory"; artifacts: "temporary-disk"; providerPrivacy: false }
+
 export type AbsolutePath = string
 
 export type ProjectID = string
@@ -302,6 +306,40 @@ export type VcsFileStatus = {
 
 export type VcsBranchList = Array<string>
 
+export type GitWorkspaceEntry = {
+  path: string
+  originalPath?: string
+  index: string
+  worktree: string
+  conflicted: boolean
+  untracked: boolean
+  submodule?: string
+}
+
+export type GitWorkspaceBranch = {
+  name: string
+  ref: string
+  hash: string
+  current: boolean
+  remote: boolean
+  upstream?: string
+  ahead: number
+  behind: number
+}
+
+export type GitWorkspaceRemote = { name: string; fetchURL: string; pushURL: string }
+
+export type GitWorkspaceCommit = {
+  hash: string
+  parents: Array<string>
+  authorName: string
+  authorEmail: string
+  timestamp: number
+  subject: string
+}
+
+export type GitWorkspaceStash = { ref: string; hash: string; message: string; timestamp: number }
+
 export type WebSearchID = string
 
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
@@ -315,6 +353,15 @@ export type ConfigModelReasoning =
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
 
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
+
+export type TemporaryLease = {
+  id: TemporaryID
+  basePath: string
+  expiresAt: number
+  heartbeatIntervalMs: number
+  idleTimeoutMs: number
+  capabilities: TemporaryCapabilities
+}
 
 export type LocationPublicRef = { directory: AbsolutePath }
 
@@ -851,6 +898,20 @@ export type FormMultiselectField1 = {
 export type FormAnswer1 = { [x: string]: FormValue1 }
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
+
+export type GitWorkspaceStatus = {
+  root: string
+  branch?: string
+  head?: string
+  upstream?: string
+  detached: boolean
+  unborn: boolean
+  ahead: number
+  behind: number
+  entries: Array<GitWorkspaceEntry>
+}
+
+export type GitWorkspaceLog = { items: Array<GitWorkspaceCommit>; hasMore: boolean }
 
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
@@ -2678,14 +2739,6 @@ export type UnauthorizedError = { readonly _tag: "UnauthorizedError"; readonly m
 export const isUnauthorizedError = (value: unknown): value is UnauthorizedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "UnauthorizedError"
 
-export type LocationNotFoundError = {
-  readonly _tag: "LocationNotFoundError"
-  readonly location: { readonly directory: string }
-  readonly message: string
-}
-export const isLocationNotFoundError = (value: unknown): value is LocationNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "LocationNotFoundError"
-
 export type ServiceUnavailableError = {
   readonly _tag: "ServiceUnavailableError"
   readonly message: string
@@ -2693,6 +2746,22 @@ export type ServiceUnavailableError = {
 }
 export const isServiceUnavailableError = (value: unknown): value is ServiceUnavailableError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ServiceUnavailableError"
+
+export type TemporaryNotFoundError = {
+  readonly _tag: "TemporaryNotFoundError"
+  readonly id: string
+  readonly message: string
+}
+export const isTemporaryNotFoundError = (value: unknown): value is TemporaryNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "TemporaryNotFoundError"
+
+export type LocationNotFoundError = {
+  readonly _tag: "LocationNotFoundError"
+  readonly location: { readonly directory: string }
+  readonly message: string
+}
+export const isLocationNotFoundError = (value: unknown): value is LocationNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "LocationNotFoundError"
 
 export type AgentNotFoundError = {
   readonly _tag: "AgentNotFoundError"
@@ -2919,6 +2988,25 @@ export type VcsInitNotSupportedError = {
 export const isVcsInitNotSupportedError = (value: unknown): value is VcsInitNotSupportedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "VcsInitNotSupportedError"
 
+export type GitWorkspaceOperationError = {
+  readonly _tag: "GitWorkspaceError"
+  readonly operation: string
+  readonly code:
+    | "not-repository"
+    | "invalid-input"
+    | "conflict"
+    | "not-found"
+    | "empty-index"
+    | "rejected"
+    | "authentication"
+    | "command-failed"
+    | "output-limit"
+  readonly message: string
+  readonly exitCode?: number
+}
+export const isGitWorkspaceOperationError = (value: unknown): value is GitWorkspaceOperationError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "GitWorkspaceError"
+
 export type ServerInfoOutput = ServerInfo
 
 export type ServerPairOutput = PairingCode
@@ -2926,6 +3014,16 @@ export type ServerPairOutput = PairingCode
 export type ServerConnectInput = { readonly code: { readonly code: string }["code"] }
 
 export type ServerConnectOutput = PairingSession
+
+export type TemporaryCreateOutput = TemporaryLease
+
+export type TemporaryHeartbeatInput = { readonly id: { readonly id: string }["id"] }
+
+export type TemporaryHeartbeatOutput = TemporaryLease
+
+export type TemporaryCloseInput = { readonly id: { readonly id: string }["id"] }
+
+export type TemporaryCloseOutput = void
 
 export type LocationGetInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
@@ -5981,6 +6079,193 @@ export type VcsDiffInput = {
 }
 
 export type VcsDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }
+
+export type GitWorkspaceStatusInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GitWorkspaceStatusOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceStageInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly paths: { readonly paths: readonly [string, ...Array<string>] }["paths"]
+}
+
+export type GitWorkspaceStageOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceUnstageInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly paths: { readonly paths: readonly [string, ...Array<string>] }["paths"]
+}
+
+export type GitWorkspaceUnstageOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceCommitInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly message: { readonly message: string }["message"]
+}
+
+export type GitWorkspaceCommitOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceBranchListInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GitWorkspaceBranchListOutput = { location: LocationPublicRef; data: Array<GitWorkspaceBranch> }
+
+export type GitWorkspaceBranchCreateInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string; readonly startPoint?: string; readonly switch?: boolean }["name"]
+  readonly startPoint?: { readonly name: string; readonly startPoint?: string; readonly switch?: boolean }["startPoint"]
+  readonly switch?: { readonly name: string; readonly startPoint?: string; readonly switch?: boolean }["switch"]
+}
+
+export type GitWorkspaceBranchCreateOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceBranchSwitchInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string }["name"]
+}
+
+export type GitWorkspaceBranchSwitchOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceRemoteListInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GitWorkspaceRemoteListOutput = { location: LocationPublicRef; data: Array<GitWorkspaceRemote> }
+
+export type GitWorkspaceRemoteAddInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string; readonly url: string }["name"]
+  readonly url: { readonly name: string; readonly url: string }["url"]
+}
+
+export type GitWorkspaceRemoteAddOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceRemoteRemoveInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string }["name"]
+}
+
+export type GitWorkspaceRemoteRemoveOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceFetchInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly remote?: { readonly remote?: string; readonly branch?: string }["remote"]
+  readonly branch?: { readonly remote?: string; readonly branch?: string }["branch"]
+}
+
+export type GitWorkspaceFetchOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspacePullInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly remote?: { readonly remote?: string; readonly branch?: string }["remote"]
+  readonly branch?: { readonly remote?: string; readonly branch?: string }["branch"]
+}
+
+export type GitWorkspacePullOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspacePushInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly remote?: { readonly remote?: string; readonly branch?: string }["remote"]
+  readonly branch?: { readonly remote?: string; readonly branch?: string }["branch"]
+}
+
+export type GitWorkspacePushOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceLogInput = {
+  readonly location?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref?: string | undefined
+    readonly limit?: number | undefined
+    readonly offset?: number | undefined
+  }["location"]
+  readonly ref?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref?: string | undefined
+    readonly limit?: number | undefined
+    readonly offset?: number | undefined
+  }["ref"]
+  readonly limit?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref?: string | undefined
+    readonly limit?: number | undefined
+    readonly offset?: number | undefined
+  }["limit"]
+  readonly offset?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref?: string | undefined
+    readonly limit?: number | undefined
+    readonly offset?: number | undefined
+  }["offset"]
+}
+
+export type GitWorkspaceLogOutput = { location: LocationPublicRef; data: GitWorkspaceLog }
+
+export type GitWorkspaceDiffInput = {
+  readonly location?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref: string
+    readonly path?: string | undefined
+    readonly context?: number | undefined
+  }["location"]
+  readonly ref: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref: string
+    readonly path?: string | undefined
+    readonly context?: number | undefined
+  }["ref"]
+  readonly path?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref: string
+    readonly path?: string | undefined
+    readonly context?: number | undefined
+  }["path"]
+  readonly context?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly ref: string
+    readonly path?: string | undefined
+    readonly context?: number | undefined
+  }["context"]
+}
+
+export type GitWorkspaceDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }
+
+export type GitWorkspaceStashListInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GitWorkspaceStashListOutput = { location: LocationPublicRef; data: Array<GitWorkspaceStash> }
+
+export type GitWorkspaceStashCreateInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly message?: { readonly message?: string; readonly includeUntracked?: boolean }["message"]
+  readonly includeUntracked?: { readonly message?: string; readonly includeUntracked?: boolean }["includeUntracked"]
+}
+
+export type GitWorkspaceStashCreateOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceStashApplyInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly ref: { readonly ref: string }["ref"]
+}
+
+export type GitWorkspaceStashApplyOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceStashPopInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly ref: { readonly ref: string }["ref"]
+}
+
+export type GitWorkspaceStashPopOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
+
+export type GitWorkspaceStashDropInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly ref: { readonly ref: string }["ref"]
+}
+
+export type GitWorkspaceStashDropOutput = { location: LocationPublicRef; data: GitWorkspaceStatus }
 
 export type DebugLocationListOutput = Array<LocationPublicRef>
 

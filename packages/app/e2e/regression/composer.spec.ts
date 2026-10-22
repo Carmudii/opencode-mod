@@ -627,6 +627,104 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
+test("keeps long model and reasoning controls usable beside Review and across viewport sizes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const prompts: Record<string, unknown>[] = []
+  const modelName = "Qwen3.8 Next Flash"
+  const { editor } = await openSession(page, {
+    name: "ComposerLongControls",
+    sessions: [
+      {
+        id: "ses_long_controls",
+        title: "Long model controls",
+        model: { providerID: "opencode", id: "qwen-next", variant: "xhigh" },
+      },
+    ],
+    provider: provider({ id: "qwen-next", name: modelName, variants: { high: {}, xhigh: {} } }),
+    sessionStatus: { ses_long_controls: { type: "running" } },
+    seed: { panes: { ses_long_controls: { sessionWidth: 450, review: true } } },
+    onPrompt: (input) => void prompts.push(input.body),
+  })
+  const composer = page.locator('[data-component="composer"]')
+  const model = composer.getByRole("button", { name: modelName, exact: true })
+  const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
+  await expect(page.locator("#review-panel")).toBeVisible()
+  await expect(page.locator('[data-slot="session-chat-panel"]')).toHaveCSS("width", "450px")
+  await editor.fill("Keep my prompt while resizing")
+
+  for (const [width, direction] of [
+    [1440, "ltr"],
+    [390, "rtl"],
+    [960, "ltr"],
+    [1440, "ltr"],
+  ] as const) {
+    if (width === 390) await page.getByRole("button", { name: "Toggle review" }).click()
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate((direction) => (document.documentElement.dir = direction), direction)
+    await expect(model).toHaveAccessibleName(modelName)
+    await expect(variant).toHaveText("xhigh")
+    await expect
+      .poll(() =>
+        composer.evaluate((element) => {
+          const bounds = element.getBoundingClientRect()
+          const controls = element.querySelector('[data-slot="composer-controls"]')!
+          const targets = [
+            element.querySelector('[data-component="composer-scroll"]')!,
+            ...element.querySelectorAll("button"),
+          ]
+          const rects = targets.map((target) => target.getBoundingClientRect())
+
+          return {
+            contained:
+              bounds.left >= 0 &&
+              bounds.right <= innerWidth &&
+              rects.every(
+                (rect) =>
+                  rect.width > 0 &&
+                  rect.left >= bounds.left &&
+                  rect.right <= bounds.right &&
+                  rect.top >= bounds.top &&
+                  rect.bottom <= bounds.bottom,
+              ),
+            overlap: rects.some((rect, index) =>
+              rects
+                .slice(index + 1)
+                .some(
+                  (other) =>
+                    Math.min(rect.right, other.right) > Math.max(rect.left, other.left) + 1 &&
+                    Math.min(rect.bottom, other.bottom) > Math.max(rect.top, other.top) + 1,
+                ),
+            ),
+            clipped: controls.scrollWidth > controls.clientWidth + 1,
+          }
+        }),
+      )
+      .toEqual({ contained: true, overlap: false, clipped: false })
+
+    await variant.click()
+    if (width === 390) {
+      await page
+        .getByRole("dialog", { name: "Choose model variant", exact: true })
+        .getByRole("button", { name: "xhigh", exact: true })
+        .click()
+    } else {
+      await page.getByRole("menuitemradio", { name: "xhigh", exact: true }).click()
+    }
+    await model.click()
+    await page
+      .getByRole("dialog", { name: "Select model", exact: true })
+      .getByRole("button", { name: new RegExp(modelName) })
+      .click()
+    await expect(editor).toHaveText("Keep my prompt while resizing")
+    await composer.getByRole("button", { name: /^Queue/ }).click({ trial: true })
+    await composer.getByRole("button", { name: "Send", exact: true }).click({ trial: true })
+  }
+
+  await composer.getByRole("button", { name: "Send", exact: true }).click()
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]).toMatchObject({ text: "Keep my prompt while resizing" })
+})
+
 test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
   const { editor: input } = await openSession(page, {
     name: "ComposerThinking",

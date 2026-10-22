@@ -9,6 +9,11 @@ import type {
   ServerPairOutput,
   ServerConnectInput,
   ServerConnectOutput,
+  TemporaryCreateOutput,
+  TemporaryHeartbeatInput,
+  TemporaryHeartbeatOutput,
+  TemporaryCloseInput,
+  TemporaryCloseOutput,
   LocationGetInput,
   LocationGetOutput,
   LocationReloadOutput,
@@ -261,6 +266,46 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  GitWorkspaceStatusInput,
+  GitWorkspaceStatusOutput,
+  GitWorkspaceStageInput,
+  GitWorkspaceStageOutput,
+  GitWorkspaceUnstageInput,
+  GitWorkspaceUnstageOutput,
+  GitWorkspaceCommitInput,
+  GitWorkspaceCommitOutput,
+  GitWorkspaceBranchListInput,
+  GitWorkspaceBranchListOutput,
+  GitWorkspaceBranchCreateInput,
+  GitWorkspaceBranchCreateOutput,
+  GitWorkspaceBranchSwitchInput,
+  GitWorkspaceBranchSwitchOutput,
+  GitWorkspaceRemoteListInput,
+  GitWorkspaceRemoteListOutput,
+  GitWorkspaceRemoteAddInput,
+  GitWorkspaceRemoteAddOutput,
+  GitWorkspaceRemoteRemoveInput,
+  GitWorkspaceRemoteRemoveOutput,
+  GitWorkspaceFetchInput,
+  GitWorkspaceFetchOutput,
+  GitWorkspacePullInput,
+  GitWorkspacePullOutput,
+  GitWorkspacePushInput,
+  GitWorkspacePushOutput,
+  GitWorkspaceLogInput,
+  GitWorkspaceLogOutput,
+  GitWorkspaceDiffInput,
+  GitWorkspaceDiffOutput,
+  GitWorkspaceStashListInput,
+  GitWorkspaceStashListOutput,
+  GitWorkspaceStashCreateInput,
+  GitWorkspaceStashCreateOutput,
+  GitWorkspaceStashApplyInput,
+  GitWorkspaceStashApplyOutput,
+  GitWorkspaceStashPopInput,
+  GitWorkspaceStashPopOutput,
+  GitWorkspaceStashDropInput,
+  GitWorkspaceStashDropOutput,
   DebugLocationListOutput,
   DebugLocationEvictInput,
   DebugLocationEvictOutput,
@@ -318,6 +363,25 @@ const adaptGroupServer = (raw: RawClient["server.server"]) => ({
   info: EndpointServerInfo(raw),
   pair: EndpointServerPair(raw),
   connect: EndpointServerConnect(raw),
+})
+
+const EndpointTemporaryCreate = (raw: RawClient["server.temporary"]) => () =>
+  preserveEffect<TemporaryCreateOutput>()(raw["temporary.create"]({}).pipe(Effect.mapError(mapClientError)))
+
+const EndpointTemporaryHeartbeat = (raw: RawClient["server.temporary"]) => (input: TemporaryHeartbeatInput) =>
+  preserveEffect<TemporaryHeartbeatOutput>()(
+    raw["temporary.heartbeat"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointTemporaryClose = (raw: RawClient["server.temporary"]) => (input: TemporaryCloseInput) =>
+  preserveEffect<TemporaryCloseOutput>()(
+    raw["temporary.close"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupTemporary = (raw: RawClient["server.temporary"]) => ({
+  create: EndpointTemporaryCreate(raw),
+  heartbeat: EndpointTemporaryHeartbeat(raw),
+  close: EndpointTemporaryClose(raw),
 })
 
 const EndpointLocationGet = (raw: RawClient["server.location"]) => (input?: LocationGetInput) =>
@@ -1590,6 +1654,182 @@ const adaptGroupVcs = (raw: RawClient["server.vcs"]) => ({
   diff: EndpointVcsDiff(raw),
 })
 
+const EndpointGitWorkspaceStatus = (raw: RawClient["server.git"]) => (input?: GitWorkspaceStatusInput) =>
+  preserveEffect<GitWorkspaceStatusOutput>()(
+    raw["git.workspace.status"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceStage = (raw: RawClient["server.git"]) => (input: GitWorkspaceStageInput) =>
+  preserveEffect<GitWorkspaceStageOutput>()(
+    raw["git.workspace.stage"]({ query: { location: input["location"] }, payload: { paths: input["paths"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceUnstage = (raw: RawClient["server.git"]) => (input: GitWorkspaceUnstageInput) =>
+  preserveEffect<GitWorkspaceUnstageOutput>()(
+    raw["git.workspace.unstage"]({ query: { location: input["location"] }, payload: { paths: input["paths"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceCommit = (raw: RawClient["server.git"]) => (input: GitWorkspaceCommitInput) =>
+  preserveEffect<GitWorkspaceCommitOutput>()(
+    raw["git.workspace.commit"]({
+      query: { location: input["location"] },
+      payload: { message: input["message"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceBranchList = (raw: RawClient["server.git"]) => (input?: GitWorkspaceBranchListInput) =>
+  preserveEffect<GitWorkspaceBranchListOutput>()(
+    raw["git.workspace.branch.list"]({ query: { location: input?.["location"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceBranchCreate = (raw: RawClient["server.git"]) => (input: GitWorkspaceBranchCreateInput) =>
+  preserveEffect<GitWorkspaceBranchCreateOutput>()(
+    raw["git.workspace.branch.create"]({
+      query: { location: input["location"] },
+      payload: { name: input["name"], startPoint: input["startPoint"], switch: input["switch"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceBranchSwitch = (raw: RawClient["server.git"]) => (input: GitWorkspaceBranchSwitchInput) =>
+  preserveEffect<GitWorkspaceBranchSwitchOutput>()(
+    raw["git.workspace.branch.switch"]({
+      query: { location: input["location"] },
+      payload: { name: input["name"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceRemoteList = (raw: RawClient["server.git"]) => (input?: GitWorkspaceRemoteListInput) =>
+  preserveEffect<GitWorkspaceRemoteListOutput>()(
+    raw["git.workspace.remote.list"]({ query: { location: input?.["location"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceRemoteAdd = (raw: RawClient["server.git"]) => (input: GitWorkspaceRemoteAddInput) =>
+  preserveEffect<GitWorkspaceRemoteAddOutput>()(
+    raw["git.workspace.remote.add"]({
+      query: { location: input["location"] },
+      payload: { name: input["name"], url: input["url"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceRemoteRemove = (raw: RawClient["server.git"]) => (input: GitWorkspaceRemoteRemoveInput) =>
+  preserveEffect<GitWorkspaceRemoteRemoveOutput>()(
+    raw["git.workspace.remote.remove"]({
+      query: { location: input["location"] },
+      payload: { name: input["name"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceFetch = (raw: RawClient["server.git"]) => (input?: GitWorkspaceFetchInput) =>
+  preserveEffect<GitWorkspaceFetchOutput>()(
+    raw["git.workspace.fetch"]({
+      query: { location: input?.["location"] },
+      payload: { remote: input?.["remote"], branch: input?.["branch"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspacePull = (raw: RawClient["server.git"]) => (input?: GitWorkspacePullInput) =>
+  preserveEffect<GitWorkspacePullOutput>()(
+    raw["git.workspace.pull"]({
+      query: { location: input?.["location"] },
+      payload: { remote: input?.["remote"], branch: input?.["branch"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspacePush = (raw: RawClient["server.git"]) => (input?: GitWorkspacePushInput) =>
+  preserveEffect<GitWorkspacePushOutput>()(
+    raw["git.workspace.push"]({
+      query: { location: input?.["location"] },
+      payload: { remote: input?.["remote"], branch: input?.["branch"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceLog = (raw: RawClient["server.git"]) => (input?: GitWorkspaceLogInput) =>
+  preserveEffect<GitWorkspaceLogOutput>()(
+    raw["git.workspace.log"]({
+      query: { location: input?.["location"], ref: input?.["ref"], limit: input?.["limit"], offset: input?.["offset"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceDiff = (raw: RawClient["server.git"]) => (input: GitWorkspaceDiffInput) =>
+  preserveEffect<GitWorkspaceDiffOutput>()(
+    raw["git.workspace.diff"]({
+      query: { location: input["location"], ref: input["ref"], path: input["path"], context: input["context"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceStashList = (raw: RawClient["server.git"]) => (input?: GitWorkspaceStashListInput) =>
+  preserveEffect<GitWorkspaceStashListOutput>()(
+    raw["git.workspace.stash.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceStashCreate = (raw: RawClient["server.git"]) => (input?: GitWorkspaceStashCreateInput) =>
+  preserveEffect<GitWorkspaceStashCreateOutput>()(
+    raw["git.workspace.stash.create"]({
+      query: { location: input?.["location"] },
+      payload: { message: input?.["message"], includeUntracked: input?.["includeUntracked"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGitWorkspaceStashApply = (raw: RawClient["server.git"]) => (input: GitWorkspaceStashApplyInput) =>
+  preserveEffect<GitWorkspaceStashApplyOutput>()(
+    raw["git.workspace.stash.apply"]({ query: { location: input["location"] }, payload: { ref: input["ref"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceStashPop = (raw: RawClient["server.git"]) => (input: GitWorkspaceStashPopInput) =>
+  preserveEffect<GitWorkspaceStashPopOutput>()(
+    raw["git.workspace.stash.pop"]({ query: { location: input["location"] }, payload: { ref: input["ref"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointGitWorkspaceStashDrop = (raw: RawClient["server.git"]) => (input: GitWorkspaceStashDropInput) =>
+  preserveEffect<GitWorkspaceStashDropOutput>()(
+    raw["git.workspace.stash.drop"]({ query: { location: input["location"] }, payload: { ref: input["ref"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupGit = (raw: RawClient["server.git"]) => ({
+  workspace: {
+    status: EndpointGitWorkspaceStatus(raw),
+    stage: EndpointGitWorkspaceStage(raw),
+    unstage: EndpointGitWorkspaceUnstage(raw),
+    commit: EndpointGitWorkspaceCommit(raw),
+    branch: {
+      list: EndpointGitWorkspaceBranchList(raw),
+      create: EndpointGitWorkspaceBranchCreate(raw),
+      switch: EndpointGitWorkspaceBranchSwitch(raw),
+    },
+    remote: {
+      list: EndpointGitWorkspaceRemoteList(raw),
+      add: EndpointGitWorkspaceRemoteAdd(raw),
+      remove: EndpointGitWorkspaceRemoteRemove(raw),
+    },
+    fetch: EndpointGitWorkspaceFetch(raw),
+    pull: EndpointGitWorkspacePull(raw),
+    push: EndpointGitWorkspacePush(raw),
+    log: EndpointGitWorkspaceLog(raw),
+    diff: EndpointGitWorkspaceDiff(raw),
+    stash: {
+      list: EndpointGitWorkspaceStashList(raw),
+      create: EndpointGitWorkspaceStashCreate(raw),
+      apply: EndpointGitWorkspaceStashApply(raw),
+      pop: EndpointGitWorkspaceStashPop(raw),
+      drop: EndpointGitWorkspaceStashDrop(raw),
+    },
+  },
+})
+
 const EndpointDebugLocationList = (raw: RawClient["server.debug"]) => () =>
   preserveEffect<DebugLocationListOutput>()(raw["debug.location"]({}).pipe(Effect.mapError(mapClientError)))
 
@@ -1646,6 +1886,7 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 
 const adaptClient = (raw: RawClient) => ({
   server: adaptGroupServer(raw["server.server"]),
+  temporary: adaptGroupTemporary(raw["server.temporary"]),
   location: adaptGroupLocation(raw["server.location"]),
   agent: adaptGroupAgent(raw["server.agent"]),
   plugin: adaptGroupPlugin(raw["server.plugin"]),
@@ -1672,6 +1913,7 @@ const adaptClient = (raw: RawClient) => ({
   reference: adaptGroupReference(raw["server.reference"]),
   worktree: adaptGroupWorktree(raw["server.worktree"]),
   vcs: adaptGroupVcs(raw["server.vcs"]),
+  git: adaptGroupGit(raw["server.git"]),
   debug: adaptGroupDebug(raw["server.debug"]),
   migration: adaptGroupMigration(raw["server.migration"]),
   websearch: adaptGroupWebsearch(raw["server.websearch"]),

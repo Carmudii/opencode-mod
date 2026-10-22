@@ -2,7 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Loader } from "@opencode/ui/loader"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import {
   cellAtPoint,
   extendTo,
@@ -70,6 +70,7 @@ const settleDelay = 150
 /** A read-only Excel workbook with a tab per visible sheet. */
 export default function OfficeSpreadsheet(props: FileViewerProps) {
   const ctx = useExtension()
+  const showToast = useShowToast()
   const panel = createUniqueId()
 
   // `selecting` is the tab the user picked while its sheet opens in the worker.
@@ -262,6 +263,7 @@ function SpreadsheetGrid(props: {
   onNavigate: (sheet: string, cell: CellAddr) => void
 }) {
   const ctx = useExtension()
+  const showToast = useShowToast()
   const id = createUniqueId()
   const controller = new AbortController()
   let scroller: HTMLDivElement | undefined

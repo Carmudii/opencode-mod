@@ -1,10 +1,11 @@
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { lazy, onCleanup, Suspense } from "solid-js"
 import { createKeyed, onIdle, Command, SettingsPage, TitlebarItem, type Setup, type SetupContext } from "../sdk"
 import { updaterAction } from "./action"
 import type definition from "./index"
 
 const setup: Setup<typeof definition> = (ctx) => {
+  const showToast = useShowToast()
   whatsNew(ctx)
 
   if (!ctx.desktop) return
@@ -19,7 +20,7 @@ const setup: Setup<typeof definition> = (ctx) => {
   const act = (name: "check" | "install") => {
     const live = updater()
 
-    if (live.status === "active") return void import("./actions").then((module) => module[name](ctx, live.value))
+    if (live.status === "active") return void import("./actions").then((module) => module[name](ctx, live.value, showToast))
 
     // Not loaded yet, or gone (disabled, failed, blocked, restarting): nothing can check or install.
     showToast({ title: ctx.t("common.requestFailed") })

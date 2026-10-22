@@ -152,9 +152,9 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
                 <div data-slot="basic-tool-tool-info-structured">
                   <div data-slot="basic-tool-tool-info-main">
                     <span data-slot="basic-tool-tool-title">{name()}</span>
-                    <Show when={split.subtitle && (split.href || !(open() && state.clipped))}>
+                    <Show when={split.subtitle && (split.href || split.onSubtitleClick || !(open() && state.clipped))}>
                       <Show
-                        when={split.href}
+                        when={split.href || split.onSubtitleClick}
                         fallback={
                           <span ref={subtitle} data-slot="basic-tool-tool-subtitle">
                             {split.subtitle}
@@ -164,7 +164,15 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
                         <a
                           data-slot="basic-tool-tool-subtitle"
                           class="clickable subagent-link"
-                          href={split.href!}
+                          href={split.href}
+                          role={split.href ? undefined : "button"}
+                          tabIndex={split.href ? undefined : 0}
+                          onKeyDown={(event) => {
+                            if (split.href || (event.key !== "Enter" && event.key !== " ")) return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            event.currentTarget.click()
+                          }}
                           onClick={(event) => {
                             event.stopPropagation()
                             split.onSubtitleClick?.(event)

@@ -2,7 +2,7 @@ import { batch, createComputed, createEffect, createMemo, on, onCleanup } from "
 import { createStore, produce, reconcile } from "solid-js/store"
 import { isFileNotFoundError } from "@opencode/client/promise"
 import { createSimpleContext } from "@opencode/ui/context"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { useParams } from "@solidjs/router"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -43,6 +43,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const params = useParams()
     const serverSDK = useServerSDK()
     const language = useLanguage()
+    const showToast = useToast()
     const extensions = useExtensionAttachment()
 
     const scope = createMemo(() => sdk().directory)

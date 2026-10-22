@@ -39,12 +39,16 @@ import { Snapshot } from "@opencode/schema/snapshot"
 import { Vcs } from "@opencode/schema/vcs"
 import { WebSearch } from "@opencode/schema/websearch"
 import { Workspace } from "@opencode/schema/workspace"
+import { GitWorkspace } from "@opencode/schema/git-workspace"
+import { Temporary } from "@opencode/schema/temporary"
 import { Effect, Schema } from "effect"
 import { fileURLToPath } from "url"
 
 const promiseContract = compile(ClientApi, { groupNames, omitEndpoints: promiseOmitEndpoints })
 const effectContract = compile(ClientApi, { groupNames, omitEndpoints: effectOmitEndpoints })
 const effectTypeReferences = [
+  ...namespaceTypes("GitWorkspace", "@opencode/schema/git-workspace", GitWorkspace),
+  ...namespaceTypes("Temporary", "@opencode/schema/temporary", Temporary),
   ...namespaceTypes("Agent", "@opencode/schema/agent", Agent),
   ...namespaceTypes("Command", "@opencode/schema/command", Command),
   ...namespaceTypes("Config", "@opencode/schema/config", Config),

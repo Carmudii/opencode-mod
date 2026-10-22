@@ -39,58 +39,84 @@ export const retainedBlobGrace = 30_000
 
 type Retained = { blob: Blob; url: string; release: ReturnType<typeof setTimeout> | undefined }
 
-const retained = new Map<string, Retained>()
+type BlobScope = {
+  retained: Map<string, Retained>
+  refs: Map<string, Set<string>>
+  aliases: Map<string, string>
+  loader: ((id: string) => Promise<string | undefined>) | undefined
+  disposed: boolean
+}
 
-// Document keys that reference each image id; an id with no keys is released after the grace.
-const refs = new Map<string, Set<string>>()
+function createBlobScope(): BlobScope {
+  return {
+    retained: new Map<string, Retained>(),
+    refs: new Map<string, Set<string>>(),
+    aliases: new Map<string, string>(),
+    loader: undefined,
+    disposed: false,
+  }
+}
 
-// Image ids that were restored under a different id (a store without WebCrypto assigns fresh
-// ones); live references still carry the original.
-const aliases = new Map<string, string>()
+const normalBlobs = createBlobScope()
 
-// Fetches image bytes from the store created last. Documents load without their bytes; a consumer
-// that renders or sends an image resolves its URL through here, so a history full of large
-// attachments costs nothing at startup.
-let loader: ((id: string) => Promise<string | undefined>) | undefined
+// Private ids carry their store's prefix so existing image consumers can resolve them without
+// changing the normal window's lazy loader. Discard removes this registration and its URLs.
+const privateBlobs = new Map<string, BlobScope>()
+
+function blobScope(id: string) {
+  if (!id.startsWith("temporary:")) return normalBlobs
+
+  return privateBlobs.get(id.slice(0, id.lastIndexOf(":") + 1))
+}
 
 /** The object URL for an image reference, loading its bytes from the draft store on first use. */
 export function resolveBlobUrl(blob: { id: string; url?: string }) {
+  const scope = blobScope(blob.id)
+
+  if (!scope || scope.disposed) return Promise.resolve(undefined)
+
   if (blob.url) return Promise.resolve(blob.url)
-  const existing = retained.get(aliases.get(blob.id) ?? blob.id)
+  const existing = scope.retained.get(scope.aliases.get(blob.id) ?? blob.id)
 
   if (existing) return Promise.resolve(existing.url)
 
-  return loader?.(blob.id) ?? Promise.resolve(undefined)
+  return scope.loader?.(blob.id) ?? Promise.resolve(undefined)
 }
 
-function blobUrl(id: string, blob: Blob, grace?: number) {
-  const existing = retained.get(id)
+function blobUrl(id: string, blob: Blob, grace?: number, scope = normalBlobs) {
+  if (scope.disposed) throw new DOMException("Draft store is closed", "AbortError")
+  const existing = scope.retained.get(id)
 
   if (existing) return existing.url
   const url = URL.createObjectURL(blob)
+
   // Without a grace the image has no store to reference it from and stays for the page's lifetime.
-  const release = grace === undefined || refs.get(id)?.size ? undefined : setTimeout(() => revoke(id), grace)
-  retained.set(id, { blob, url, release })
+  const release =
+    grace === undefined || scope.refs.get(id)?.size ? undefined : setTimeout(() => revoke(id, scope), grace)
+
+  scope.retained.set(id, { blob, url, release })
 
   return url
 }
 
 // Record which image ids `key` now references; ids it dropped are released once no other document
 // references them, ids it gained stay pinned.
-function retain(key: string, ids: ReadonlySet<string>, grace: number) {
-  for (const [id, keys] of refs) {
-    if (ids.has(id) || !keys.delete(key) || keys.size) continue
-    refs.delete(id)
-    const entry = retained.get(id)
+function retain(key: string, ids: ReadonlySet<string>, grace: number, scope = normalBlobs) {
+  if (scope.disposed) return
 
-    if (entry) entry.release = setTimeout(() => revoke(id), grace)
+  for (const [id, keys] of scope.refs) {
+    if (ids.has(id) || !keys.delete(key) || keys.size) continue
+    scope.refs.delete(id)
+    const entry = scope.retained.get(id)
+
+    if (entry) entry.release = setTimeout(() => revoke(id, scope), grace)
   }
 
   for (const id of ids) {
-    const keys = refs.get(id) ?? new Set<string>()
+    const keys = scope.refs.get(id) ?? new Set<string>()
     keys.add(key)
-    refs.set(id, keys)
-    const entry = retained.get(id)
+    scope.refs.set(id, keys)
+    const entry = scope.retained.get(id)
 
     if (!entry) continue
     clearTimeout(entry.release)
@@ -98,14 +124,15 @@ function retain(key: string, ids: ReadonlySet<string>, grace: number) {
   }
 }
 
-function revoke(id: string) {
-  const entry = retained.get(id)
+function revoke(id: string, scope = normalBlobs) {
+  const entry = scope.retained.get(id)
 
   if (!entry) return
+  clearTimeout(entry.release)
   URL.revokeObjectURL(entry.url)
-  retained.delete(id)
+  scope.retained.delete(id)
 
-  for (const [from, to] of aliases) if (to === id) aliases.delete(from)
+  for (const [from, to] of scope.aliases) if (to === id) scope.aliases.delete(from)
 }
 
 // Image ids a document references: `{ blob: { id } }` parts, not text chunk lists.
@@ -151,12 +178,22 @@ export async function createBlobReference(blob: Blob): Promise<BlobReference> {
   return { id, url: blobUrl(id, blob) }
 }
 
-export function createDraftStore(driver: Driver, options: { grace?: number } = {}): DraftStore {
+export function createDraftStore(
+  driver: Driver,
+  options: { grace?: number; scope?: string } = {},
+): DraftStore & { dispose(): void } {
   const grace = options.grace ?? retainedBlobGrace
+  const scope = options.scope ? createBlobScope() : normalBlobs
+  const retained = scope.retained
+  const aliases = scope.aliases
+  let disposed = false
   const versions = new Map<string, number>()
   const loading = new Map<string, Promise<string | undefined>>()
 
+  if (options.scope) privateBlobs.set(options.scope, scope)
+
   const loadBlobUrl = (id: string) => {
+    if (disposed) return Promise.resolve(undefined)
     const existing = retained.get(id)
 
     if (existing) return Promise.resolve(existing.url)
@@ -166,7 +203,7 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
 
     const next = driver
       .getBlob(id)
-      .then((blob) => (blob ? blobUrl(id, blob, grace) : undefined))
+      .then((blob) => (blob && !disposed ? blobUrl(id, blob, grace, scope) : undefined))
       .finally(() => loading.delete(id))
 
     loading.set(id, next)
@@ -174,12 +211,15 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
     return next
   }
 
-  loader = loadBlobUrl
+  scope.loader = loadBlobUrl
 
   const putBlob = async (blob: Blob) => {
+    if (disposed) throw new DOMException("Draft store is closed", "AbortError")
     const id = await driver.putBlob(blob)
 
-    return { id, url: blobUrl(id, blob, grace) }
+    if (disposed) throw new DOMException("Draft store is closed", "AbortError")
+
+    return { id, url: blobUrl(id, blob, grace, scope) }
   }
 
   // Keyed by chunk content so unchanged chunks are never hashed or sent again while the draft is
@@ -189,6 +229,7 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
   const chunks = new Map<string, string>()
 
   const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
+    if (disposed) return value
     cache.set(key, value)
 
     if (cache.size > textCacheLimit) cache.delete(cache.keys().next().value!)
@@ -325,7 +366,11 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
 
         if (!source) return
         const blob = await source.blob()
+
+        if (disposed) return
         const next = await driver.putBlob(blob)
+
+        if (disposed) return
         renamed.set(id, next)
 
         if (source.chunk !== undefined) {
@@ -335,7 +380,7 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
           return
         }
 
-        blobUrl(next, blob, grace)
+        blobUrl(next, blob, grace, scope)
 
         if (next === id) return
 
@@ -368,26 +413,29 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
   }
 
   const setDocument = async (key: string, document: unknown) => {
+    if (disposed) return
     const version = (versions.get(key) ?? 0) + 1
     versions.set(key, version)
     const sources: Sources = new Map()
     const encoded = await encode(document, sources)
 
-    if (versions.get(key) !== version) return
+    if (disposed || versions.get(key) !== version) return
     // The store refuses the write while any referenced blob is missing, so the previous document
     // stays visible until the bytes are back. Covers a blob collected while a cache, another tab,
     // or the composer's history still held its id.
     const missing = await driver.set(key, JSON.stringify(encoded), true)
 
+    if (disposed || versions.get(key) !== version) return
+
     if (missing.length === 0) {
-      retain(key, imageIDs(encoded), grace)
+      retain(key, imageIDs(encoded), grace, scope)
 
       return
     }
 
     const renamed = await restore(missing, sources)
 
-    if (versions.get(key) !== version) return
+    if (disposed || versions.get(key) !== version) return
     const unrestored = missing.filter((id) => !renamed.has(id))
 
     if (unrestored.length)
@@ -395,31 +443,55 @@ export function createDraftStore(driver: Driver, options: { grace?: number } = {
     // Anything still missing has no bytes anywhere; the owning codec drops such references on read.
     const final = rename(encoded, renamed)
     await driver.set(key, JSON.stringify(final), false)
-    retain(key, imageIDs(final), grace)
+
+    if (!disposed) retain(key, imageIDs(final), grace, scope)
   }
 
   return {
     getItem: async (key) => {
+      if (disposed) return null
       const value = await driver.get(key)
 
-      if (value === null) return null
+      if (disposed || value === null) return null
       const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(value)
 
       // Let the owning persistence codec apply its invalid-document policy.
       if (Option.isNone(parsed)) return value
       // A loaded document is live in the composer: pin its images before decode mints their URLs.
-      retain(key, imageIDs(parsed.value), grace)
+      retain(key, imageIDs(parsed.value), grace, scope)
 
-      return JSON.stringify(await decode(parsed.value))
+      const decoded = await decode(parsed.value)
+
+      return disposed ? null : JSON.stringify(decoded)
     },
     setItem: (key, value) => setDocument(key, JSON.parse(value)),
     setDocument,
     removeItem: async (key) => {
+      if (disposed) return
       versions.set(key, (versions.get(key) ?? 0) + 1)
       await driver.remove(key)
-      retain(key, new Set(), grace)
+
+      if (!disposed) retain(key, new Set(), grace, scope)
     },
     putBlob,
+    dispose() {
+      if (disposed) return
+      disposed = true
+      versions.clear()
+      loading.clear()
+      chunkIds.clear()
+      chunks.clear()
+
+      if (scope.loader === loadBlobUrl) scope.loader = undefined
+
+      if (!options.scope) return
+      scope.disposed = true
+      privateBlobs.delete(options.scope)
+
+      for (const id of retained.keys()) revoke(id, scope)
+      scope.refs.clear()
+      aliases.clear()
+    },
   }
 }
 
@@ -551,7 +623,8 @@ function referenced(json: string) {
 }
 
 export async function blobDataUrl(blob: BlobReference, mime: string) {
-  const kept = retained.get(aliases.get(blob.id) ?? blob.id)
+  const scope = blobScope(blob.id)
+  const kept = scope?.retained.get(scope.aliases.get(blob.id) ?? blob.id)
   const url = kept ? undefined : await resolveBlobUrl(blob)
 
   if (!kept && !url) throw new Error(`Attachment ${blob.id} has no stored bytes`)

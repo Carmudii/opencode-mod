@@ -1,6 +1,6 @@
 import type { Config, Path, Project, ProviderAuthResponse } from "@/runtime/server/types"
 import type { LocationGetInput, LocationGetOutput, ProjectListOutput } from "@opencode/client/promise"
-import { showToast } from "@/shell/notifications/toast"
+import type { useToast } from "@/shell/notifications/toast"
 import { getFilename } from "@opencode/util/path"
 import { retry } from "@opencode/util/retry"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
@@ -135,6 +135,7 @@ export async function bootstrapDirectory(input: {
   store: Store<State>
   setStore: SetStoreFunction<State>
   translate: (key: string, vars?: Record<string, string | number>) => string
+  showToast: ReturnType<typeof useToast>
   global: {
     config: Config
     path: Path
@@ -168,7 +169,7 @@ export async function bootstrapDirectory(input: {
   if (slowErrs.length > 0) {
     console.error("Failed to finish bootstrap instance", slowErrs[0])
     const project = getFilename(input.directory)
-    showToast({
+    input.showToast({
       variant: "error",
       title: input.translate("toast.project.reloadFailed.title", { project }),
       description: formatServerError(slowErrs[0], input.translate),

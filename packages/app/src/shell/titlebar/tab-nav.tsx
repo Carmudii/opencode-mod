@@ -9,6 +9,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection, serverName, useServers } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
@@ -41,6 +42,7 @@ export function TabNavItem(props: {
   orientation?: "horizontal" | "vertical"
 }) {
   const language = useLanguage()
+  const platform = usePlatform()
   const [menu, setMenu] = createStore({ open: false, rename: false })
   const [editing, setEditing] = createSignal(false)
   const [titleOverflowing, setTitleOverflowing] = createSignal(false)
@@ -259,7 +261,16 @@ export function TabNavItem(props: {
         aria-expanded={menu.open}
         data-slot="tab-link"
         data-titlebar-tab-link
-        href={props.href}
+        href={platform.temporary ? undefined : props.href}
+        role={platform.temporary ? "button" : undefined}
+        tabIndex={platform.temporary ? 0 : undefined}
+        onKeyDown={(event) => {
+          if (!platform.temporary || editing() || props.suppressNavigation) return
+
+          if (event.key !== "Enter" && event.key !== " ") return
+          event.preventDefault()
+          props.onNavigate()
+        }}
         draggable={false}
         onDragStart={(event) => {
           event.preventDefault()
@@ -436,6 +447,7 @@ export function DraftTabItem(props: {
   orientation?: "horizontal" | "vertical"
 }) {
   const language = useLanguage()
+  const platform = usePlatform()
 
   const closeTab = (event: MouseEvent) => {
     event.preventDefault()
@@ -469,7 +481,16 @@ export function DraftTabItem(props: {
       <a
         data-slot="tab-link"
         data-titlebar-tab-link
-        href={props.href}
+        href={platform.temporary ? undefined : props.href}
+        role={platform.temporary ? "button" : undefined}
+        tabIndex={platform.temporary ? 0 : undefined}
+        onKeyDown={(event) => {
+          if (!platform.temporary || props.suppressNavigation) return
+
+          if (event.key !== "Enter" && event.key !== " ") return
+          event.preventDefault()
+          props.onNavigate()
+        }}
         draggable={false}
         onDragStart={(event) => {
           event.preventDefault()

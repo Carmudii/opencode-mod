@@ -16,6 +16,8 @@ import { Slot, type BackgroundTask, type MountedSession, type SessionScreen } fr
 import { MessageTimeline } from "@/session/timeline/message-timeline"
 import { ComposerDropzone } from "@/composer/dropzone"
 import { useSettings } from "@/settings/model"
+import { usePlatform } from "@/runtime/platform/platform"
+import { TitlebarRight } from "@/shell/titlebar/right-slot"
 import type { SessionModel } from "@/session/model"
 import { SESSION_PANEL_WIDTH_MIN } from "@/session/session-panel-width"
 import { SessionPanelFrame } from "@/session/session-frame"
@@ -66,6 +68,7 @@ function SessionScreenContent(props: {
   const host = useExtensionHost()
   const attachment = useExtensionAttachment()
   const settings = useSettings()
+  const platform = usePlatform()
   const isDesktop = session.isDesktop
   const bottomMobileTabs = () => settings.general.mobileTitlebarPosition() === "bottom"
   const sidebar = createPanelSidebar()
@@ -249,7 +252,9 @@ function SessionScreenContent(props: {
       return (
         <MessageTimeline
           active={active()}
-          hideHeader={!isDesktop()}
+          hideHeader={
+            platform.platform === "web" ? source.identity.sessionID() !== session.identity.sessionID() : !isDesktop()
+          }
           session={source}
           view={own()}
           screen={props.screen}
@@ -345,7 +350,7 @@ function SessionScreenContent(props: {
             )}
           </Match>
           <Match when={session.identity.params.id}>
-            <Show when={isDesktop() && !messagesReady()}>
+            <Show when={(platform.platform === "web" || isDesktop()) && !messagesReady()}>
               <SessionIdentityHeader sessionID={session.identity.params.id ?? ""} session={session.data.info()}>
                 <SessionRunningMenu
                   sessionID={session.identity.params.id}
@@ -376,14 +381,29 @@ function SessionScreenContent(props: {
         <div ref={screen.panel.ref} class="relative flex-1 min-h-0 flex flex-col md:flex-row gap-2">
           {/* Keep the control outside panel animations. */}
           <Show when={isDesktop() && messagesReady() && session.identity.params.id}>
-            <div
-              class="absolute end-3 top-0 z-30 h-12 flex items-center"
-              data-slot="session-review-toggle"
-              onPointerDown={hideTimelineScrollbar}
-              onClick={hideTimelineScrollbar}
+            <Show
+              when={platform.platform === "web"}
+              fallback={
+                <div
+                  class="absolute end-3 top-0 z-30 h-12 flex items-center"
+                  data-slot="session-review-toggle"
+                  onPointerDown={hideTimelineScrollbar}
+                  onClick={hideTimelineScrollbar}
+                >
+                  <SessionReviewToggle />
+                </div>
+              }
             >
-              <SessionReviewToggle />
-            </div>
+              <TitlebarRight>
+                <div
+                  data-slot="session-review-toggle"
+                  onPointerDown={hideTimelineScrollbar}
+                  onClick={hideTimelineScrollbar}
+                >
+                  <SessionReviewToggle />
+                </div>
+              </TitlebarRight>
+            </Show>
           </Show>
           <div
             classList={{

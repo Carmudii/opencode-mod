@@ -6,7 +6,7 @@ import { Button } from "@opencode/ui/button"
 import { Accordion } from "@opencode/ui/accordion"
 import { StickyAccordionHeader } from "@opencode/ui/sticky-accordion-header"
 import { ScrollView } from "@opencode/ui/scroll-view"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { File } from "@opencode/session-ui/file"
 import { Markdown } from "@opencode/session-ui/markdown"
@@ -81,6 +81,7 @@ const emptyMessages: SessionMessageInfo[] = []
 
 export default function SessionContextTab(props: { session: MountedSession }) {
   const ctx = useExtension()
+  const showToast = useShowToast()
   const layout = ctx.layout
   const system = ctx.system
   const i18n = useI18n()

@@ -20,6 +20,11 @@ export const experiments: Experiment[] = [
     title: "New designs",
     description: "Preview the new TUI designs",
   },
+  {
+    id: "auto_background",
+    title: "Auto-background commands",
+    description: "Automatically background eligible shell and subagent calls, as with Ctrl+B. Set the delay in Settings (default: 5 seconds).",
+  },
 ]
 
 export function DialogExperiments() {

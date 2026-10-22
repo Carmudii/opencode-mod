@@ -281,6 +281,7 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
   }
 
   onMount(() => {
+    if (platform.temporary) return
     void ensureFatalErrorRecorded().catch(() => undefined)
     void import("@sentry/solid")
       .then(({ captureException, isEnabled }) => {

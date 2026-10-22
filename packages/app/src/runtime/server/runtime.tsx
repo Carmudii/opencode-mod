@@ -1,5 +1,15 @@
 import { createSimpleContext } from "@opencode/ui/context"
-import { Accessor, batch, createEffect, createMemo, createResource, createRoot, getOwner, untrack } from "solid-js"
+import {
+  Accessor,
+  batch,
+  createEffect,
+  createMemo,
+  createResource,
+  createRoot,
+  getOwner,
+  onCleanup,
+  untrack,
+} from "solid-js"
 import { createServerProjects, RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServers } from "./registry"
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
@@ -14,9 +24,10 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { createDesktopData } from "./data"
 import { ModelState } from "./persistence"
 import { useLanguage } from "@/runtime/i18n/language"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { formatServerError } from "./errors"
 import { useSettings } from "@/settings/model"
+import { usePlatform } from "@/runtime/platform/platform"
 import { timelinePreset } from "@opencode/session-ui/timeline/detail"
 import type { SessionInfo } from "@opencode/client/promise"
 import { resolveProjectForSession, resolveSessionDetailsProject } from "@/shell/layout/helpers"
@@ -32,13 +43,14 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
     )
 
     const models = createGlobalModels()
-    const notificationCoordinator = createNotificationCoordinator()
+    const notificationCoordinator = createNotificationCoordinator({ temporary: usePlatform().temporary })
 
     const serverCtxs = new Map<ServerConnection.Key, ReturnType<typeof createServerController>>()
     const serverCtxDisposers = new Map<ServerConnection.Key, () => void>()
     // The credentials each controller started with, as plain values: the listed connection is a store proxy that
     // already reads the new password once the user saves it.
     const serverCtxCredentials = new Map<ServerConnection.Key, string>()
+    let disposed = false
 
     const owner = getOwner()
 
@@ -51,7 +63,14 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
       serverCtxs.delete(key)
     }
 
+    onCleanup(() => {
+      disposed = true
+
+      for (const key of serverCtxDisposers.keys()) disposeServerCtx(key)
+    })
+
     const ensureServerCtx = (input: ServerConnection.Any) => {
+      if (disposed) throw new Error("Server runtime is closed")
       const key = ServerConnection.key(input)
       // Callers can hold an older copy of the connection; the listed one has the credentials the user saved last.
       const conn = untrack(() => server.list.find((item) => ServerConnection.key(item) === key)) ?? input
@@ -169,6 +188,7 @@ function createServerController(
   const language = useLanguage()
   const settings = useSettings()
   const connKey = ServerConnection.key(conn)
+  const showToast = useToast()
   const sdk = createServerSdkContext(conn, scope)
 
   const source = createData({

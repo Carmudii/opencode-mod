@@ -18,6 +18,13 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 
 type DialogElement = () => JSX.Element
 
+export interface DialogProviderProps extends ParentProps {
+  /** Keep dialog portals inside the app surface that owns them. Defaults to document.body. */
+  mount?: HTMLElement
+  /** Suspend a mounted app's dialogs without admitting input or opening new layers. */
+  active?: boolean
+}
+
 type FocusReturn = { element: HTMLElement; range?: Range }
 
 type Active = {
@@ -41,7 +48,8 @@ export function useDialogLayer() {
   return useContext(LayerContext)
 }
 
-function init() {
+function init(props: DialogProviderProps) {
+  const enabled = () => props.active !== false
   const [stack, setStack] = createSignal<Active[]>([])
   // A dialog is closing from the moment its close starts until its exit animation ends and it is disposed.
   const closing = new Map<string, ReturnType<typeof setTimeout> | undefined>()
@@ -49,7 +57,7 @@ function init() {
   const [exiting, setExiting] = createSignal<ReadonlySet<string>>(new Set())
   // The top dialog that stays open. A dialog without an exit animation leaves the DOM as soon as it starts closing, so
   // it stops being the active dialog then, not when it is disposed.
-  const top = () => stack().findLast((item) => !exiting().has(item.id))
+  const top = () => (enabled() ? stack().findLast((item) => !exiting().has(item.id)) : undefined)
   const lock = { value: false }
   const state = { disposed: false }
 
@@ -107,6 +115,7 @@ function init() {
 
   /** Escape, a backdrop click, or Kobalte dismissing: only the top dialog, and one per exit animation. */
   const dismiss = (id?: string) => {
+    if (!enabled()) return
     const current = stack().at(-1)
 
     if (!current || (id && current.id !== id) || closing.has(current.id) || lock.value) return
@@ -116,7 +125,7 @@ function init() {
   }
 
   createEffect(() => {
-    if (stack().length === 0) return
+    if (!enabled() || stack().length === 0) return
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
@@ -139,7 +148,7 @@ function init() {
     focus: FocusReturn | undefined,
   ) => {
     // A deferred open (e.g. from a focus callback) must not mount after the provider is gone.
-    if (state.disposed) return
+    if (state.disposed || !enabled()) return
     const id = key ?? Math.random().toString(36).slice(2)
 
     // The layer follows the dialog's current place in the stack, so a new top dialog always renders above.
@@ -165,15 +174,15 @@ function init() {
         return (
           <Kobalte
             modal={top()?.id === id}
-            open={!closing()}
+            open={enabled() && !closing()}
             onOpenChange={(open: boolean) => {
               if (!open) dismiss(id)
             }}
           >
-            <Kobalte.Portal>
+            <Kobalte.Portal mount={props.mount}>
               <Kobalte.Overlay
                 data-component="dialog-overlay"
-                style={{ "z-index": zIndex() }}
+                style={{ "z-index": zIndex(), display: enabled() ? undefined : "none" }}
                 onClick={() => {
                   if (backdropDismiss()) dismiss(id)
                 }}
@@ -181,11 +190,13 @@ function init() {
               <div
                 ref={layerRef}
                 data-dialog-layer={layer()}
+                inert={!enabled()}
+                aria-hidden={enabled() ? undefined : true}
                 style={{
                   position: "fixed",
                   inset: "0",
                   "z-index": zIndex(),
-                  display: "flex",
+                  display: enabled() ? "flex" : "none",
                   "align-items": "center",
                   "justify-content": "center",
                   "pointer-events": "none",
@@ -210,9 +221,13 @@ function init() {
       setClosing,
       focus,
       returnFocus: () => {
+        const restore = () => {
+          if (!state.disposed && enabled()) returnFocus(focus, layerRef)
+        }
+
         // A close inside a reactive update unmounts the dialog, and its focus trap, only when the update ends.
-        if (layerRef?.contains(document.activeElement)) return queueMicrotask(() => returnFocus(focus, layerRef))
-        returnFocus(focus, layerRef)
+        if (layerRef?.contains(document.activeElement)) return queueMicrotask(restore)
+        restore()
       },
     }
 
@@ -220,11 +235,13 @@ function init() {
   }
 
   const push = (element: DialogElement, owner: Owner, onClose?: () => void, id?: string) => {
+    if (state.disposed || !enabled()) return
     lock.value = false
     mount(element, owner, onClose, id, captureFocus())
   }
 
   const show = (element: DialogElement, owner: Owner, onClose?: () => void, id?: string) => {
+    if (state.disposed || !enabled()) return
     // A replacement returns focus to where the dialogs it replaces would have, not to their now-removed content.
     const focus = stack().length > 0 ? stack()[0].focus : captureFocus()
     disposeAll(true)
@@ -280,8 +297,8 @@ function returnFocus(focus: FocusReturn | undefined, layer: HTMLElement | undefi
   selection?.addRange(focus.range)
 }
 
-export function DialogProvider(props: ParentProps) {
-  const ctx = init()
+export function DialogProvider(props: DialogProviderProps) {
+  const ctx = init(props)
 
   return (
     <Context.Provider value={ctx}>

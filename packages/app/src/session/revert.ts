@@ -7,7 +7,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 
 import { extractPromptContext, extractPromptFromMessage } from "@/composer/prompt"
 import { promptLength } from "@/composer/prompt-parts"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import type { SessionModel } from "./model"
 
 export function createSessionRevert(input: {
@@ -19,6 +19,7 @@ export function createSessionRevert(input: {
   const data = useData()
   const location = useWorkspaceLocation()
   const language = useLanguage()
+  const showToast = useToast()
 
   const request = async <A>(action: () => Promise<A>) =>
     action()

@@ -213,6 +213,17 @@ const unsafeCSS = `
   }
 }
 
+[data-utility-button] {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--icon-interactive-base);
+  color: var(--white);
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+}
+
 /* The deletion word-diff emphasis is stronger than additions; soften it while selected so the selection highlight reads consistently. */
 [data-diff] [data-line][data-line-type='change-deletion'][data-selected-line] {
   --diffs-bg-deletion-emphasis: light-dark(

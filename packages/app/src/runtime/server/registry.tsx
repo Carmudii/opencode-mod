@@ -2,6 +2,7 @@ import { createSimpleContext } from "@opencode/ui/context"
 import { batch, createMemo } from "solid-js"
 import { type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/runtime/persistence/storage"
+import { usePlatform } from "@/runtime/platform/platform"
 import { pathKey } from "@/workspaces/path-key"
 import { ServerScope } from "@/runtime/server/scope"
 import type { ServerEntry } from "@opencode/gui-extensions/sdk"
@@ -215,6 +216,8 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
   name: "Server",
   gate: true,
   init: (props: { canonicalLocalServer?: ServerConnection.Key; servers?: Array<ServerConnection.Any> }) => {
+    const platform = usePlatform()
+
     const [store, setStore, _, hydrated] = persisted(
       {
         ...Persist.global("server"),
@@ -226,12 +229,23 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     )
 
     const allServers = createMemo((): Array<ServerConnection.Any> => {
+      if (platform.temporary) {
+        const supplied = props.servers?.find(
+          (conn) => conn.type === "http" && ServerConnection.key(conn) === props.canonicalLocalServer,
+        )
+
+        return supplied ? [supplied] : []
+      }
+
       return resolveServerList({ stored: store.list, props: props.servers })
     })
 
-    const visibleServers = createMemo(() => allServers().filter((conn) => !store.hidden[ServerConnection.key(conn)]))
+    const visibleServers = createMemo(() =>
+      platform.temporary ? allServers() : allServers().filter((conn) => !store.hidden[ServerConnection.key(conn)]),
+    )
 
     function add(input: ServerConnection.Http) {
+      if (platform.temporary) return
       const url_ = normalizeServerUrl(input.http.url)
 
       if (!url_) return
@@ -251,6 +265,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function remove(key: ServerConnection.Key) {
+      if (platform.temporary) return
       const list = store.list.filter((x) => x.http.url !== key)
       batch(() => {
         setStore("list", list)
@@ -258,13 +273,21 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function canRemove(key: ServerConnection.Key) {
-      return canRemoveServer({ key, provided: props.servers, stored: store.list })
+      return !platform.temporary && canRemoveServer({ key, provided: props.servers, stored: store.list })
     }
 
-    const scope = (key: ServerConnection.Key) => ServerScope.fromServerKey(key, props.canonicalLocalServer)
+    const scope = (key: ServerConnection.Key) => {
+      // ensureServerCtx also accepts unlisted connections, but obtains this scope before creating its SDK.
+      if (platform.temporary && !allServers().some((conn) => ServerConnection.key(conn) === key))
+        throw new Error("Server is not available in this temporary window")
+
+      return ServerScope.fromServerKey(key, platform.temporary ? undefined : props.canonicalLocalServer)
+    }
+
     const projectStores = new Map<ServerConnection.Key, ReturnType<typeof createServerProjects>>()
 
     const projectsForServer = (key: ServerConnection.Key) => {
+      scope(key)
       const existing = projectStores.get(key)
 
       if (existing) return existing
@@ -281,13 +304,17 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
       get visible() {
         return visibleServers()
       },
+      get canManage() {
+        return !platform.temporary
+      },
       // Named to avoid the context `ready` gate: consumers that derive from persisted project
       // state wait on this, but the provider must not block first render on storage.
       hydrated,
       isHidden(key: ServerConnection.Key) {
-        return store.hidden[key] ?? false
+        return !platform.temporary && (store.hidden[key] ?? false)
       },
       setHidden(key: ServerConnection.Key, hidden: boolean) {
+        if (platform.temporary) return
         setStore("hidden", key, hidden)
       },
       add,

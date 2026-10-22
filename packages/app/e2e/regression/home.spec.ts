@@ -2,13 +2,379 @@ import { expect, test, type Page } from "@playwright/test"
 import { expectPath, holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, sessionHref } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
-import { mockRemoteServer } from "../utils/workspace"
-import { APP_READY_TIMEOUT, expectAppVisible } from "../utils/waits"
+import { openChatNavigation } from "../utils/session-navigation"
+import { persistedBrowserData } from "../utils/temporary"
+import { mockRemoteServer, openDraft, openSession } from "../utils/workspace"
+import { APP_READY_TIMEOUT, expectAppVisible, expectSessionTitle } from "../utils/waits"
 
 test.use({ serviceWorkers: "block" })
 
 const row = (page: Page, title: string) =>
   page.locator('[data-component="home-session-row"]').filter({ hasText: title })
+
+async function expectSidebarSize(page: Page, width: number) {
+  await expect
+    .poll(() =>
+      page.locator(".chat-navigation-desktop").evaluate((element) => {
+        const bounds = element.getBoundingClientRect()
+        const shell = element.closest(".web-shell")!.getBoundingClientRect()
+
+        return {
+          top: Math.round(bounds.top - shell.top),
+          bottom: Math.round(shell.bottom - bounds.bottom),
+          width: Math.round(bounds.width),
+        }
+      }),
+    )
+    .toEqual({ top: 0, bottom: 0, width })
+}
+
+test("the web sidebar navigates drafts and history without reloading and remembers collapse", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openDraft(page, {
+    name: "Sidebar project",
+    sessions: [{ id: "ses_sidebar_history", title: "Sidebar history" }],
+  })
+  const navigation = page.getByRole("navigation", { name: "Chat navigation", exact: true })
+  await expect(navigation).toBeVisible()
+  const header = page.locator('[data-slot="titlebar-v2"]')
+  await expect(
+    page
+      .locator('[data-slot="titlebar-tabs"], [data-slot="mobile-tabs-trigger"], [data-slot="vertical-tabs-sidebar"]')
+      .filter({ visible: true }),
+  ).toHaveCount(0)
+  await expect(header).toHaveCSS("height", "52px")
+  await expectSidebarSize(page, 340)
+  const menuIcon = page.locator('#chat-navigation-trigger [data-slot="icon-svg"]')
+  await expect(menuIcon).toHaveCSS("rotate", "90deg")
+  const documents: string[] = []
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(request.url())
+  })
+
+  await navigation.getByRole("textbox", { name: /Search sessions/ }).fill("Sidebar history")
+  await navigation.getByRole("option", { name: /Sidebar history/ }).click()
+  await expectPath(page, sessionHref("ses_sidebar_history"))
+  await expectSessionTitle(page, "Sidebar history")
+  await expect(
+    header.locator("[data-session-title]").getByRole("heading", { name: "Sidebar history", exact: true }),
+  ).toBeVisible()
+  await expect(navigation).toBeVisible()
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("keep my normal draft")
+  expect(documents).toEqual([])
+
+  await page.getByRole("button", { name: "Close sidebar", exact: true }).click()
+  const reopen = page.getByRole("button", { name: "Open sidebar", exact: true })
+  await expectSidebarSize(page, 52)
+  await expect(menuIcon).toHaveCSS("rotate", "0deg")
+  await expect(navigation.getByRole("textbox", { name: /Search sessions/ })).toBeHidden()
+  await expect(reopen).toBeFocused()
+  await expect(editor).toHaveText("keep my normal draft")
+  // Keyboard activation does not wait for the width transition to finish before reversing it.
+  await reopen.press("Enter")
+  await page.getByRole("button", { name: "Close sidebar", exact: true }).press("Enter")
+  await expectSidebarSize(page, 52)
+  await expect(reopen).toBeFocused()
+  await expect(editor).toHaveText("keep my normal draft")
+  expect(documents).toEqual([])
+  await page.reload()
+  await expect(editor).toBeEditable()
+  await expect(editor).toHaveText("keep my normal draft")
+  await expectSidebarSize(page, 52)
+  await reopen.click()
+  await expectSidebarSize(page, 340)
+  await expect(navigation).toBeVisible()
+  await expect(row(page, "Sidebar history")).toBeVisible()
+})
+
+test("sidebar New chat works before any project is opened", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, {
+    name: "Fresh client",
+    seed: { projects: { local: [] }, lastProject: {} },
+  })
+  const navigation = page.getByRole("navigation", { name: "Chat navigation", exact: true })
+  await expect(navigation.locator('[data-component="home-project-row"]')).toHaveCount(0)
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page.locator('[data-action="prompt-project"]')).toHaveText("New project")
+})
+
+test("saved drafts hide empty chats and keep meaningful content across navigation and reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { editor } = await openDraft(page, { name: "Meaningful drafts", onFileWrite: () => undefined })
+  const navigation = page.getByRole("navigation", { name: "Chat navigation", exact: true })
+  const saved = navigation.getByRole("button", { name: "Drafts and recent chats", exact: true })
+  const newChat = navigation.getByRole("button", { name: "New chat", exact: true })
+  await expect(saved).toBeHidden()
+
+  const empty = page.url()
+  await newChat.click()
+  await expect(page).not.toHaveURL(empty)
+  await expect(editor).toBeEditable()
+  await expect(editor).toBeEmpty()
+  await expect(saved).toBeHidden()
+  await editor.fill("   ")
+  await expect(saved).toBeHidden()
+
+  await editor.fill("keep this meaningful draft")
+  await expect(saved).toBeVisible()
+  const meaningful = page.url()
+  await newChat.click()
+  await expect(page).not.toHaveURL(meaningful)
+  await expect(editor).toBeEmpty()
+  await saved.click()
+  await expect(page.getByRole("menuitem", { name: /^Delete draft:/ })).toHaveCount(1)
+  await page.getByRole("menuitem", { name: /^keep this meaningful draft/ }).click()
+  await expect(page).toHaveURL(meaningful)
+  await expect(editor).toHaveText("keep this meaningful draft")
+  await editor.fill("   ")
+  await expect(saved).toBeHidden()
+  await editor.fill("")
+  await expect(saved).toBeHidden()
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "draft-diagram.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  })
+  const attachments = page.locator('[data-component="composer-attachments"]')
+  await expect(attachments).toContainText("draft-diagram.png")
+  await expect(editor).toBeEmpty()
+  await expect(saved).toBeVisible()
+  await newChat.click()
+  await expect(page).not.toHaveURL(meaningful)
+  await expect(editor).toBeEmpty()
+  await expect.poll(() => persistedBrowserData(page)).toContain("draft-diagram.png")
+  await page.reload()
+  await expect(editor).toBeEditable()
+  await expect(editor).toBeEmpty()
+  await saved.click()
+  await expect(page.getByRole("menuitem", { name: /^Delete draft:/ })).toHaveCount(1)
+  await page.getByRole("menuitem", { name: /^Draft 1/ }).click()
+  await expect(page).toHaveURL(meaningful)
+  await expect(editor).toBeEmpty()
+  await expect(attachments).toContainText("draft-diagram.png")
+})
+
+test("saved drafts stay open for repeated deletion and stay deleted after reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { editor } = await openDraft(page, { name: "Delete drafts" })
+  const navigation = page.getByRole("navigation", {
+    name: "Chat navigation",
+    exact: true,
+  })
+  const saved = navigation.getByRole("button", {
+    name: "Drafts and recent chats",
+    exact: true,
+  })
+  await editor.fill("discard this inactive draft")
+  const first = page.url()
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page).not.toHaveURL(first)
+  await expect(editor).toBeEmpty()
+  await editor.fill("discard this second draft")
+  const second = page.url()
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page).not.toHaveURL(second)
+  await expect(editor).toBeEmpty()
+  await editor.fill("keep this active draft")
+  const active = page.url()
+  await saved.click()
+  await page
+    .getByRole("menuitem", {
+      name: "Delete draft: discard this inactive draft",
+      exact: true,
+    })
+    .click()
+  await expect(page.getByRole("menu")).toBeVisible()
+  const removeNext = page.getByRole("menuitem", { name: "Delete draft: discard this second draft", exact: true })
+  await expect(removeNext).toBeFocused()
+  await removeNext.press("Enter")
+  await expect(page.getByRole("menu")).toBeVisible()
+  await expect(page.getByRole("menuitem", { name: /^Delete draft:/ })).toHaveCount(1)
+  await expect(page).toHaveURL(active)
+  await expect(editor).toHaveText("keep this active draft")
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("menu")).toBeHidden()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openChatNavigation(page)
+  await saved.click()
+  await expect(
+    page.getByRole("menuitem", { name: /discard this inactive draft|discard this second draft/ }),
+  ).toHaveCount(0)
+  const remove = page.getByRole("menuitem", {
+    name: "Delete draft: keep this active draft",
+    exact: true,
+  })
+  await remove.focus()
+  await remove.press("Enter")
+  await expect(page).not.toHaveURL(active)
+  await expect(editor).toBeEditable()
+  await expect(editor).toBeEmpty()
+  await expect(page.getByRole("menu")).toBeVisible()
+  await expect(page.getByRole("menu")).toContainText("No drafts or recent chats")
+  await expect(page.getByRole("menuitem", { name: /^Delete draft:/ })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("menu")).toBeHidden()
+  await expect(navigation.getByRole("button", { name: "New chat", exact: true })).toBeFocused()
+  await page.reload()
+  await expect(editor).toBeEditable()
+  await expect(editor).toBeEmpty()
+  await openChatNavigation(page)
+  await expect(saved).toBeHidden()
+})
+
+test("sidebar New chat uses the selected project while another project's conversation is active", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const active = project({ id: "proj_sidebar_active", directory: "C:/OpenCode/Sidebar active" })
+  const target = project({ id: "proj_sidebar_target", directory: "C:/OpenCode/Sidebar target" })
+  await openSession(page, {
+    name: "Sidebar active",
+    project: active,
+    projects: [active, target],
+    sessions: [{ id: "ses_sidebar_active", title: "Active project conversation" }],
+    seed: {
+      projects: {
+        local: [
+          { worktree: active.worktree, expanded: true },
+          { worktree: target.worktree, expanded: true },
+        ],
+      },
+    },
+  })
+  const navigation = page.getByRole("navigation", { name: "Chat navigation", exact: true })
+  const targetRow = navigation
+    .locator('[data-component="home-project-row"]')
+    .filter({ has: page.getByText("Sidebar target", { exact: true }) })
+  await targetRow.click()
+  await expect(targetRow).toHaveAttribute("aria-current", "page")
+  await expectPath(page, sessionHref("ses_sidebar_active"))
+  await expectSessionTitle(page, "Active project conversation")
+
+  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page.locator('[data-action="prompt-project"]')).toContainText("Sidebar target")
+  await expect(page.locator('[data-action="composer-exit-shell"]')).toHaveCount(0)
+  await expect(
+    page.locator('[data-component="composer"]').getByRole("button", { name: "Test", exact: true }),
+  ).toBeVisible()
+})
+
+test("the mobile sidebar traps focus, closes with Escape and dismisses after navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSession(page, {
+    name: "Mobile sidebar",
+    sessions: [
+      { id: "ses_mobile_sidebar_one", title: "First mobile chat" },
+      { id: "ses_mobile_sidebar_two", title: "Second mobile chat" },
+    ],
+  })
+  const trigger = page.getByRole("button", { name: "Open sidebar", exact: true })
+  const drawer = page.getByRole("dialog", { name: "Chat navigation", exact: true })
+  await expect(
+    page.locator('[data-slot="titlebar-tabs"], [data-slot="mobile-tabs-trigger"]').filter({ visible: true }),
+  ).toHaveCount(0)
+  await trigger.click()
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole("button", { name: "Close sidebar", exact: true })).toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect.poll(() => drawer.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+  await expect(trigger).toBeFocused()
+
+  await trigger.click()
+  await row(page, "Second mobile chat").click()
+  await expectSessionTitle(page, "Second mobile chat")
+  await expectPath(page, sessionHref("ses_mobile_sidebar_two"))
+  await expect(drawer).toBeHidden()
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await drawer.getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(drawer).toBeHidden()
+})
+
+test("reduced-motion sidebar toggles and breakpoint changes preserve the draft and release focus", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const { editor } = await openDraft(page, { name: "Responsive draft" })
+  await editor.fill("preserve this draft across sidebar changes")
+  const draft = page.url()
+  const documents: string[] = []
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(request.url())
+  })
+
+  const sidebar = page.locator(".chat-navigation-desktop")
+  await expectSidebarSize(page, 340)
+  await expect(page.locator('#chat-navigation-trigger [data-slot="icon-svg"]')).toHaveCSS("transition-duration", "0s")
+
+  // Record before activation: even a short unwanted layout transition must be observed.
+  const motion = await sidebar.evaluateHandle((element) => {
+    const events: string[] = []
+
+    const record = (event: Event) => {
+      if (!(event instanceof TransitionEvent)) return
+
+      if (["inline-size", "width", "transform", "translate"].includes(event.propertyName))
+        events.push(event.propertyName)
+    }
+
+    element.addEventListener("transitionrun", record)
+
+    return { events, dispose: () => element.removeEventListener("transitionrun", record) }
+  })
+
+  try {
+    await page.getByRole("button", { name: "Close sidebar", exact: true }).press("Enter")
+    await expectSidebarSize(page, 52)
+    const reopen = page.getByRole("button", { name: "Open sidebar", exact: true })
+    await expect(reopen).toBeFocused()
+    await reopen.press("Enter")
+    await expectSidebarSize(page, 340)
+    expect(await motion.evaluate((record) => record.events)).toEqual([])
+  } finally {
+    await motion.evaluate((record) => record.dispose())
+    await motion.dispose()
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(editor).toHaveText("preserve this draft across sidebar changes")
+  await expect(editor).toBeEditable()
+  const trigger = page.getByRole("button", { name: "Open sidebar", exact: true })
+  const drawer = page.getByRole("dialog", { name: "Chat navigation", exact: true })
+  await trigger.click()
+  await expect(drawer.getByRole("button", { name: "Close sidebar", exact: true })).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await expect(drawer).toBeVisible()
+
+  // Crossing the breakpoint with the drawer open must release its focus trap and overlay.
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await expect(drawer).toBeHidden()
+  await expectSidebarSize(page, 340)
+  await expect(editor).toHaveText("preserve this draft across sidebar changes")
+  await editor.fill("the restored draft remains editable")
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveText("the restored draft remains editable")
+  await expect(page).toHaveURL(draft)
+  expect(documents).toEqual([])
+})
 
 async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>[1] = {}) {
   await mockStressTimeline(page, input)
@@ -21,6 +387,9 @@ async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>
 
 test("the session context menu renames, exports, and deletes a Home session", async ({ page }) => {
   await openHome(page)
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(page.getByRole("heading", { name: "What can I help with?", exact: true })).toBeVisible()
+  const draft = page.url()
   const target = row(page, fixture.expected.targetTitle)
   await expect(target).toBeVisible()
 
@@ -33,7 +402,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
 
   const box = await target.boundingBox()
   await target.click({ button: "right", position: { x: 48, y: 12 } })
-  await expect(page).toHaveURL("/")
+  await expect(page).toHaveURL(draft)
   await expect(page.getByRole("menuitem")).toHaveText(["Rename", "Export…", "Delete…"])
   const menu = await page.locator('[data-component="menu-v2-content"]').boundingBox()
   expect(Math.abs((menu?.x ?? 0) - (box?.x ?? 0) - 48)).toBeLessThan(4)
@@ -54,9 +423,12 @@ test("the session context menu renames, exports, and deletes a Home session", as
   const renamedRow = row(page, "Renamed from Home")
   await renamedRow.click()
   await expect(page).toHaveURL(new RegExp(`/session/${fixture.targetID}$`))
-  await expect(page.locator('[data-slot="titlebar-tabs"] a').filter({ hasText: "Renamed from Home" })).toBeVisible()
-  await page.getByRole("button", { name: "Home" }).click()
-  await expect(page).toHaveURL("/")
+  await expectSessionTitle(page, "Renamed from Home")
+  await page
+    .getByRole("navigation", { name: "Chat navigation", exact: true })
+    .getByRole("button", { name: "New chat", exact: true })
+    .click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
 
   await renamedRow.click({ button: "right" })
   const download = page.waitForEvent("download")
@@ -77,7 +449,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
   await expect(renamedRow).toBeHidden()
 })
 
-test("the Home shortcut focuses session search, and the Home button leaves focus alone", async ({ page }) => {
+test("the Home shortcut focuses session search, and New chat leaves focus in the conversation", async ({ page }) => {
   await mockStressTimeline(page)
   await seed(page, {
     projects: { local: [{ worktree: fixture.directory, expanded: true }] },
@@ -89,17 +461,23 @@ test("the Home shortcut focuses session search, and the Home button leaves focus
   await expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT })
   await editor.click()
 
-  await page.keyboard.press("ControlOrMeta+b")
+  const modifier = await page.evaluate(() => (/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta" : "Control"))
+  await page.keyboard.press(`${modifier}+b`)
   const search = page.getByRole("textbox", { name: /Search sessions/ })
   await expect(search).toBeFocused()
   await page.keyboard.type("jump")
   await expect(page.getByRole("option")).toHaveCount(1)
   await expect(page.getByRole("option")).toContainText(fixture.expected.targetTitle)
 
-  await page.keyboard.press("ControlOrMeta+b")
+  await page.keyboard.press(`${modifier}+b`)
   await expectPath(page, sessionHref(fixture.sourceID))
 
-  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await page
+    .getByRole("navigation", { name: "Chat navigation", exact: true })
+    .getByRole("button", { name: "New chat", exact: true })
+    .click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(editor).toBeEditable()
   await expect(search).toHaveValue("")
   await expect(search).not.toBeFocused()
 })
@@ -249,11 +627,14 @@ for (const state of [
 
     if (state.recovery === "closed") {
       await page.goto("/")
+      await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
       const project = page.locator('[data-component="home-project-row"]').filter({ hasText: name })
       await project.locator("..").getByRole("button", { name: "More options", exact: true }).click()
       await page.getByRole("menuitem", { name: "Close", exact: true }).click()
       await expect(project).toHaveCount(0)
-      await page.locator(`[data-titlebar-tab-link][href="${sessionHref(fixture.targetID)}"]`).click()
+      // The closed project's history is absent; its open conversation remains reachable by the retained command.
+      await page.keyboard.press("Alt+ArrowUp")
+      await expectPath(page, sessionHref(fixture.targetID))
     }
 
     if (state.recovery !== "closed") await page.goto(sessionHref(fixture.targetID))
@@ -300,7 +681,7 @@ for (const state of [
 
     await trigger.click()
     await projectItem.click()
-    await expect(page).toHaveURL(new URL("/", page.url()).href)
+    await expect(page).toHaveURL(/\/new-session\?draftId=/)
     const project = page.locator('[data-component="home-project-row"]').filter({ hasText: name })
     await expect(project).toHaveAttribute("data-selected", "")
     await expect(

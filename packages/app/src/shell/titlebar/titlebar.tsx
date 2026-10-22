@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, Match, Show, Switch, untrack } from "solid-js"
+import { createEffect, createMemo, createResource, For, Match, Show, Switch, untrack } from "solid-js"
 import { createStore, unwrap } from "solid-js/store"
 import { Dynamic, Portal } from "solid-js/web"
 import { useLocation, useNavigate } from "@solidjs/router"
@@ -6,6 +6,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { Menu } from "@opencode/ui/menu"
 
 import { LayoutRoute, useLayout } from "@/shell/state/layout"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -23,12 +24,15 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { tabKey, useTabs } from "@/shell/tabs/tabs"
 import type { ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
-import { TitlebarRightMount } from "@/shell/titlebar/right-slot"
+import { TitlebarRightMount, TitlebarSessionMount } from "@/shell/titlebar/right-slot"
 import { MobileDrawer, MobileDrawerContent, MobileDrawerLabel, MobileDrawerTrigger } from "@/shell/mobile-drawer"
 import { sessionTabTitle } from "./tab-title"
 import { SessionTabAvatar } from "@/shell/layout/session-tab-avatar"
+import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
+import { TemporaryWindowControl } from "./temporary-window"
+import { NavigationToggle } from "@/shell/navigation"
 import { useSettingsDialog } from "@/settings/command"
 import { rootSession } from "@/shell/routes/session"
 import { TitlebarItem } from "@opencode/gui-extensions/sdk"
@@ -50,10 +54,6 @@ const macTrafficLightsBaseWidth = 68
 
 const macTrafficLightsTopClearance = 28
 
-// iOS blurs page content just below the status bar in Home Screen web apps, so with a top safe area the phone
-// titlebar row stays 16px clear of it, as ChatGPT's phone header does. Without one, 8px matches the content gap below.
-const mobileTopClearance = "max(8px, min(16px, env(safe-area-inset-top, 0px) * 1000))"
-
 export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const platform = usePlatform()
   const command = useCommand()
@@ -63,7 +63,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const navigate = useNavigate()
   const location = useLocation()
   const mobile = createMediaQuery("(max-width: 767px)")
-  const bottom = createMemo(() => mobile() && settings.general.mobileTitlebarPosition() === "bottom")
+
+  const bottom = createMemo(
+    () => platform.platform === "desktop" && mobile() && settings.general.mobileTitlebarPosition() === "bottom",
+  )
+
   const mobileTop = createMemo(() => platform.platform === "web" && mobile() && !bottom())
 
   const mac = createMemo(() => platform.platform === "desktop" && platform.os === "macos")
@@ -152,19 +156,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
         "order-last": bottom(),
       }}
       style={{
-        height:
-          platform.platform === "web"
-            ? bottom()
-              ? "calc(28px + max(8px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))"
-              : mobileTop()
-                ? `calc(28px + ${mobileTopClearance} + env(safe-area-inset-top, 0px))`
-                : "calc(28px + max(8px, env(safe-area-inset-top, 0px)))"
-            : undefined,
-        "padding-top": bottom()
-          ? "0px"
-          : mobileTop()
-            ? `calc(${mobileTopClearance} + env(safe-area-inset-top, 0px))`
-            : "env(safe-area-inset-top, 0px)",
+        height: platform.platform === "web" ? "calc(52px + env(safe-area-inset-top, 0px))" : undefined,
+        "padding-top": bottom() ? "0px" : "env(safe-area-inset-top, 0px)",
         "padding-bottom": bottom() ? "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))" : "0px",
         "min-height": minHeight(),
         // Keep native macOS traffic lights clear even when the desktop window is narrow.
@@ -227,6 +220,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               },
             )
 
+            const resolved = () =>
+              resolvedSession.state === "ready" || resolvedSession.state === "refreshing"
+                ? resolvedSession.latest
+                : undefined
+
             const session = createMemo(() => {
               const route = layout.route()
 
@@ -237,9 +235,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               const cached = conn ? global.ensureServerCtx(conn).data.session.get(route.sessionId) : undefined
 
               if (cached) return cached
-              const resolved = resolvedSession()
+              const value = resolved()
 
-              return resolved?.info.id === route.sessionId ? resolved.info : undefined
+              return value?.info.id === route.sessionId ? value.info : undefined
             })
 
             const matchRoute = (route: LayoutRoute) => {
@@ -261,8 +259,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 const s = session()
 
                 if (s?.parentID) {
-                  const resolved = resolvedSession()
-                  const parentID = resolved?.info.id === s.id ? resolved.rootID : s.parentID
+                  const value = resolved()
+                  const parentID = value?.info.id === s.id ? value.rootID : s.parentID
 
                   const parent = tabsStore.find(
                     (item) => item.type === "session" && item.server === route.server && item.sessionId === parentID,
@@ -307,10 +305,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 const s = session()
 
                 if (!s) return
-                const resolved = resolvedSession()
+                const value = resolved()
 
-                if (s.parentID && resolved?.info.id !== s.id) return
-                const sessionId = resolved?.info.id === s.id ? resolved.rootID : s.id
+                if (s.parentID && value?.info.id !== s.id) return
+                const sessionId = value?.info.id === s.id ? value.rootID : s.id
                 const next = { server: route.server, sessionId }
                 tabsStoreActions.addSessionTab(next)
               }
@@ -395,6 +393,25 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
             const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
 
+            const temporaryTarget = () => {
+              const current = currentTab()
+              const selection = layout.home.selection()
+              const key = current?.server ?? selection.server
+
+              const connection =
+                global.servers.list().find((item) => ServerConnection.key(item) === key) ?? global.servers.list()[0]
+
+              const pending =
+                current?.type === "session" ? tabs.pendingSession(current.server, current.sessionId) : undefined
+
+              const directory =
+                current?.type === "draft"
+                  ? current.directory
+                  : (pending?.draft.directory ?? session()?.location.directory ?? selection.directory)
+
+              return { connection: connection?.http, directory }
+            }
+
             const homeButton = (vertical = false) => (
               <Show
                 when={vertical}
@@ -453,6 +470,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 keybind: windows() ? "alt+home" : "mod+b",
                 hidden: true,
                 onSelect: () => {
+                  if (platform.platform === "web" && !platform.temporary) {
+                    layout.home.searchFocus.request()
+
+                    return
+                  }
+
                   if (layout.route().type !== "home") layout.home.searchFocus.request()
                   toggleHome()
                 },
@@ -523,6 +546,154 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               setMobileTabs("open", false)
             })
 
+            if (platform.platform === "web") {
+              const drawer = createMediaQuery("(max-width: 1279px)")
+
+              const activeSessionTab = createMemo(() => {
+                const tab = currentTab()
+
+                return tab?.type === "session" ? tab : undefined
+              })
+
+              const title = () => {
+                const route = layout.route()
+
+                if (route.type === "settings") return language.t("sidebar.settings")
+
+                if (route.type !== "session") return language.t("sidebar.newChat")
+                const tab = currentTab()
+
+                return sessionTabTitle(
+                  session()?.title ?? (tab ? tabs.info[tabKey(tab)]?.title : undefined),
+                  language.t("session.tab.session"),
+                )
+              }
+
+              return (
+                <>
+                  <div class="web-titlebar-content">
+                    <NavigationToggle />
+                    <Show when={activeSessionTab()}>
+                      {(tab) => {
+                        const progress = useSessionTabAvatarState(
+                          () => tab().server,
+                          () => tab().sessionId,
+                          () => true,
+                        )
+
+                        return (
+                          <Show when={preparing() || progress.loading()}>
+                            <SessionProgressIndicatorV2 />
+                          </Show>
+                        )
+                      }}
+                    </Show>
+                    <TitlebarSessionMount>
+                      <span data-slot="web-route-title" class="web-route-title" dir="auto" title={title()}>
+                        {title()}
+                      </span>
+                    </TitlebarSessionMount>
+                    <div class="web-titlebar-actions">
+                      <Show when={platform.temporary}>
+                        <Menu modal={false} placement="bottom-end" gutter={6}>
+                          <Menu.Trigger
+                            as={IconButton}
+                            variant="ghost-muted"
+                            size="large"
+                            icon={<Icon name="clock" />}
+                            aria-label={language.t("temporary.conversations")}
+                          />
+                          <Menu.Portal>
+                            <Menu.Content
+                              class="max-h-[60dvh] w-72 max-w-[calc(100vw-16px)] overflow-y-auto"
+                              aria-label={language.t("temporary.conversations")}
+                              dir={language.direction()}
+                            >
+                              <For each={tabsStore}>
+                                {(tab, index) => {
+                                  const label = () => {
+                                    if (tab.type === "session")
+                                      return sessionTabTitle(
+                                        tabs.info[tabKey(tab)]?.title,
+                                        language.t("session.tab.session"),
+                                      )
+                                    const composer = tabs.stateValue<ComposerState>(tab, "prompt")
+
+                                    const text = composer?.ready()
+                                      ? composer
+                                          .current()
+                                          .flatMap((part) => (part.type === "text" ? [part.content] : []))
+                                          .join("")
+                                          .trim()
+                                      : ""
+
+                                    return text.slice(0, 80) || language.t("sidebar.draft", { number: index() + 1 })
+                                  }
+
+                                  const selected = () => {
+                                    const current = currentTab()
+
+                                    return !!current && tabKey(current) === tabKey(tab)
+                                  }
+
+                                  return (
+                                    <Menu.Item
+                                      onSelect={() => tabs.select(tab)}
+                                      aria-current={selected() ? "page" : undefined}
+                                    >
+                                      <span class="flex min-w-0 flex-1 items-center gap-2">
+                                        <span class="min-w-0 flex-1 truncate" dir="auto">
+                                          {label()}
+                                        </span>
+                                        <Show when={selected()}>
+                                          <Icon name="check" />
+                                        </Show>
+                                      </span>
+                                    </Menu.Item>
+                                  )
+                                }}
+                              </For>
+                            </Menu.Content>
+                          </Menu.Portal>
+                        </Menu>
+                      </Show>
+                      <TemporaryWindowControl
+                        newConversation={layout.route().type === "draft"}
+                        connection={temporaryTarget().connection}
+                        directory={temporaryTarget().directory}
+                      />
+                      <Show when={platform.temporary || (drawer() && !layout.mobileSidebar.opened())}>
+                        <IconButton
+                          variant="ghost-muted"
+                          size="large"
+                          icon={<Icon name="edit" />}
+                          aria-label={language.t("command.session.new")}
+                          onClick={openNewTab}
+                          disabled={!temporaryTarget().directory}
+                        />
+                      </Show>
+                      <TitlebarItems items={titlebarItems} />
+                      <TitlebarRightMount />
+                    </div>
+                  </div>
+                  {/* The tab entries own metadata, inactive attention, composer state, and keyboard commands. */}
+                  <div hidden inert aria-hidden="true">
+                    <TitlebarTabStrip
+                      tabs={tabsStore}
+                      currentTab={currentTab()}
+                      onNavigate={(tab) => tabs.select(tab)}
+                      onClose={(tab) => {
+                        const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
+
+                        if (index !== -1) tabs.closeTab(index)
+                      }}
+                      onReorder={(keys) => tabs.reorder(keys)}
+                    />
+                  </div>
+                </>
+              )
+            }
+
             return (
               <div
                 class="h-full flex-1 overflow-hidden flex flex-row items-center gap-1.5 px-2 md:pe-3"
@@ -540,6 +711,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 <Show when={windows() || linux()}>
                   <WindowsAppMenu command={command} platform={platform} />
                 </Show>
+                <NavigationToggle />
                 <Show when={!mobile() && !props.verticalTabs}>{homeButton()}</Show>
 
                 <Show
@@ -725,6 +897,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             <Show when={!windows()}>
                               <ChannelIndicator sidebar />
                             </Show>
+                            <TemporaryWindowControl
+                              newConversation={layout.route().type === "draft"}
+                              connection={temporaryTarget().connection}
+                              directory={temporaryTarget().directory}
+                            />
                             {homeButton(true)}
                             <RecentlyClosedTabsMenu
                               vertical
@@ -763,8 +940,20 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 <Show when={!mobile()}>
                   <div class="flex-1" />
                 </Show>
+                <Show when={props.verticalTabs && mobile()}>
+                  <TemporaryWindowControl
+                    newConversation={layout.route().type === "draft"}
+                    connection={temporaryTarget().connection}
+                    directory={temporaryTarget().directory}
+                  />
+                </Show>
                 <Show when={!props.verticalTabs}>
                   <div class="relative z-20 flex shrink-0 items-center justify-end gap-0 overflow-visible">
+                    <TemporaryWindowControl
+                      newConversation={layout.route().type === "draft"}
+                      connection={temporaryTarget().connection}
+                      directory={temporaryTarget().directory}
+                    />
                     <TitlebarItems items={titlebarItems} />
                     <TitlebarRightMount />
                   </div>

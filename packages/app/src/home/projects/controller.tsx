@@ -8,7 +8,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
 import { closeHomeProject, errorMessage, homeProjectDirectories } from "@/shell/layout/helpers"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createResource } from "solid-js"
 import { Schema } from "effect"
@@ -26,6 +26,7 @@ export function createHomeProjectsController(home: HomeController) {
   const pickDirectory = useDirectoryPicker()
   const dialog = useDialog()
   const language = useLanguage()
+  const showToast = useToast()
   const openSettings = useSettingsCommand()
   const settings = useSettingsSurface()
   const serverManagement = useServerActionsController()

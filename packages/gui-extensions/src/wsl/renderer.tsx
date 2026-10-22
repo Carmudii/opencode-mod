@@ -1,4 +1,4 @@
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { lazy, onCleanup, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { MenuItem, onIdle, Server, Style, type ServerEntry, type ServerState, type Setup } from "../sdk"
@@ -8,6 +8,8 @@ import type definition from "./index"
 const loadDialog = () => import("./dialog")
 
 const setup: Setup<typeof definition> = (ctx) => {
+  const showToast = useShowToast()
+
   if (ctx.build.platform !== "desktop") return
   const ipc = ctx.uses.wsl
   const dialog = ctx.dialogs

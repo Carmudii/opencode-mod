@@ -10,6 +10,7 @@ import { useSettings } from "@/settings/model"
 import { keybindRenames } from "@/settings/keybinds/migration"
 import en from "@/runtime/i18n/en"
 import { Persist, persisted } from "@/runtime/persistence/storage"
+import { usePlatform } from "@/runtime/platform/platform"
 
 const IS_MAC = typeof navigator === "object" && /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
@@ -334,6 +335,7 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
     const dialog = useDialog()
     const settings = useSettings()
     const language = useLanguage()
+    const platform = usePlatform()
 
     const [store, setStore] = createStore({
       registrations: [] as CommandRegistration[],
@@ -486,7 +488,7 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (suspended() || dialog.active) return
+      if (platform.active?.() === false || suspended() || dialog.active) return
 
       const sig = signatureFromEvent(event)
       const isPalette = palette().has(sig)

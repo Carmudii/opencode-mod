@@ -11,42 +11,75 @@ import { useSettingsSurface } from "@/settings/surface"
 import { useSettings } from "@/settings/model"
 import { ExtensionServerCover } from "@/runtime/extension/server-shell"
 import { ExtensionSlot } from "@/runtime/extension/render"
+import { Navigation } from "./navigation"
+import "./web-shell.css"
 
 export default function Layout(props: ParentProps) {
   const platform = usePlatform()
   const settings = useSettingsSurface()
   const preferences = useSettings()
   const mobile = createMediaQuery("(max-width: 767px)")
+  const web = platform.platform === "web"
 
   const [state, setState] = createStore<{ tabsWidth: number; tabsMount: HTMLElement | undefined }>({
     tabsWidth: 260,
     tabsMount: undefined,
   })
 
-  const verticalTabs = () => preferences.appearance.tabLayout() === "vertical" && !mobile()
-  const bottomTitlebar = () => mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
+  const verticalTabs = () => !web && preferences.appearance.tabLayout() === "vertical" && !mobile()
+  const bottomTitlebar = () => !web && mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
+
+  const main = () => (
+    // Size containment collapses percentage-height descendants in WebKit.
+    <main
+      class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content"
+      style={{
+        "padding-top": bottomTitlebar() ? "env(safe-area-inset-top, 0px)" : "0px",
+        "padding-bottom":
+          bottomTitlebar() || settings.active()
+            ? "0px"
+            : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
+        "--settings-bottom-inset": bottomTitlebar()
+          ? "40px"
+          : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
+      }}
+    >
+      <ExtensionServerCover>
+        <Suspense>{props.children}</Suspense>
+      </ExtensionServerCover>
+    </main>
+  )
 
   return (
     <TitlebarRightProvider>
       <div
         class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+        classList={{ "web-shell": web }}
         style={{
           // Mobile panels only need clearance for their outer border.
-          "--shell-inline-inset": mobile() ? "1px" : "8px",
+          "--shell-inline-inset": web ? "0px" : mobile() ? "1px" : "8px",
           // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
           // retain outer-outline clearance.
-          "--shell-top-inset": bottomTitlebar()
+          "--shell-top-inset":
+            web || bottomTitlebar()
+              ? "0px"
+              : platform.platform === "desktop" && platform.os === "windows"
+                ? "1px"
+                : "8px",
+          "--shell-bottom-inset": web
             ? "0px"
-            : platform.platform === "desktop" && platform.os === "windows"
-              ? "1px"
-              : "8px",
-          "--shell-bottom-inset": bottomTitlebar()
-            ? "8px"
-            : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
+            : bottomTitlebar()
+              ? "8px"
+              : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
         }}
       >
-        <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
+        <Show when={!web}>
+          <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
+        </Show>
         <div class="flex flex-1 min-h-0 min-w-0 flex-row">
+          <Show when={web && !platform.temporary}>
+            <Navigation />
+          </Show>
           <Show when={verticalTabs()}>
             <aside
               ref={(element) => setState("tabsMount", element)}
@@ -67,24 +100,12 @@ export default function Layout(props: ParentProps) {
               />
             </aside>
           </Show>
-          {/* Size containment collapses percentage-height descendants in WebKit. */}
-          <main
-            class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content"
-            style={{
-              "padding-top": bottomTitlebar() ? "env(safe-area-inset-top, 0px)" : "0px",
-              "padding-bottom":
-                bottomTitlebar() || settings.active()
-                  ? "0px"
-                  : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
-              "--settings-bottom-inset": bottomTitlebar()
-                ? "40px"
-                : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
-            }}
-          >
-            <ExtensionServerCover>
-              <Suspense>{props.children}</Suspense>
-            </ExtensionServerCover>
-          </main>
+          <Show when={web} fallback={main()}>
+            <div class="web-shell-column flex min-h-0 min-w-0 flex-1 flex-col">
+              <Titlebar />
+              {main()}
+            </div>
+          </Show>
         </div>
         <ExtensionSlot at="window.bottom" input={{}} />
         <ToastRegion />

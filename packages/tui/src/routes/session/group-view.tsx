@@ -386,13 +386,14 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
           customBorderChars={SplitBorder.customBorderChars}
           borderColor={theme.decrease(theme.background.raised.base)}
           paddingLeft={1}
+          paddingRight={2}
         >
-          <code
-            filetype="markdown"
-            drawUnstyledText={false}
-            streaming={part()?.time?.completed === undefined && message()?.time.completed === undefined}
+          <markdown
             syntaxStyle={thinkingSyntax()}
             content={content()}
+            streaming={part()?.time?.completed === undefined && message()?.time.completed === undefined}
+            internalBlockMode="top-level"
+            tableOptions={{ style: "grid", cellPaddingX: 1 }}
             conceal={ctx.markdownMode() === "rendered"}
             fg={theme.text.muted}
           />

@@ -1,6 +1,7 @@
 import type { ModelRef, SessionMessageUser } from "@opencode/client/promise"
 import { createStore } from "solid-js/store"
 import type { ServerSDK } from "@/runtime/server/client"
+import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
 
 // A submitted prompt the timeline shows before the server admits it, with the agent and model it was sent with.
 export type SessionMessageHandoff = {
@@ -36,12 +37,28 @@ export const clearSessionMessageHandoff = (key: string, messageID: string) => {
   setHandoffs(key, undefined)
 }
 
+export function clearSessionMessageHandoffs(scope: ServerScope) {
+  const prefix = ScopedKey.prefix(scope)
+
+  for (const key of handoffOrder.keys()) {
+    if (!key.startsWith(prefix)) continue
+    handoffOrder.delete(key)
+    setHandoffs(key, undefined)
+  }
+}
+
 // Holds a session's handoff until the server's admission echo, which follows the echoes of the switches it projects.
-export function createSessionMessageHandoff(key: string, sessionID: string, event: ServerSDK["event"]) {
+export function createSessionMessageHandoff(
+  key: string,
+  sessionID: string,
+  event: Pick<ServerSDK["event"], "on">,
+  active: () => boolean = () => true,
+) {
   let unsubscribe: VoidFunction | undefined
 
   return {
     set(handoff: SessionMessageHandoff) {
+      if (!active()) return
       unsubscribe?.()
       setSessionMessageHandoff(key, handoff)
       unsubscribe = event.on("session.inbox.enqueued", (item) => {

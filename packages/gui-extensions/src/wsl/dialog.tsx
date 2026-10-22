@@ -7,7 +7,7 @@ import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { TextInput } from "@opencode/ui/text-input"
 import { createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { useExtension, type Context, type IpcClient } from "../sdk"
 import type { Wsl, WslServersState } from "./contract"
 import { useWslAddServerProbes } from "./probes"
@@ -249,6 +249,7 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
 }
 
 function useWslAddServerController(props: DialogWslServerProps) {
+  const showToast = useShowToast()
   const language = useExtension()
   const dialog = useDialog()
 
@@ -298,7 +299,7 @@ function useWslAddServerController(props: DialogWslServerProps) {
     busy: () => baseModel().busy,
     selectedDistro: () => baseModel().selectedDistro,
     addableInstalledDistros: () => baseModel().addableInstalledDistros,
-    onError: (error) => requestError(language, error),
+    onError: (error) => requestError(language, error, showToast),
   })
 
   const model = createMemo(() => viewModel(probes.probingAddable()))
@@ -316,7 +317,7 @@ function useWslAddServerController(props: DialogWslServerProps) {
     try {
       await action()
     } catch (err) {
-      requestError(language, err)
+      requestError(language, err, showToast)
     }
   }
 
@@ -369,7 +370,7 @@ function useWslAddServerController(props: DialogWslServerProps) {
       await api().addServer({ distro })
       dialog.close()
     } catch (err) {
-      requestError(language, err)
+      requestError(language, err, showToast)
     } finally {
       setStore("adding", false)
     }
@@ -468,7 +469,7 @@ function DialogWslSetup(props: {
   )
 }
 
-function requestError(language: Context, cause: unknown) {
+function requestError(language: Context, cause: unknown, showToast: ReturnType<typeof useShowToast>) {
   console.error("WSL servers request failed", cause instanceof Error ? (cause.stack ?? cause.message) : String(cause))
   showToast({
     variant: "error",

@@ -11,7 +11,8 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useTabs, type Tab } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
 import { useLanguage } from "@/runtime/i18n/language"
-import { showToast } from "@/shell/notifications/toast"
+import { usePlatform } from "@/runtime/platform/platform"
+import { useToast } from "@/shell/notifications/toast"
 import { createTurnDiffCache } from "@/session/timeline/turn-diffs"
 
 export function SessionUIProvider(
@@ -26,6 +27,8 @@ export function SessionUIProvider(
   const serverSDK = useServerSDK()
   const tabs = useTabs()
   const language = useLanguage()
+  const showToast = useToast()
+  const platform = usePlatform()
   const directory = () => props.directory
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
@@ -111,7 +114,7 @@ export function SessionUIProvider(
         load: (input) => turnDiffs()?.load(input, () => serverSDK.api.session.diff(input)),
       }}
       onNavigateToSession={navigateToSession}
-      onSessionHref={href}
+      onSessionHref={platform.temporary ? undefined : href}
     >
       <MarkdownProvider readImage={readImage()} openSession={openReferencedSession}>
         <LocalProvider>{props.children}</LocalProvider>

@@ -1,7 +1,7 @@
-import { createEffect, createRoot, For, on, onCleanup } from "solid-js"
+import { createContext, createEffect, createRoot, For, on, onCleanup, useContext, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@opencode/ui/icon"
-import { Toast, toaster } from "@opencode/ui/toast"
+import { Toast, useToaster } from "@opencode/ui/toast"
 import { useLanguage } from "@/runtime/i18n/language"
 
 export type Upload = {
@@ -13,32 +13,64 @@ export type Upload = {
   cancel: () => void
 }
 
-// Uploads outlive the composer that started them, so one process-wide list feeds every chip
-// and the single progress toast.
-const [state, setState] = createStore<{ items: Upload[] }>({ items: [] })
+export function createUploadScope() {
+  const [state, setState] = createStore<{ items: Upload[] }>({ items: [] })
+  const controllers = new Map<string, AbortController>()
+  let disposed = false
 
-export const uploads = {
-  items: () => state.items,
-  /** Runs `work` while the upload is listed. Resolves to undefined when the user cancels it. */
-  async track<T>(
-    input: Pick<Upload, "id" | "filename" | "mime" | "size">,
-    work: (report: (loaded: number) => void, signal: AbortSignal) => Promise<T>,
-  ): Promise<T | undefined> {
-    const controller = new AbortController()
-    setState("items", (items) => [...items, { ...input, loaded: 0, cancel: () => controller.abort() }])
+  return {
+    items: () => state.items,
+    /** Uploads outlive their composer, but never their private app scope. */
+    async track<T>(
+      input: Pick<Upload, "id" | "filename" | "mime" | "size">,
+      work: (report: (loaded: number) => void, signal: AbortSignal) => Promise<T>,
+    ): Promise<T | undefined> {
+      if (disposed) return undefined
+      const controller = new AbortController()
+      controllers.set(input.id, controller)
+      setState("items", (items) => [...items, { ...input, loaded: 0, cancel: () => controller.abort() }])
 
-    try {
-      return await work(
-        (loaded) => setState("items", (item) => item.id === input.id, "loaded", loaded),
-        controller.signal,
-      )
-    } catch (error) {
-      if (controller.signal.aborted) return undefined
-      throw error
-    } finally {
-      setState("items", (items) => items.filter((item) => item.id !== input.id))
-    }
-  },
+      try {
+        const result = await work((loaded) => {
+          if (disposed || controller.signal.aborted) return
+          setState("items", (item) => item.id === input.id, "loaded", loaded)
+        }, controller.signal)
+
+        return disposed || controller.signal.aborted ? undefined : result
+      } catch (error) {
+        if (disposed || controller.signal.aborted) return undefined
+        throw error
+      } finally {
+        controllers.delete(input.id)
+
+        if (!disposed) setState("items", (items) => items.filter((item) => item.id !== input.id))
+      }
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+
+      for (const controller of controllers.values()) controller.abort()
+      controllers.clear()
+      setState("items", [])
+    },
+  }
+}
+
+export const uploads = createUploadScope()
+
+const UploadContext = createContext(uploads)
+
+export function UploadProvider(props: ParentProps<{ temporary?: boolean }>) {
+  const scope = props.temporary ? createUploadScope() : uploads
+
+  if (props.temporary) onCleanup(scope.dispose)
+
+  return <UploadContext.Provider value={scope}>{props.children}</UploadContext.Provider>
+}
+
+export function useUploads() {
+  return useContext(UploadContext)
 }
 
 // Sonner builds toast content outside the app's Solid tree: no context and no owner. This host
@@ -46,6 +78,8 @@ export const uploads = {
 // root of its own so progress stays reactive.
 export function UploadToastHost() {
   const language = useLanguage()
+  const uploads = useUploads()
+  const toaster = useToaster()
   let active: { id: number; dispose: () => void } | undefined
 
   const dismiss = () => {
@@ -57,7 +91,7 @@ export function UploadToastHost() {
 
   createEffect(
     on(
-      () => state.items.length > 0,
+      () => uploads.items().length > 0,
       (uploading) => {
         if (!uploading) return dismiss()
 
@@ -68,9 +102,9 @@ export function UploadToastHost() {
             createRoot((dispose) => {
               active = { id: props.toastId, dispose }
 
-              return <UploadToast toastId={props.toastId} language={language} />
+              return <UploadToast toastId={props.toastId} language={language} uploads={uploads} />
             }),
-          { persistent: true, resize: () => state.items.length },
+          { persistent: true, resize: () => uploads.items().length },
         )
 
         active ??= { id, dispose: () => {} }
@@ -82,13 +116,17 @@ export function UploadToastHost() {
   return null
 }
 
-function UploadToast(props: { toastId: number; language: ReturnType<typeof useLanguage> }) {
+function UploadToast(props: {
+  toastId: number
+  language: ReturnType<typeof useLanguage>
+  uploads: ReturnType<typeof useUploads>
+}) {
   const percent = (item: Upload) => (item.size === 0 ? 100 : Math.floor((item.loaded / item.size) * 100))
 
   return (
     <Toast toastId={props.toastId}>
       <Toast.Content>
-        <For each={state.items}>
+        <For each={props.uploads.items()}>
           {(item) => (
             <div data-component="upload-row">
               <div data-slot="upload-row-label">

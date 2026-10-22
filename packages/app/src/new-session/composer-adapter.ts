@@ -13,10 +13,11 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createWorktree } from "@/workspaces/create"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { SessionRouteKey, SessionStateKey } from "@/runtime/server/scope"
 import { createSessionMessageHandoff } from "@/session/handoff"
 import type { DraftMcpControls } from "./mcp"
+import { usePlatform } from "@/runtime/platform/platform"
 
 export function createNewSessionComposerAdapter(props: {
   draftID: string
@@ -34,6 +35,8 @@ export function createNewSessionComposerAdapter(props: {
   const tabs = useTabs()
   const location = useWorkspaceLocation()
   const language = useLanguage()
+  const showToast = useToast()
+  const platform = usePlatform()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
 
@@ -70,6 +73,7 @@ export function createNewSessionComposerAdapter(props: {
         data,
         serverSDK,
         language,
+        showToast,
       })
 
       if (!sessionDirectory) {
@@ -160,7 +164,12 @@ export function createNewSessionComposerAdapter(props: {
         session: {
           id: created.id,
           directory: sessionDirectory,
-          handoff: createSessionMessageHandoff(sessionKey, created.id, serverSDK.event),
+          handoff: createSessionMessageHandoff(
+            sessionKey,
+            created.id,
+            serverSDK.event,
+            platform.temporary ? platform.active : undefined,
+          ),
           api: {
             command: (input) => afterCreation(() => serverSDK.api.session.command(input)),
             shell: (input) => afterCreation(() => serverSDK.api.session.shell(input)),
@@ -202,6 +211,7 @@ async function resolveSessionDirectory(input: {
   data: ReturnType<typeof useData>
   serverSDK: ReturnType<typeof useServerSDK>
   language: ReturnType<typeof useLanguage>
+  showToast: ReturnType<typeof useToast>
 }) {
   if (input.worktree === "main") return input.projectDirectory
 
@@ -214,7 +224,7 @@ async function resolveSessionDirectory(input: {
     project: input.data.location.info({ directory: input.projectDirectory })?.project,
     branch: input.branch,
   }).catch((error) => {
-    showToast({
+    input.showToast({
       title: input.language.t("prompt.toast.worktreeCreateFailed.title"),
       description: errorMessage(input.language, error),
     })

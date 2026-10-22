@@ -1,5 +1,5 @@
 import type { Config, Path, Project, ProviderAuthResponse } from "@/runtime/server/types"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { getFilename } from "@opencode/util/path"
 import { getOwner, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -49,6 +49,7 @@ export type QueryOptionsApi = ReturnType<typeof makeQueryOptionsApi>
 
 export function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
   const owner = getOwner()
 
@@ -58,7 +59,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
   const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, () => serverSDK.api)
   const connected = () => serverSDK.connection.status() === "connected"
 
-  const [configQuery, pathQuery] = useQueries(() => ({
+  // Enabling a connection replaces result entries; getters must read the current array.
+  const queries = useQueries(() => ({
     queries: [
       { ...queryOptionsApi.globalConfig(), enabled: connected() },
       { ...queryOptionsApi.path(), enabled: connected() },
@@ -69,6 +71,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
     project: [],
     provider_auth: {},
     get path() {
+      const pathQuery = queries[1]
       const EMPTY = { state: "", config: "", worktree: "", directory: "", home: "" }
 
       if (pathQuery.isPending) return EMPTY
@@ -76,6 +79,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
       return pathQuery.data ?? EMPTY
     },
     get config() {
+      const configQuery = queries[0]
       if (configQuery.isPending) return {}
 
       return configQuery.data ?? {}
@@ -214,6 +218,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
           store: child[0],
           setStore: child[1],
           translate: language.t,
+          showToast,
           queryClient,
         }),
       ])

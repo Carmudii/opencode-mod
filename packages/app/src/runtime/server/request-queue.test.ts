@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test"
-import { createRequestQueue } from "./request-queue"
+import { afterEach, describe, expect, jest, test } from "bun:test"
+import { createRequestQueue, type RequestQueueLog } from "./request-queue"
+
+const prefixes = ["", "/temporary/00000000-0000-4000-8000-000000000001"]
+
+afterEach(() => jest.useRealTimers())
 
 function setup(input?: {
   limit?: number
@@ -9,7 +13,7 @@ function setup(input?: {
   setupHeadersTimeoutMs?: number
 }) {
   const pending: Array<{ url: string; signal: AbortSignal; resolve: () => void }> = []
-  const logs: Array<{ message: string; data: Record<string, unknown> }> = []
+  const logs: Array<{ message: string; data: RequestQueueLog }> = []
   let clock = 0
 
   const queue = createRequestQueue({
@@ -72,43 +76,61 @@ describe("createRequestQueue", () => {
     expect(input.queue.inflight()).toBe(0)
   })
 
-  test("slow endpoints hold at most their share of slots so small reads go first", async () => {
-    const input = setup({ limit: 4, slowLimit: 2 })
+  test.each(prefixes)(
+    "slow endpoints hold at most their share of slots so small reads go first (%s)",
+    async (prefix) => {
+      const input = setup({ limit: 4, slowLimit: 2 })
 
-    const paths = [
-      "/api/vcs?location[directory]=%2Fa",
-      "/api/vcs/diff?location[directory]=%2Fa",
-      "/api/worktree",
-      "/api/session/ses_1",
-      "/api/vcsx",
-    ]
+      const paths = [
+        "/api/vcs?location[directory]=%2Fa",
+        "/api/vcs/diff?location[directory]=%2Fa",
+        "/api/worktree",
+        "/api/session/ses_1",
+        "/api/vcsx",
+      ]
 
-    const responses = paths.map((path) => input.queue.fetch(`http://server${path}`))
-    await input.settle()
-    const started = () => input.pending.map((item) => new URL(item.url).pathname)
-    // Two slow requests fill the slow share; the worktree read waits while the fast reads jump ahead.
-    expect(started()).toEqual(["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx"])
-    expect(input.queue.inflight()).toBe(4)
-    expect(input.queue.queued()).toBe(1)
-    // A fast request finishing does not free a slow slot.
-    input.pending[2]!.resolve()
-    await input.settle()
-    expect(started()).toEqual(["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx"])
-    input.pending[0]!.resolve()
-    await input.settle()
-    expect(started()).toEqual(["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx", "/api/worktree"])
-    input.pending.forEach((item) => item.resolve())
-    await Promise.all(responses)
-    expect(input.queue.inflight()).toBe(0)
-  })
+      const responses = paths.map((path) => input.queue.fetch(`http://server${prefix}${path}`))
+      await input.settle()
+      const started = () => input.pending.map((item) => new URL(item.url).pathname)
+      // Two slow requests fill the slow share; the worktree read waits while the fast reads jump ahead.
+      expect(started()).toEqual(
+        ["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx"].map((path) => prefix + path),
+      )
+      expect(input.queue.inflight()).toBe(4)
+      expect(input.queue.queued()).toBe(1)
+      // A fast request finishing does not free a slow slot.
+      input.pending[2]!.resolve()
+      await input.settle()
+      expect(started()).toEqual(
+        ["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx"].map((path) => prefix + path),
+      )
+      input.pending[0]!.resolve()
+      await input.settle()
+      expect(started()).toEqual(
+        ["/api/vcs", "/api/vcs/diff", "/api/session/ses_1", "/api/vcsx", "/api/worktree"].map((path) => prefix + path),
+      )
+      input.pending.forEach((item) => item.resolve())
+      await Promise.all(responses)
+      expect(input.queue.inflight()).toBe(0)
+    },
+  )
 
-  test("never counts the event stream against the budget", async () => {
-    const input = setup({ limit: 1 })
-    void input.queue.fetch("http://server/api/session")
-    void input.queue.fetch("http://server/api/event")
-    await input.settle()
-    expect(input.pending.map((item) => new URL(item.url).pathname).toSorted()).toEqual(["/api/event", "/api/session"])
+  test.each(prefixes)("never counts the event stream against the budget or header deadline (%s)", async (prefix) => {
+    jest.useFakeTimers()
+    const input = setup({ limit: 1, headersTimeoutMs: 10 })
+    const session = input.queue.fetch(`http://server${prefix}/api/session`)
+    const event = input.queue.fetch(`http://server${prefix}/api/event?cursor=1`)
+    expect(input.pending.map((item) => new URL(item.url).pathname).toSorted()).toEqual(
+      ["/api/event", "/api/session"].map((path) => prefix + path),
+    )
     expect(input.queue.inflight()).toBe(1)
+    input.pending[0]!.resolve()
+    await session
+    jest.advanceTimersByTime(20)
+    expect(input.pending[1]!.signal.aborted).toBe(false)
+    expect(input.queue.inflight()).toBe(0)
+    input.pending[1]!.resolve()
+    await expect(event).resolves.toBeInstanceOf(Response)
   })
 
   test("aborted requests leave the queue without being sent", async () => {
@@ -131,35 +153,45 @@ describe("createRequestQueue", () => {
     expect(input.queue.queued()).toBe(1)
     const error = await dead.catch((cause: unknown) => cause)
     expect(error).toBeInstanceOf(DOMException)
-    expect((error as DOMException).name).toBe("TimeoutError")
+    expect(error).toMatchObject({ name: "TimeoutError" })
     expect(input.pending.map((item) => new URL(item.url).pathname)).toEqual(["/api/dead", "/api/next"])
     input.pending[1]!.resolve()
     await expect(next).resolves.toBeInstanceOf(Response)
     expect(input.queue.inflight()).toBe(0)
   })
 
-  test("worktree creation gets the setup deadline while other worktree requests keep the normal one", async () => {
-    const input = setup({ limit: 4, slowLimit: 4, headersTimeoutMs: 10, setupHeadersTimeoutMs: 200 })
-    const create = input.queue.fetch("http://server/api/worktree?location[directory]=%2Fa", { method: "POST" })
+  test.each(prefixes)(
+    "worktree creation gets the setup deadline while other worktree requests keep the normal one (%s)",
+    async (prefix) => {
+      jest.useFakeTimers()
+      const input = setup({ limit: 4, slowLimit: 4, headersTimeoutMs: 10, setupHeadersTimeoutMs: 200 })
 
-    const others = [
-      input.queue.fetch("http://server/api/worktree?location[directory]=%2Fa"),
-      input.queue.fetch("http://server/api/worktree/refresh?location[directory]=%2Fa", { method: "POST" }),
-      input.queue.fetch("http://server/api/worktree?location[directory]=%2Fa", { method: "DELETE" }),
-    ]
+      const create = input.queue.fetch(`http://server${prefix}/api/worktree?location[directory]=%2Fa`, {
+        method: "POST",
+      })
 
-    const errors = await Promise.all(others.map((request) => request.catch((cause: unknown) => cause)))
-    expect(errors.map((error) => (error as DOMException).name)).toEqual([
-      "TimeoutError",
-      "TimeoutError",
-      "TimeoutError",
-    ])
-    // Past the normal deadline, the create is still on the wire.
-    expect(input.pending[0]!.signal.aborted).toBe(false)
-    input.pending[0]!.resolve()
-    await expect(create).resolves.toBeInstanceOf(Response)
-    expect(input.queue.inflight()).toBe(0)
-  })
+      const createTimeout = create.catch((cause: unknown) => cause)
+
+      const others = [
+        input.queue.fetch(`http://server${prefix}/api/worktree?location[directory]=%2Fa`),
+        input.queue.fetch(`http://server${prefix}/api/worktree/refresh?location[directory]=%2Fa`, { method: "POST" }),
+        input.queue.fetch(`http://server${prefix}/api/worktree?location[directory]=%2Fa`, { method: "DELETE" }),
+      ]
+
+      const timeouts = others.map((request) => request.catch((cause: unknown) => cause))
+      jest.advanceTimersByTime(10)
+      expect(await Promise.all(timeouts)).toEqual([
+        expect.objectContaining({ name: "TimeoutError" }),
+        expect.objectContaining({ name: "TimeoutError" }),
+        expect.objectContaining({ name: "TimeoutError" }),
+      ])
+      // Past the normal deadline, the create is still on the wire.
+      expect(input.pending[0]!.signal.aborted).toBe(false)
+      jest.advanceTimersByTime(190)
+      expect(await createTimeout).toMatchObject({ name: "TimeoutError" })
+      expect(input.queue.inflight()).toBe(0)
+    },
+  )
 
   test("caller aborts still reach the underlying request", async () => {
     const input = setup({ limit: 1 })

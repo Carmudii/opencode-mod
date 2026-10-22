@@ -99,6 +99,7 @@ const sessionViewSchema = Persistence.struct({
 export const layoutSchema = Persistence.struct({
   sidebar: Persistence.struct({
     opened: Schema.Boolean,
+    webCollapsed: Schema.optional(Schema.Boolean),
     width: Schema.Finite,
     workspaces: Persistence.record(Schema.Boolean),
     workspacesDefault: Schema.Boolean,
@@ -210,12 +211,13 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       initialLayout(servers.list[0] ? ServerConnection.key(servers.list[0]) : undefined),
     )
 
-    const [ephemeral, setEphemeral] = createStore<{ sessionTabPreview: Record<string, string | undefined> }>({
+    const [ephemeral, setEphemeral] = createStore<{
+      sessionTabPreview: Record<string, string | undefined>
+      homeSearchFocus: boolean
+    }>({
       sessionTabPreview: {},
+      homeSearchFocus: false,
     })
-
-    // Opening Home with its shortcut focuses session search, so typing filters immediately.
-    let homeSearchFocus = false
 
     // Names of other session-scoped stores, e.g. extension storage, so pruning drops them with the layout state.
     const [scoped, setScoped, , scopedReady] = persisted(
@@ -359,15 +361,26 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           setStore("home", "selection", reconcile(selection))
         },
         searchFocus: {
+          pending: () => ephemeral.homeSearchFocus,
           request() {
-            homeSearchFocus = true
+            setEphemeral("homeSearchFocus", true)
           },
           take() {
-            const requested = homeSearchFocus
-            homeSearchFocus = false
+            const requested = untrack(() => ephemeral.homeSearchFocus)
+            setEphemeral("homeSearchFocus", false)
 
             return requested
           },
+        },
+      },
+      sidebar: {
+        // The previous sidebar flag belongs to the retired project pane. Start the new web navigation expanded.
+        opened: createMemo(() => !store.sidebar.webCollapsed),
+        open() {
+          setStore("sidebar", "webCollapsed", false)
+        },
+        close() {
+          setStore("sidebar", "webCollapsed", true)
         },
       },
       sessionState: {
@@ -435,6 +448,9 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       mobileSidebar: {
         opened: createMemo(() => store.mobileSidebar?.opened ?? false),
+        open() {
+          setStore("mobileSidebar", "opened", true)
+        },
         hide() {
           setStore("mobileSidebar", "opened", false)
         },

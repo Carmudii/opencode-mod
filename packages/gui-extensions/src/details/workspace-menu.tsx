@@ -1,6 +1,6 @@
 import { Menu } from "@opencode/ui/menu"
 import { Icon } from "@opencode/ui/icon"
-import { showToast } from "@opencode/ui/toast"
+import { useShowToast } from "@opencode/ui/toast"
 import { comparablePath, containsDirectory, getFilename, sameDirectory } from "@opencode/util/path"
 import { createStore } from "solid-js/store"
 import { For, onCleanup, Show, type ComponentProps, type JSX } from "solid-js"
@@ -16,6 +16,7 @@ export function SessionWorkspaceMenu(props: {
   children: JSX.Element
 }) {
   const ctx = useExtension()
+  const showToast = useShowToast()
   const data = () => props.session.server.data
 
   const [store, setStore] = createStore<{ selected: string | undefined; directories: string[] }>({

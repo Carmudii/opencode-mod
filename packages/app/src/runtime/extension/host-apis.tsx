@@ -24,6 +24,7 @@ import {
   type PanelState,
   type ServerRef,
   type SessionRef,
+  type Sessions,
   type SessionScreen,
   type Storage,
   type StorageScope,
@@ -53,6 +54,7 @@ import { deferredHandle, globalStoreTarget, persistedHandle, storeImports, store
 
 type Attached = {
   sessions: Accessor<readonly SessionRef[]>
+  openSession: Sessions["open"]
   current: Accessor<MountedSession | undefined>
   screen: Accessor<SessionScreen | undefined>
   scope: (server: string) => ServerScope
@@ -286,6 +288,7 @@ export function createHostApis() {
     sessions: () => ({
       list: () => current()?.sessions() ?? [],
       current: () => current()?.current(),
+      open: (target) => write((value) => value.openSession(target)),
     }),
     screen: () => ({
       current: () => {
@@ -789,6 +792,14 @@ export function createExtensionAttachment(apis: HostApis) {
 
   const mounted: Attached = {
     sessions,
+    openSession(target) {
+      if (!connection(target.server)) return
+      const tab = tabs.addSessionTab({ server: ServerConnection.Key.make(target.server), sessionId: target.id })
+
+      if (tab.type !== "session") return
+      tabs.rememberSessionRoute(tab, target.id)
+      tabs.select(tab)
+    },
     current,
     screen,
     scope,

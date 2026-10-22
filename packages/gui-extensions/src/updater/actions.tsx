@@ -1,7 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
-import { showToast } from "@opencode/ui/toast"
+import type { useShowToast } from "@opencode/ui/toast"
 import type { DialogHandle, IpcClient, SetupContext } from "../sdk"
 import type { Updater } from "./contract"
 import type definition from "./index"
@@ -11,8 +11,8 @@ type Client = IpcClient<typeof Updater.spec>
 type Context = SetupContext<typeof definition>
 
 /** Restarts into the staged update. A beta build moving to stable confirms the installer download first. */
-export function install(ctx: Context, client: Client) {
-  const download = () => client.install().catch((cause: unknown) => requestFailed(ctx, cause))
+export function install(ctx: Context, client: Client, showToast: ReturnType<typeof useShowToast>) {
+  const download = () => client.install().catch((cause: unknown) => requestFailed(ctx, cause, showToast))
 
   const state = client.state()
 
@@ -28,15 +28,15 @@ export function install(ctx: Context, client: Client) {
   )
 }
 
-export async function check(ctx: Context, client: Client) {
+export async function check(ctx: Context, client: Client, showToast: ReturnType<typeof useShowToast>) {
   const state = await client
     .check({ signal: ctx.signal })
-    .catch((cause: unknown) => requestFailed(ctx, cause))
+    .catch((cause: unknown) => requestFailed(ctx, cause, showToast))
 
   if (!state || ctx.signal.aborted) return
 
   if (state.status === "download-required") {
-    install(ctx, client)
+    install(ctx, client, showToast)
 
     return
   }
@@ -55,7 +55,7 @@ export async function check(ctx: Context, client: Client) {
   }
 }
 
-function requestFailed(ctx: Context, cause: unknown) {
+function requestFailed(ctx: Context, cause: unknown, showToast: ReturnType<typeof useShowToast>) {
   if (ctx.signal.aborted) return
 
   showToast({

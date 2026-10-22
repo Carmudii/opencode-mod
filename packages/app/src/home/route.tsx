@@ -1,6 +1,13 @@
 import { ScrollView } from "@opencode/ui/scroll-view"
 import { createMediaQuery } from "@solid-primitives/media"
-import { Show } from "solid-js"
+import { createEffect, Show } from "solid-js"
+import { Spinner } from "@opencode/ui/spinner"
+import { Button } from "@opencode/ui/button"
+import { usePlatform } from "@/runtime/platform/platform"
+import { useLanguage } from "@/runtime/i18n/language"
+import { useServers } from "@/runtime/server/registry"
+import { useLayout } from "@/shell/state/layout"
+import { useTabs } from "@/shell/tabs/tabs"
 import { createHomeController } from "./model"
 import { createHomeProjectsController } from "./projects/controller"
 import { HomeUtilityNav } from "./projects/view"
@@ -11,6 +18,50 @@ import { createHomeSessionsController } from "./sessions/controller"
 import { HomeSessions } from "./sessions/region"
 
 export function Home() {
+  const platform = usePlatform()
+
+  return (
+    <Show when={platform.platform === "web"} fallback={<DesktopHome />}>
+      <WebHome />
+    </Show>
+  )
+}
+
+function WebHome() {
+  const platform = usePlatform()
+  const language = useLanguage()
+  const layout = useLayout()
+  const servers = useServers()
+  const tabs = useTabs()
+  const home = createHomeController()
+  const projects = createHomeProjectsController(home)
+  let opening = false
+
+  createEffect(() => {
+    if (platform.temporary || opening || !layout.ready() || !servers.hydrated() || !tabs.ready()) return
+
+    if (!home.server.focused() || !home.project.draftDirectory()) return
+    opening = true
+    home.project.openNewChat()
+  })
+
+  return (
+    <div class="web-home-empty flex min-h-0 flex-1 self-stretch flex-col items-center justify-center gap-6 p-6 bg-v2-background-bg-base">
+      <h1 class="web-welcome-heading">{language.t("sidebar.welcome")}</h1>
+      <Show when={!platform.temporary && servers.hydrated() && !home.project.draftDirectory()} fallback={<Spinner />}>
+        <Show when={home.server.focused()}>
+          {(server) => (
+            <Button icon="folder-add-left" onClick={() => projects.project.choose(server())}>
+              {language.t("home.project.add")}
+            </Button>
+          )}
+        </Show>
+      </Show>
+    </div>
+  )
+}
+
+function DesktopHome() {
   const mobile = createMediaQuery("(max-width: 767px)")
   const home = createHomeController()
   const projects = createHomeProjectsController(home)

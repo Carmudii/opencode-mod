@@ -12,13 +12,20 @@ type TitlebarRightSlot = {
   createRegistration: () => Registration
   mount: () => HTMLElement | undefined
   setMount: (mount: HTMLElement) => void
+  occupied: () => boolean
 }
 
 const TitlebarRightContext = createContext<TitlebarRightSlot>()
 
+const TitlebarSessionContext = createContext<TitlebarRightSlot>()
+
 export function TitlebarRightProvider(props: ParentProps) {
   return (
-    <TitlebarRightContext.Provider value={createTitlebarRightSlot()}>{props.children}</TitlebarRightContext.Provider>
+    <TitlebarRightContext.Provider value={createTitlebarRightSlot()}>
+      <TitlebarSessionContext.Provider value={createTitlebarRightSlot()}>
+        {props.children}
+      </TitlebarSessionContext.Provider>
+    </TitlebarRightContext.Provider>
   )
 }
 
@@ -28,6 +35,7 @@ export function createTitlebarRightSlot(): TitlebarRightSlot {
   return {
     mount: () => store.mount,
     setMount: (mount) => setStore("mount", mount),
+    occupied: () => store.registrations.length > 0,
     createRegistration() {
       const id = Symbol()
 
@@ -38,6 +46,39 @@ export function createTitlebarRightSlot(): TitlebarRightSlot {
       }
     },
   }
+}
+
+export function TitlebarSessionMount(props: ParentProps) {
+  const slot = useContext(TitlebarSessionContext)
+
+  if (!slot) throw new Error("TitlebarSessionMount must be used within TitlebarRightProvider")
+
+  return (
+    <div ref={slot.setMount} class="flex min-w-0 flex-1 items-center">
+      <Show when={!slot.occupied()}>{props.children}</Show>
+    </div>
+  )
+}
+
+export function TitlebarSession(props: ParentProps) {
+  const slot = useContext(TitlebarSessionContext)
+
+  if (!slot) throw new Error("TitlebarSession must be used within TitlebarRightProvider")
+  const registration = slot.createRegistration()
+  onMount(() => {
+    registration.register()
+    onCleanup(registration.unregister)
+  })
+
+  return (
+    <Show when={registration.active() && slot.mount()} keyed>
+      {(mount) => (
+        <Portal mount={mount} ref={(element) => (element.className = "min-w-0 flex-1")}>
+          {props.children}
+        </Portal>
+      )}
+    </Show>
+  )
 }
 
 export function TitlebarRightMount(props: { vertical?: boolean }) {

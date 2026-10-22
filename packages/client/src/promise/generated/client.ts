@@ -3,6 +3,11 @@ import type {
   ServerPairOutput,
   ServerConnectInput,
   ServerConnectOutput,
+  TemporaryCreateOutput,
+  TemporaryHeartbeatInput,
+  TemporaryHeartbeatOutput,
+  TemporaryCloseInput,
+  TemporaryCloseOutput,
   LocationGetInput,
   LocationGetOutput,
   LocationReloadOutput,
@@ -259,6 +264,46 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  GitWorkspaceStatusInput,
+  GitWorkspaceStatusOutput,
+  GitWorkspaceStageInput,
+  GitWorkspaceStageOutput,
+  GitWorkspaceUnstageInput,
+  GitWorkspaceUnstageOutput,
+  GitWorkspaceCommitInput,
+  GitWorkspaceCommitOutput,
+  GitWorkspaceBranchListInput,
+  GitWorkspaceBranchListOutput,
+  GitWorkspaceBranchCreateInput,
+  GitWorkspaceBranchCreateOutput,
+  GitWorkspaceBranchSwitchInput,
+  GitWorkspaceBranchSwitchOutput,
+  GitWorkspaceRemoteListInput,
+  GitWorkspaceRemoteListOutput,
+  GitWorkspaceRemoteAddInput,
+  GitWorkspaceRemoteAddOutput,
+  GitWorkspaceRemoteRemoveInput,
+  GitWorkspaceRemoteRemoveOutput,
+  GitWorkspaceFetchInput,
+  GitWorkspaceFetchOutput,
+  GitWorkspacePullInput,
+  GitWorkspacePullOutput,
+  GitWorkspacePushInput,
+  GitWorkspacePushOutput,
+  GitWorkspaceLogInput,
+  GitWorkspaceLogOutput,
+  GitWorkspaceDiffInput,
+  GitWorkspaceDiffOutput,
+  GitWorkspaceStashListInput,
+  GitWorkspaceStashListOutput,
+  GitWorkspaceStashCreateInput,
+  GitWorkspaceStashCreateOutput,
+  GitWorkspaceStashApplyInput,
+  GitWorkspaceStashApplyOutput,
+  GitWorkspaceStashPopInput,
+  GitWorkspaceStashPopOutput,
+  GitWorkspaceStashDropInput,
+  GitWorkspaceStashDropOutput,
   DebugLocationListOutput,
   DebugLocationEvictInput,
   DebugLocationEvictOutput,
@@ -444,6 +489,41 @@ export function make(options: ClientOptions) {
             successStatus: 200,
             declaredStatuses: [400, 401],
             empty: false,
+          },
+          requestOptions,
+        ),
+    },
+    temporary: {
+      create: (requestOptions?: RequestOptions) =>
+        request<TemporaryCreateOutput>(
+          {
+            method: "POST",
+            path: `/api/temporary`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      heartbeat: (input: TemporaryHeartbeatInput, requestOptions?: RequestOptions) =>
+        request<TemporaryHeartbeatOutput>(
+          {
+            method: "POST",
+            path: `/api/temporary/${encodeURIComponent(input.id)}/heartbeat`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      close: (input: TemporaryCloseInput, requestOptions?: RequestOptions) =>
+        request<TemporaryCloseOutput>(
+          {
+            method: "DELETE",
+            path: `/api/temporary/${encodeURIComponent(input.id)}`,
+            successStatus: 204,
+            declaredStatuses: [400, 401],
+            empty: true,
           },
           requestOptions,
         ),
@@ -2175,6 +2255,275 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+    },
+    git: {
+      workspace: {
+        status: (input?: GitWorkspaceStatusInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceStatusOutput>(
+            {
+              method: "GET",
+              path: `/api/git-workspace/status`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stage: (input: GitWorkspaceStageInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceStageOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/stage`,
+              query: { location: input["location"] },
+              body: { paths: input["paths"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        unstage: (input: GitWorkspaceUnstageInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceUnstageOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/unstage`,
+              query: { location: input["location"] },
+              body: { paths: input["paths"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        commit: (input: GitWorkspaceCommitInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceCommitOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/commit`,
+              query: { location: input["location"] },
+              body: { message: input["message"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        branch: {
+          list: (input?: GitWorkspaceBranchListInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceBranchListOutput>(
+              {
+                method: "GET",
+                path: `/api/git-workspace/branch`,
+                query: { location: input?.["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          create: (input: GitWorkspaceBranchCreateInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceBranchCreateOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/branch`,
+                query: { location: input["location"] },
+                body: { name: input["name"], startPoint: input["startPoint"], switch: input["switch"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          switch: (input: GitWorkspaceBranchSwitchInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceBranchSwitchOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/branch/switch`,
+                query: { location: input["location"] },
+                body: { name: input["name"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+        remote: {
+          list: (input?: GitWorkspaceRemoteListInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceRemoteListOutput>(
+              {
+                method: "GET",
+                path: `/api/git-workspace/remote`,
+                query: { location: input?.["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          add: (input: GitWorkspaceRemoteAddInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceRemoteAddOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/remote`,
+                query: { location: input["location"] },
+                body: { name: input["name"], url: input["url"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          remove: (input: GitWorkspaceRemoteRemoveInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceRemoteRemoveOutput>(
+              {
+                method: "DELETE",
+                path: `/api/git-workspace/remote`,
+                query: { location: input["location"] },
+                body: { name: input["name"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+        fetch: (input?: GitWorkspaceFetchInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceFetchOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/fetch`,
+              query: { location: input?.["location"] },
+              body: { remote: input?.["remote"], branch: input?.["branch"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        pull: (input?: GitWorkspacePullInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspacePullOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/pull`,
+              query: { location: input?.["location"] },
+              body: { remote: input?.["remote"], branch: input?.["branch"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        push: (input?: GitWorkspacePushInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspacePushOutput>(
+            {
+              method: "POST",
+              path: `/api/git-workspace/push`,
+              query: { location: input?.["location"] },
+              body: { remote: input?.["remote"], branch: input?.["branch"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        log: (input?: GitWorkspaceLogInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceLogOutput>(
+            {
+              method: "GET",
+              path: `/api/git-workspace/log`,
+              query: {
+                location: input?.["location"],
+                ref: input?.["ref"],
+                limit: input?.["limit"],
+                offset: input?.["offset"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        diff: (input: GitWorkspaceDiffInput, requestOptions?: RequestOptions) =>
+          request<GitWorkspaceDiffOutput>(
+            {
+              method: "GET",
+              path: `/api/git-workspace/diff`,
+              query: { location: input["location"], ref: input["ref"], path: input["path"], context: input["context"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stash: {
+          list: (input?: GitWorkspaceStashListInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceStashListOutput>(
+              {
+                method: "GET",
+                path: `/api/git-workspace/stash`,
+                query: { location: input?.["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          create: (input?: GitWorkspaceStashCreateInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceStashCreateOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/stash`,
+                query: { location: input?.["location"] },
+                body: { message: input?.["message"], includeUntracked: input?.["includeUntracked"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          apply: (input: GitWorkspaceStashApplyInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceStashApplyOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/stash/apply`,
+                query: { location: input["location"] },
+                body: { ref: input["ref"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          pop: (input: GitWorkspaceStashPopInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceStashPopOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/stash/pop`,
+                query: { location: input["location"] },
+                body: { ref: input["ref"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          drop: (input: GitWorkspaceStashDropInput, requestOptions?: RequestOptions) =>
+            request<GitWorkspaceStashDropOutput>(
+              {
+                method: "POST",
+                path: `/api/git-workspace/stash/drop`,
+                query: { location: input["location"] },
+                body: { ref: input["ref"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+      },
     },
     debug: {
       location: {

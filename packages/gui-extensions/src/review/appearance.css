@@ -1,0 +1,96 @@
+.review-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.review-surface [data-slot="session-review-v2-file-header"] {
+  min-height: 36px;
+  margin: 8px 8px 0;
+  padding: 6px 12px;
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: 6px 6px 0 0;
+  background: var(--v2-background-bg-layer-01);
+}
+
+.review-surface [data-slot="session-review-v2-file-title"] {
+  overflow: hidden;
+  font-family: var(--font-family-mono);
+}
+
+.review-surface [data-slot="session-review-v2-file-name"] {
+  order: 2;
+}
+
+.review-surface [data-slot="session-review-v2-file-path"] {
+  order: 1;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-surface [data-slot="session-review-v2-file-diff"],
+.review-surface [data-slot="session-review-v2-file-diff"]::after {
+  background: var(--v2-background-bg-layer-01);
+}
+
+.review-surface [data-slot="session-review-v2-file-diff"]::before {
+  background: linear-gradient(90deg, transparent, var(--v2-background-bg-layer-01));
+}
+
+.review-surface [data-slot="session-review-v2-diff-scroll"] {
+  margin: 0 8px 8px;
+  border: 1px solid var(--v2-border-border-base);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+}
+
+.review-surface [data-slot="session-review-v2-sidebar-filter"] [data-component="text-input-v2"] {
+  background: var(--v2-background-bg-layer-01);
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: 6px;
+}
+
+.review-surface [data-slot="file-tree-v2-row"] {
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+}
+
+.review-mobile-tools {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--v2-border-border-base);
+}
+
+.review-mobile-tools:empty {
+  display: none;
+}
+
+.review-git-trigger {
+  margin-inline: 6px;
+  flex-shrink: 0;
+}
+
+.review-empty-with-tools {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.review-empty-tools {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 12px;
+}
+
+.review-empty-tools:empty {
+  display: none;
+}

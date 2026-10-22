@@ -18,9 +18,11 @@ import "./screen.css"
 const PairingScanner = lazy(() => import("./scanner").then((module) => ({ default: module.PairingScanner })))
 
 export function ConnectServerScreen(props: { url?: string } = {}) {
+  const servers = useServers()
+
+  if (!servers.canManage) return null
   const language = useLanguage()
   const platform = usePlatform()
-  const servers = useServers()
   const check = useCheckServerHealth()
   const redeem = useRedeemPairing()
   const camera = createCameraAvailability()

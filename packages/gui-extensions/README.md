@@ -321,7 +321,7 @@ The updater's actions branch on the `Live` value and still answer while its main
 const act = (name: "check" | "install") => {
   const live = updater()
 
-  if (live.status === "active") return void import("./actions").then((module) => module[name](ctx, live.value))
+  if (live.status === "active") return void import("./actions").then((module) => module[name](ctx, live.value, showToast))
 
   // Not loaded yet, or gone (disabled, failed, blocked, restarting): nothing can check or install.
   showToast({ title: ctx.t("common.requestFailed") })
@@ -667,6 +667,7 @@ export const builtins = Extension.compose(
   terminal,
   file,
   review,
+  activity,
   details,
   { ...browser, main: () => import("./browser/main") },
   { ...pairing, main: () => import("./pairing/main") },
@@ -693,6 +694,7 @@ export const builtins = Extension.compose(
   { ...terminal, renderer: eager(terminalRenderer) },
   { ...file, renderer: eager(fileRenderer) },
   { ...review, renderer: eager(reviewRenderer) },
+  { ...activity, renderer: eager(activityRenderer) },
   { ...details, renderer: eager(detailsRenderer) },
   { ...browser, renderer: eager(browserRenderer) },
   { ...pairing, renderer: eager(pairingRenderer) },

@@ -9,7 +9,7 @@ import { Spinner } from "@opencode/ui/spinner"
 import { TextField } from "@opencode/ui/text-field"
 import { DialogBody, DialogHeader, DialogTitle, Dialog } from "@opencode/ui/dialog"
 import { TextInput } from "@opencode/ui/text-input"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import {
   type Component,
   createEffect,
@@ -419,6 +419,7 @@ function ProviderConnection(props: {
   const dialog = useDialog()
   const params = useParams()
   const language = useLanguage()
+  const showToast = useToast()
   const platform = usePlatform()
   const sdk = useServerSDK()
   const data = useData()

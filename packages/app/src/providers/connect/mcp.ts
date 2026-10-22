@@ -4,7 +4,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { usePlatform } from "@/runtime/platform/platform"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 
 export type McpControls = {
   readonly preview: boolean
@@ -18,6 +18,7 @@ export function useMcpToggle(directory?: Accessor<string | undefined>, onSuccess
   const serverSDK = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
+  const showToast = useToast()
 
   const location = () => {
     const value = directory ? directory() : data.location.default().directory

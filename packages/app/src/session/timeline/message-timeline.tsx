@@ -13,6 +13,7 @@ import { TextShimmer } from "@opencode/ui/text-shimmer"
 import type { BackgroundTask, MountedSession, SessionScreen } from "@opencode/gui-extensions/sdk"
 import { ExtensionSlot } from "@/runtime/extension/render"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useServer } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { Timeline } from "@opencode/session-ui/timeline/projection"
@@ -124,6 +125,7 @@ function MessageTimelineView(
   },
 ) {
   const language = useLanguage()
+  const platform = usePlatform()
   const server = useServer()
   const data = server.ctx.data
   const sdk = useWorkspaceLocation()
@@ -132,7 +134,13 @@ function MessageTimelineView(
   const titleLabel = props.data.titleLabel
   const parentID = props.data.parentID
   const parentTitle = props.data.parentTitle
-  const childTitle = props.data.childTitle
+
+  const childTitle = () => {
+    const title = props.data.childTitle()
+
+    return platform.platform === "web" ? title || language.t("session.tab.session") : title
+  }
+
   const projection = props.data.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
 

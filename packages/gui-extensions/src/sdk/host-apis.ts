@@ -617,6 +617,18 @@ export interface Sessions {
    * Reactive.
    */
   current(): MountedSession | undefined
+  /**
+   * Opens an existing session, including a subagent, in a shell tab and selects its conversation. Writes wait until
+   * the app interface mounts. Does nothing if the server is no longer registered; never starts a model request.
+   *
+   * @param target - The server and session to open.
+   */
+  open(target: {
+    /** Registered server id, as returned by `ServerRef.id`. */
+    readonly server: string
+    /** Existing session id. */
+    readonly id: string
+  }): void
 }
 
 /**

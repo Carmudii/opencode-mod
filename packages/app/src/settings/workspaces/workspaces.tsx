@@ -15,7 +15,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { containsDirectory, getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
-import { showToast } from "@/shell/notifications/toast"
+import { useToast } from "@/shell/notifications/toast"
 import { getRelativeTime } from "@/shell/time"
 import { sessionLabel } from "@/session/title"
 import { pathKey } from "@/workspaces/path-key"
@@ -52,6 +52,7 @@ export const SettingsWorkspaces: Component<{
 }> = (props) => {
   const dialog = useDialog()
   const language = useLanguage()
+  const showToast = useToast()
   const server = useServer()
   const serverSDK = server.ctx.sdk
   const queryClient = useQueryClient()

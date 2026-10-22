@@ -5,7 +5,7 @@ import { serverName } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { sessionLabel } from "@/session/title"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { createMemo, onCleanup, onMount } from "solid-js"
+import { createMemo, onCleanup, onMount, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { HomeController } from "../model"
 import { homeSessionSearchKey, type HomeSessionRecord, type HomeSessionsController } from "./controller"
@@ -13,7 +13,11 @@ import { looksLikeSessionID } from "@/session/search"
 
 type HomeSessionSearchSource = Pick<HomeSessionsController, "data" | "session">
 
-export function createHomeSessionSearchController(home: HomeController, sessions: HomeSessionSearchSource) {
+export function createHomeSessionSearchController(
+  home: HomeController,
+  sessions: HomeSessionSearchSource,
+  shortcuts: Accessor<boolean> = () => true,
+) {
   const command = useCommand()
   const language = useLanguage()
   const layout = useLayout()
@@ -90,15 +94,19 @@ export function createHomeSessionSearchController(home: HomeController, sessions
     if (layout.home.searchFocus.take()) focus()
   })
 
-  command.register("home.search", () => [
-    {
-      id: "home.sessions.search.focus",
-      title: placeholder(),
-      keybind: "mod+f",
-      hidden: true,
-      onSelect: focus,
-    },
-  ])
+  command.register("home.search", () =>
+    shortcuts()
+      ? [
+          {
+            id: "home.sessions.search.focus",
+            title: placeholder(),
+            keybind: "mod+f",
+            hidden: true,
+            onSelect: focus,
+          },
+        ]
+      : [],
+  )
 
   function focus() {
     input?.focus()
