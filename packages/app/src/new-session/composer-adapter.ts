@@ -1,9 +1,9 @@
 import { Predicate } from "effect"
 import { base64Encode } from "@opencode/util/encode"
 import { Session } from "@opencode/schema/session"
-import { startTransition } from "solid-js"
+import { onCleanup, startTransition } from "solid-js"
 import type { NewSessionComposerAdapter } from "@/composer/adapter"
-import { useComposerState } from "@/composer/persistence"
+import { tabComposerModel, useComposerState } from "@/composer/persistence"
 import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
 import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -39,6 +39,11 @@ export function createNewSessionComposerAdapter(props: {
   const platform = usePlatform()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
+  const [registered, register] = tabComposerModel(tabs, tabs.draft(props.draftID))
+  register(model)
+  onCleanup(() => {
+    if (registered() === model) register(undefined)
+  })
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",

@@ -1,6 +1,6 @@
 import type { FrameLocator, Page, Route } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
-import { project, provider, SERVER } from "./app"
+import { project, provider, SERVER, type SeedInput } from "./app"
 import { createMockServerHandler } from "./mock-server"
 import { openDraft, openSession } from "./workspace"
 
@@ -49,13 +49,49 @@ export async function persistedBrowserData(page: Page | FrameLocator) {
 
 export async function temporaryWorkspace(
   page: Page,
-  input: { existing?: boolean; beforeCreate?: () => Promise<void>; beforeClose?: () => Promise<void> } = {},
+  input: {
+    existing?: boolean
+    beforeCreate?: () => Promise<void>
+    beforeClose?: () => Promise<void>
+    failRequest?: string
+    provider?: ReturnType<typeof provider>
+    projects?: { name: string; sessions: string[] }[]
+    seed?: SeedInput
+    worktree?: { directory: string; branch: string }
+  } = {},
 ) {
   const open = input.existing ? openSession : openDraft
+  const projects = ["NormalHistory", ...(input.projects ?? []).map((item) => item.name)].map((name) =>
+    project({
+      id: `proj_${name.toLowerCase()}`,
+      directory: `C:/OpenCode/${name}`,
+      name,
+      sandboxes: name === "NormalHistory" && input.worktree ? [input.worktree.directory] : [],
+    }),
+  )
 
   const workspace = await open(page, {
     name: "NormalHistory",
-    sessions: [{ id: "ses_normalhistory", title: "NormalHistory" }],
+    provider: input.provider ?? provider(),
+    seed: {
+      projects: { local: projects.map((item) => ({ worktree: item.worktree, expanded: true })) },
+      ...input.seed,
+    },
+    project: { sandboxes: input.worktree ? [input.worktree.directory] : [] },
+    projects,
+    // These extra projects have no worktrees; the single-project default would alias NormalHistory into each one.
+    ...(input.projects?.length ? { worktrees: [] } : {}),
+    sessions: [
+      { id: "ses_normalhistory", title: "NormalHistory" },
+      ...(input.projects ?? []).flatMap((item) =>
+        item.sessions.map((title, index) => ({
+          id: `ses_${item.name.toLowerCase()}_${index + 1}`,
+          title,
+          directory: `C:/OpenCode/${item.name}`,
+          projectID: `proj_${item.name.toLowerCase()}`,
+        })),
+      ),
+    ],
   })
 
   const id = "d8f35191-6f9c-41c1-b559-432629b94456"
@@ -65,20 +101,45 @@ export async function temporaryWorkspace(
   const prompts: { sessionID: string; body: unknown }[] = []
   const popups: Page[] = []
   const navigations: string[] = []
+  const documents: string[] = []
+  const regularWrites: string[] = []
 
   page.on("popup", (popup) => popups.push(popup))
   page.on("framenavigated", (frame) => navigations.push(frame.url()))
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(request.url())
+    const path = new URL(request.url()).pathname
+    if (/^\/api\/session(?:\/|$)/.test(path) && !["GET", "OPTIONS"].includes(request.method()))
+      regularWrites.push(`${request.method()} ${path} ${request.postData() ?? ""}`)
+  })
 
   const transport = createMockServerHandler({
     directory: workspace.directory,
-    project: project({ id: workspace.projectID, directory: workspace.directory, name: "NormalHistory" }),
+    project: project({
+      id: workspace.projectID,
+      directory: workspace.directory,
+      name: "NormalHistory",
+      sandboxes: input.worktree ? [input.worktree.directory] : [],
+    }),
     sessions: [],
     createdSessionTitle: "TemporaryHistory",
-    provider: provider(),
+    provider: input.provider ?? provider(),
     pageMessages: () => ({ items: [] }),
     onFileWrite: (input) => uploads.push(input.body),
     onPrompt: (input) => prompts.push(input),
   })
+  // The shared mock's VCS response uses its configured directory. Give an existing
+  // worktree its own read-only handler so its branch is cached under the right location.
+  const worktree = input.worktree
+    ? createMockServerHandler({
+        directory: input.worktree.directory,
+        project: project({ id: workspace.projectID, directory: workspace.directory, name: "NormalHistory" }),
+        provider: input.provider ?? provider(),
+        sessions: [],
+        pageMessages: () => ({ items: [] }),
+        vcs: { current: input.worktree.branch, default: "main" },
+      })
+    : undefined
 
   const context = page.context()
 
@@ -121,10 +182,15 @@ export async function temporaryWorkspace(
 
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors })
     const url = new URL(request.url())
-    url.pathname = url.pathname.slice(basePath.length)
+    const selected =
+      url.pathname.endsWith("/api/vcs") && url.searchParams.get("location[directory]") === input.worktree?.directory
+    if (url.pathname.startsWith(basePath)) url.pathname = url.pathname.slice(basePath.length)
+    else if (!selected) return route.fallback()
+    if (url.pathname === input.failRequest)
+      return route.fulfill({ status: 503, headers: cors, json: { message: "Startup unavailable" } })
     const body = request.postDataBuffer()
 
-    const response = await transport.handler(
+    const response = await (selected && worktree ? worktree : transport).handler(
       new Request(url, {
         method: request.method(),
         headers: request.headers(),
@@ -144,6 +210,7 @@ export async function temporaryWorkspace(
     await target.route(/\/api\/temporary(?:\/[^/]+(?:\/heartbeat)?)?(?:\?.*)?$/, management)
     await target.route("**/api/experimental/fs/write**", upload)
     await target.route(`**${basePath}/api/**`, api)
+    if (worktree) await target.route(`${SERVER}/api/vcs?*`, api)
   }
 
   // Install for both new iframe documents and an already-loaded page that remounts the app.
@@ -192,6 +259,7 @@ export async function temporaryWorkspace(
 
   return {
     ...workspace,
+    projects,
     id,
     serverKey: base64Encode(`${SERVER}${basePath}`),
     operations,
@@ -199,6 +267,11 @@ export async function temporaryWorkspace(
     prompts,
     popups,
     navigations,
-    dispose: transport.dispose,
+    documents,
+    regularWrites,
+    dispose: async () => {
+      await transport.dispose()
+      await worktree?.dispose()
+    },
   }
 }

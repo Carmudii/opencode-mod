@@ -41,7 +41,11 @@ export type HomeSessionGroup = {
 
 export type OpenSessionOptions = { background?: boolean }
 
-export function createHomeSessionsController(home: HomeController, shortcuts: Accessor<boolean> = () => true) {
+export function createHomeSessionsController(
+  home: HomeController,
+  shortcuts: Accessor<boolean> = () => true,
+  beforeNavigate?: () => void,
+) {
   const tabs = useTabs()
   const command = useCommand()
   const dialog = useDialog()
@@ -338,7 +342,10 @@ export function createHomeSessionsController(home: HomeController, shortcuts: Ac
           resolveProject: ctx.projects.forSession,
         })[0]
       },
-      create: home.project.openNewSession,
+      create: () => {
+        beforeNavigate?.()
+        home.project.openNewSession()
+      },
       open: (session: SessionInfo, options?: OpenSessionOptions) => {
         const project = homeProjectForSession(session, home.project.list())
         const conn = home.server.focused()
@@ -350,6 +357,7 @@ export function createHomeSessionsController(home: HomeController, shortcuts: Ac
 
         if (!ctx) return
 
+        if (!options?.background) beforeNavigate?.()
         if (!options?.background) void ctx.data.session.message.sync(session.id).catch(() => undefined)
         // Commit cache/project changes with navigation instead of rebuilding
         // the outgoing Home list before leaving it.
@@ -383,8 +391,11 @@ export function createHomeSessionsController(home: HomeController, shortcuts: Ac
       },
       rename,
       export: exportSession,
-      showDelete: (server: ServerConnection.Key, session: SessionInfo) =>
-        dialog.show(() => <DeleteDialog server={server} session={session} />),
+      showDelete: (server: ServerConnection.Key, session: SessionInfo) => {
+        beforeNavigate?.()
+
+        return dialog.show(() => <DeleteDialog server={server} session={session} />)
+      },
     },
     tab: {
       isOpen: (record: HomeSessionRecord) => {

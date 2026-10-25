@@ -3,7 +3,8 @@ import { useSettingsSurface } from "@/settings/surface"
 import { useTabs, type DraftTab } from "@/shell/tabs/tabs"
 import { useSettingsServers } from "@/settings/servers/inventory"
 import { useSearchParams } from "@solidjs/router"
-import { createEffect, createMemo, createResource, on, untrack } from "solid-js"
+import { createEffect, createMemo, createResource, on, onCleanup, onMount, untrack } from "solid-js"
+import { usePlatform } from "@/runtime/platform/platform"
 import { createComposerModel } from "@/composer/model"
 import { useComposerCommands } from "@/composer/commands"
 import { createNewSessionComposerAdapter } from "./composer-adapter"
@@ -14,6 +15,7 @@ import { createDraftMcpControls } from "./mcp"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
 export default function NewSessionPage(props: { draftId: string }) {
+  const platform = usePlatform()
   const [search, setSearch] = useSearchParams<{ draftId?: string; prompt?: string }>()
   const tabs = useTabs()
   const servers = useSettingsServers()
@@ -58,6 +60,20 @@ export default function NewSessionPage(props: { draftId: string }) {
   })
 
   const model = createComposerModel(composer.adapter)
+  // Route navigation can finish before model data or the suspended composer mounts.
+  // Keep the ordinary view visible until this scope can present the complete draft.
+  onMount(() => {
+    if (!platform.readyTemporary) return
+    onCleanup(() => platform.readyTemporary?.(false))
+    createEffect(() => {
+      // Loaded catalogs must resolve their selection; a genuinely empty catalog still allows setup.
+      const ready =
+        composer.ready() &&
+        !model.model.loading &&
+        (model.model.selection.current() !== undefined || model.model.selection.list().length === 0)
+      untrack(() => platform.readyTemporary?.(ready))
+    })
+  })
   useComposerCommands({ model: composer.model })
 
   const project = createPromptProjectController({

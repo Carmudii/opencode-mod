@@ -22,7 +22,7 @@ import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shel
 import { useGlobal } from "@/runtime/server/runtime"
 import { ServerConnection } from "@/runtime/server/registry"
 import { tabKey, useTabs } from "@/shell/tabs/tabs"
-import type { ComposerState } from "@/composer/persistence"
+import { tabComposerModel, type ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
 import { TitlebarRightMount, TitlebarSessionMount } from "@/shell/titlebar/right-slot"
 import { MobileDrawer, MobileDrawerContent, MobileDrawerLabel, MobileDrawerTrigger } from "@/shell/mobile-drawer"
@@ -35,6 +35,7 @@ import { TemporaryWindowControl } from "./temporary-window"
 import { NavigationToggle } from "@/shell/navigation"
 import { useSettingsDialog } from "@/settings/command"
 import { rootSession } from "@/shell/routes/session"
+import { workspaceDefaultSelection } from "@/workspaces/paths"
 import { TitlebarItem } from "@opencode/gui-extensions/sdk"
 import { useExtensionHost } from "@/runtime/extension/host"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/extension/titlebar-items"
@@ -409,7 +410,33 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   ? current.directory
                   : (pending?.draft.directory ?? session()?.location.directory ?? selection.directory)
 
-              return { connection: connection?.http, directory }
+              const context = connection ? global.ensureServerCtx(connection) : undefined
+              const project = directory ? context?.data.location.info({ directory })?.project : undefined
+              const draft = current?.type === "draft" ? current : pending?.draft
+              const model = draft ? tabComposerModel(tabs, draft)[0]() : undefined
+              const selected = model?.current()
+
+              return {
+                connection: connection?.http,
+                directory,
+                projectDirectory: project?.canonical ?? directory,
+                worktree:
+                  draft?.worktree ??
+                  workspaceDefaultSelection(
+                    settings.workspaces.defaultDestination(),
+                    context && project ? settings.workspaces.lastUsed(context.sdk.scope, project.id) : undefined,
+                  ),
+                branch: draft?.branch,
+                model: selected
+                  ? {
+                      providerID: selected.provider.id,
+                      modelID: selected.id,
+                      variant: model?.variant.current() ?? null,
+                    }
+                  : draft
+                    ? tabs.stateValue<ComposerState>(draft, "prompt")?.model.current()
+                    : undefined,
+              }
             }
 
             const homeButton = (vertical = false) => (
@@ -594,7 +621,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                       </span>
                     </TitlebarSessionMount>
                     <div class="web-titlebar-actions">
-                      <Show when={platform.temporary}>
+                      <Show when={platform.temporary && (drawer() || platform.parentNavigation)}>
                         <Menu modal={false} placement="bottom-end" gutter={6}>
                           <Menu.Trigger
                             as={IconButton}
@@ -659,10 +686,14 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                       </Show>
                       <TemporaryWindowControl
                         newConversation={layout.route().type === "draft"}
-                        connection={temporaryTarget().connection}
-                        directory={temporaryTarget().directory}
+                        {...temporaryTarget()}
                       />
-                      <Show when={platform.temporary || (drawer() && !layout.mobileSidebar.opened())}>
+                      <Show
+                        when={
+                          (drawer() || platform.parentNavigation) &&
+                          !(platform.parentNavigation?.opened() ?? layout.mobileSidebar.opened())
+                        }
+                      >
                         <IconButton
                           variant="ghost-muted"
                           size="large"
@@ -899,8 +930,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             </Show>
                             <TemporaryWindowControl
                               newConversation={layout.route().type === "draft"}
-                              connection={temporaryTarget().connection}
-                              directory={temporaryTarget().directory}
+                              {...temporaryTarget()}
                             />
                             {homeButton(true)}
                             <RecentlyClosedTabsMenu
@@ -941,19 +971,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   <div class="flex-1" />
                 </Show>
                 <Show when={props.verticalTabs && mobile()}>
-                  <TemporaryWindowControl
-                    newConversation={layout.route().type === "draft"}
-                    connection={temporaryTarget().connection}
-                    directory={temporaryTarget().directory}
-                  />
+                  <TemporaryWindowControl newConversation={layout.route().type === "draft"} {...temporaryTarget()} />
                 </Show>
                 <Show when={!props.verticalTabs}>
                   <div class="relative z-20 flex shrink-0 items-center justify-end gap-0 overflow-visible">
-                    <TemporaryWindowControl
-                      newConversation={layout.route().type === "draft"}
-                      connection={temporaryTarget().connection}
-                      directory={temporaryTarget().directory}
-                    />
+                    <TemporaryWindowControl newConversation={layout.route().type === "draft"} {...temporaryTarget()} />
                     <TitlebarItems items={titlebarItems} />
                     <TitlebarRightMount />
                   </div>

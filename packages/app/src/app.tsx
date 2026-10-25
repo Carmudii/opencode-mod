@@ -69,6 +69,7 @@ export function AppBaseProviders(
           <UiI18nBridge>
             <ErrorBoundary
               fallback={(error) => {
+                platform.failTemporary?.()
                 if (!platform.temporary)
                   void import("@sentry/solid").then(({ captureException }) => captureException(error))
 

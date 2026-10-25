@@ -1,13 +1,14 @@
 import { base64Encode } from "@opencode/util/encode"
 import { createSimpleContext } from "@opencode/ui/context"
 import { useParams, useSearchParams } from "@solidjs/router"
-import { createMemo, createResource, createRoot, getOwner, onCleanup } from "solid-js"
+import { createMemo, createResource, createRoot, createSignal, getOwner, onCleanup } from "solid-js"
 import { requireServerKey } from "@/shell/routes/session"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerSDK } from "@/runtime/server/client"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useTabs, type Tab } from "@/shell/tabs/tabs"
 import type { ServerScope } from "@/runtime/server/scope"
+import type { ModelSelection } from "@/providers/models/selection"
 import {
   createComposerReady,
   createComposerState,
@@ -72,6 +73,10 @@ export const createTabComposerState = (
   tab: Tab,
   ...args: Parameters<typeof createComposerState>
 ) => tabs.state(tab, "prompt", () => createComposerState(...args))
+
+// The mounted composer resolves inherited preferences; keep this accessor outside persisted draft data.
+export const tabComposerModel = (tabs: ReturnType<typeof useTabs>, tab: Tab) =>
+  tabs.state(tab, "model-selection", () => createSignal<ModelSelection>())
 
 export const { use: useComposerState, provider: ComposerPersistenceProvider } = createSimpleContext({
   name: "ComposerState",

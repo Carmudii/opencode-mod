@@ -1,4 +1,4 @@
-import { Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, on, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -12,6 +12,8 @@ import { useSettings } from "@/settings/model"
 import { ExtensionServerCover } from "@/runtime/extension/server-shell"
 import { ExtensionSlot } from "@/runtime/extension/render"
 import { Navigation } from "./navigation"
+import { useLayout } from "./state/layout"
+import { closeTemporarySession } from "@/runtime/platform/temporary-session"
 import "./web-shell.css"
 
 export default function Layout(props: ParentProps) {
@@ -20,6 +22,16 @@ export default function Layout(props: ParentProps) {
   const preferences = useSettings()
   const mobile = createMediaQuery("(max-width: 767px)")
   const web = platform.platform === "web"
+  const layout = useLayout()
+  createEffect(
+    on(
+      layout.route,
+      () => {
+        if (!platform.temporary) closeTemporarySession()
+      },
+      { defer: true },
+    ),
+  )
 
   const [state, setState] = createStore<{ tabsWidth: number; tabsMount: HTMLElement | undefined }>({
     tabsWidth: 260,
@@ -77,7 +89,7 @@ export default function Layout(props: ParentProps) {
           <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
         </Show>
         <div class="flex flex-1 min-h-0 min-w-0 flex-row">
-          <Show when={web && !platform.temporary}>
+          <Show when={web && !platform.parentNavigation}>
             <Navigation />
           </Show>
           <Show when={verticalTabs()}>

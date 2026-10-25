@@ -1060,6 +1060,8 @@ export const dict = {
   "temporary.new": "Enable Temporary for this new chat",
   "temporary.label": "Temporary",
   "temporary.chat": "Temporary chat",
+  "temporary.turnOff": "Turn off temporary chat",
+  "temporary.historyNotice": "This chat won't appear in your conversation history",
   "temporary.conversations": "Temporary conversations",
   "temporary.starting": "Opening…",
   "temporary.description":

@@ -38,8 +38,17 @@ type PlatformBase = {
   /** Whether this app scope owns document input while a temporary chat is open. */
   active?: Accessor<boolean>
 
+  /** Reuse the ordinary sidebar while this isolated conversation owns the content column. */
+  parentNavigation?: { opened: Accessor<boolean>; open(): void }
+
   /** End this temporary namespace and discard its in-memory history before returning to the regular draft. */
   closeTemporary?(): Promise<void>
+
+  /** Report current mounted-composer readiness; startup must also finish before revealing the isolated scope. */
+  readyTemporary?(ready: boolean): void
+
+  /** Restore the ordinary draft if the isolated scope fails before it becomes ready. */
+  failTemporary?(): void
 
   /** App version */
   version?: string

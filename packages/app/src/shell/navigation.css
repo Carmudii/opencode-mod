@@ -13,12 +13,12 @@
   inline-size: 52px;
 }
 
-#chat-navigation-trigger [data-slot="icon-svg"] {
+:is(#chat-navigation-trigger, #chat-navigation-temporary-trigger) [data-slot="icon-svg"] {
   rotate: 0deg;
   transition: rotate 300ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-#chat-navigation-trigger[aria-expanded="true"] [data-slot="icon-svg"] {
+:is(#chat-navigation-trigger, #chat-navigation-temporary-trigger)[aria-expanded="true"] [data-slot="icon-svg"] {
   rotate: 90deg;
 }
 
@@ -164,7 +164,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #chat-navigation-trigger [data-slot="icon-svg"],
+  :is(#chat-navigation-trigger, #chat-navigation-temporary-trigger) [data-slot="icon-svg"],
   .chat-navigation-desktop,
   .chat-navigation-panel,
   .chat-navigation-drawer[data-transitioning],

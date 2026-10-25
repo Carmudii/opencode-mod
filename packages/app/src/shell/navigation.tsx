@@ -10,6 +10,7 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { closeTemporarySession, isTemporarySessionActive } from "@/runtime/platform/temporary-session"
 import { createHomeController } from "@/home/model"
 import { createHomeProjectsController } from "@/home/projects/controller"
 import { HomeProjects } from "@/home/projects/region"
@@ -25,30 +26,48 @@ import { useLayout } from "./state/layout"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import "./navigation.css"
 
-const triggerID = "chat-navigation-trigger"
+function navigationScope() {
+  const platform = usePlatform()
+  const id = platform.temporary ? "chat-navigation-temporary" : "chat-navigation"
+  // The ordinary app stays mounted while Temporary owns a separate root in this document.
+  const root = platform.temporary
+    ? document.querySelector<HTMLElement>("[data-temporary-root]")
+    : document.getElementById("root")
 
-const navigationID = "chat-navigation"
+  return {
+    id,
+    triggerID: `${id}-trigger`,
+    trigger: () => {
+      if (!platform.temporary && isTemporarySessionActive())
+        return (
+          document.querySelector<HTMLElement>("[data-temporary-root] #chat-navigation-temporary-trigger") ?? undefined
+        )
 
-const trigger = () => document.getElementById(triggerID) ?? undefined
+      return root?.querySelector<HTMLElement>(`#${id}-trigger`) ?? undefined
+    },
+    mount: platform.temporary ? (root ?? undefined) : undefined,
+  }
+}
 
 export function NavigationToggle() {
   const platform = usePlatform()
+  const scope = navigationScope()
   const layout = useLayout()
   const language = useLanguage()
   const mobile = createMediaQuery("(max-width: 1279px)")
 
   return (
-    <Show when={platform.platform === "web" && !platform.temporary && mobile()}>
+    <Show when={platform.platform === "web" && mobile()}>
       <IconButton
-        id={triggerID}
+        id={scope.triggerID}
         class="titlebar-icon shrink-0"
         variant="ghost-muted"
         size="large"
         icon={<Icon name="menu" />}
         aria-label={language.t("sidebar.open")}
-        aria-controls={navigationID}
-        aria-expanded={mobile() ? layout.mobileSidebar.opened() : layout.sidebar.opened()}
-        onClick={() => (mobile() ? layout.mobileSidebar.open() : layout.sidebar.open())}
+        aria-controls={platform.parentNavigation ? "chat-navigation" : scope.id}
+        aria-expanded={platform.parentNavigation?.opened() ?? layout.mobileSidebar.opened()}
+        onClick={() => (platform.parentNavigation ? platform.parentNavigation.open() : layout.mobileSidebar.open())}
       />
     </Show>
   )
@@ -56,16 +75,21 @@ export function NavigationToggle() {
 
 export function Navigation() {
   const platform = usePlatform()
+  const scope = navigationScope()
   const layout = useLayout()
   const language = useLanguage()
   const dialog = useDialog()
   const tabs = useTabs()
   const mobile = createMediaQuery("(max-width: 1279px)")
+  const active = () => platform.active?.() !== false || (!platform.temporary && isTemporarySessionActive())
+  const beforeNavigate = () => {
+    if (!platform.temporary) closeTemporarySession()
+  }
   const home = createHomeController()
-  const projects = createHomeProjectsController(home)
+  const projects = createHomeProjectsController(home, beforeNavigate)
   // The mounted composer owns Find and the palette. Sidebar search is reached through the Home shortcut.
   const shortcuts = () => false
-  const sessions = createHomeSessionsController(home, shortcuts)
+  const sessions = createHomeSessionsController(home, shortcuts, beforeNavigate)
   const search = createHomeSessionSearchController(home, sessions, shortcuts)
   const scroll = createHomeScrollController(sessions.data.groups)
   const [state, setState] = createStore<{ close: HTMLButtonElement | undefined; saved: boolean }>({
@@ -111,7 +135,7 @@ export function Navigation() {
   )
 
   createEffect(() => {
-    if (platform.active?.() === false || !layout.home.searchFocus.pending()) return
+    if (!active() || !layout.home.searchFocus.pending()) return
 
     mobile() ? layout.mobileSidebar.open() : layout.sidebar.open()
     queueMicrotask(() => {
@@ -127,13 +151,22 @@ export function Navigation() {
     }
 
     layout.sidebar.close()
-    queueMicrotask(() => trigger()?.focus())
+    queueMicrotask(() => {
+      if (active()) scope.trigger()?.focus()
+    })
   }
 
   function newChat() {
-    if (platform.active?.() === false) return
+    if (!active()) return
+    if (!platform.temporary) closeTemporarySession()
     home.project.openNewChat()
     layout.mobileSidebar.hide()
+  }
+
+  function settings() {
+    if (!platform.temporary) closeTemporarySession()
+    layout.mobileSidebar.hide()
+    projects.utility.settings()
   }
 
   function savedChats() {
@@ -172,6 +205,7 @@ export function Navigation() {
                     <Menu.Item
                       onSelect={() => {
                         setState("saved", false)
+                        if (!platform.temporary) closeTemporarySession()
                         tabs.select(entry.tab)
                       }}
                     >
@@ -211,6 +245,7 @@ export function Navigation() {
                           style={{ height: "40px" }}
                           onSelect={() => {
                             setState("saved", false)
+                            if (!platform.temporary) closeTemporarySession()
                             tabs.select(tab)
                           }}
                         >
@@ -254,6 +289,7 @@ export function Navigation() {
                     <Menu.Item
                       onSelect={() => {
                         setState("saved", false)
+                        if (!platform.temporary) closeTemporarySession()
                         tabs.reopenClosedTab(entry.tab, { append: true })
                       }}
                     >
@@ -273,7 +309,7 @@ export function Navigation() {
 
   function content() {
     return (
-      <nav id={navigationID} aria-label={language.t("sidebar.navigation")} class="chat-navigation" data-corvu-no-drag>
+      <nav id={scope.id} aria-label={language.t("sidebar.navigation")} class="chat-navigation" data-corvu-no-drag>
         <div class="chat-navigation-heading">
           <Show when={mobile()}>
             <IconButton
@@ -303,10 +339,7 @@ export function Navigation() {
         <HomeSessions sessions={sessions} search={search} scroll={scroll} compact />
         <HomeUtilityNav
           class="chat-navigation-utilities flex"
-          onOpenSettings={() => {
-            layout.mobileSidebar.hide()
-            projects.utility.settings()
-          }}
+          onOpenSettings={settings}
           onOpenHelp={projects.utility.help}
           language={language}
         />
@@ -325,12 +358,12 @@ export function Navigation() {
               placement={language.direction() === "rtl" ? "left" : "right"}
             >
               <IconButton
-                id={triggerID}
+                id={scope.triggerID}
                 variant="ghost-muted"
                 size="large"
                 icon={<Icon name="menu" />}
                 aria-label={language.t(layout.sidebar.opened() ? "sidebar.close" : "sidebar.open")}
-                aria-controls={navigationID}
+                aria-controls={scope.id}
                 aria-expanded={layout.sidebar.opened()}
                 onClick={() => (layout.sidebar.opened() ? close() : layout.sidebar.open())}
               />
@@ -370,7 +403,7 @@ export function Navigation() {
                     size="large"
                     icon={<Icon name="settings-gear" />}
                     aria-label={language.t("sidebar.settings")}
-                    onClick={projects.utility.settings}
+                    onClick={settings}
                   />
                 </Tooltip>
               </div>
@@ -387,10 +420,11 @@ export function Navigation() {
         onOpenChange={(open) => (open ? layout.mobileSidebar.open() : layout.mobileSidebar.hide())}
         side={language.direction() === "rtl" ? "right" : "left"}
         initialFocusEl={state.close}
-        finalFocusEl={trigger()}
+        finalFocusEl={scope.trigger()}
         onInitialFocus={(event) => {
           // The drawer can queue focus before a closing menu restores it. Keep the newer target.
           if (
+            !active() ||
             !layout.mobileSidebar.opened() ||
             state.saved ||
             (event.currentTarget instanceof HTMLElement && event.currentTarget.contains(document.activeElement))
@@ -399,12 +433,20 @@ export function Navigation() {
           }
         }}
         onFinalFocus={(event) => {
-          if (dialog.active) event.preventDefault()
+          if (!active() || dialog.active || layout.route().type === "settings") {
+            event.preventDefault()
+
+            return
+          }
+          if (!platform.temporary && isTemporarySessionActive()) {
+            event.preventDefault()
+            scope.trigger()?.focus()
+          }
         }}
-        trapFocus={!dialog.active}
+        trapFocus={active() && !dialog.active}
         closeOnOutsideFocus={false}
       >
-        <Drawer.Portal forceMount>
+        <Drawer.Portal forceMount mount={scope.mount}>
           <Drawer.Overlay class="chat-navigation-overlay" />
           <Drawer.Content forceMount class="chat-navigation-drawer" dir={language.direction()}>
             <Drawer.Label class="sr-only">{language.t("sidebar.navigation")}</Drawer.Label>

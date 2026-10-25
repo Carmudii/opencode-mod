@@ -46,12 +46,45 @@
   animation: web-chat-enter 180ms var(--web-motion-ease) both;
 }
 
+/* The isolated composer replaces a ready view; replaying page entry makes the toggle blink. */
+[data-temporary-root] .web-new-session-content {
+  animation: none;
+}
+
+.web-welcome {
+  position: relative;
+  min-height: 42px;
+}
+
+.web-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.web-welcome-temporary {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+}
+
+.web-welcome-description {
+  margin: 0;
+  color: var(--v2-text-text-muted);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+  text-wrap: balance;
+}
+
 .web-welcome-heading {
   margin: 0;
   color: var(--web-chat-foreground);
   font-size: 24px;
   font-weight: 400;
-  line-height: 32px;
+  min-height: 42px;
+  line-height: 28.8px;
   text-align: center;
   text-wrap: balance;
 }
@@ -220,7 +253,18 @@
 @media (max-height: 600px) {
   .web-new-session-layout {
     align-items: flex-start;
-    padding-block: 32px 72px;
+    padding-block: 32px;
+  }
+
+  /* Keep room for the title and a wrapped privacy notice in either mode. */
+  .web-welcome {
+    min-height: 94px;
+  }
+
+  .web-welcome-copy {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
   }
 }
 

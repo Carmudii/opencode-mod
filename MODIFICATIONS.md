@@ -68,15 +68,27 @@ current conversation in place. The menu stays open for deleting additional draft
 A session has one editable title with its existing context menu and details.
 Model and reasoning controls adapt to the chat pane width, including when Review is open.
 
-Start a **New chat**, then check **Temporary** in the web titlebar. It opens
-in the current document without an iframe or page reload, using the same server's providers and project, but separate
-chat history, tabs and drafts. Uncheck **Temporary** before sending, or choose
+Start a **New chat**, then click the dashed speech-bubble **Temporary** icon in the web titlebar. It opens
+in the current document without an iframe or page reload, retaining the ordinary sidebar's
+projects, history, search and scroll position alongside the private conversation. It keeps the
+selected project/workspace, model and reasoning level, with separate chat history, tabs
+and drafts. The active icon includes a checkmark; the welcome area shows **Temporary chat**
+and its history notice while the composer keeps its position. The current screen stays
+visible while its private scope starts.
+Click **Temporary** again before sending, or choose
 **End temporary chat** in an active temporary conversation, to discard it and
 return to the untouched regular draft. Existing regular conversations have no
-Temporary control and cannot be converted. Reloading also ends Temporary.
-Use **Temporary conversations** in the header to return to another draft or
-conversation in the same private scope; these entries stay out of regular history.
-Unchecking returns immediately while the server releases its resources. The
+Temporary control and cannot be converted. The current view stays visible until the private
+composer, model controls and required agent/project/workspace data are ready. Toggling
+does not navigate, reload the document or replay the composer's page-entry animation.
+Provider and agent endpoints wait for plugin activation, like the model endpoint, so
+a cold private scope cannot report an empty catalog while its plugins are still starting.
+Reloading also ends Temporary.
+Use **New session** and **Temporary conversations** in the header to start or return to
+another draft or conversation in the same private scope; these entries stay out of regular history.
+The sidebar continues to browse ordinary projects and chats. Opening an ordinary chat,
+draft, Settings or project dialog ends Temporary and opens the requested destination.
+Turning Temporary off returns immediately while the server releases its resources. The
 normal draft and attachments remain mounted and are restored. Automatic error
 telemetry stays disabled for the rest of a document that hosted Temporary, so
 late private errors cannot be reported after it closes.
@@ -87,8 +99,8 @@ Temporary mode is not a filesystem sandbox or a provider privacy setting. Tools
 still change project files and can contact external services. Tool artifacts use
 a private temporary directory removed when the namespace ends; a forcibly killed
 server can leave those artifacts. History and draft content are not written to
-the normal session database, localStorage or IndexedDB. Account/configuration
-changes are unavailable inside temporary windows.
+the normal session database, localStorage or IndexedDB. Appearance changes can
+affect the normal browser UI; theme preferences use shared browser storage.
 
 Saved API-key and external credentials remain available. Saved OAuth accounts
 are excluded from temporary windows because their rotating refresh tokens must

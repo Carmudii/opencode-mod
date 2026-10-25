@@ -75,7 +75,16 @@ export function NewSessionView(props: {
         >
           <div class={platform.platform === "web" ? "web-new-session-content" : NEW_SESSION_CONTENT_WIDTH}>
             <Show when={platform.platform === "web"} fallback={<NewSessionWordmark />}>
-              <h1 class="web-welcome-heading">{language.t("sidebar.welcome")}</h1>
+              <div class="web-welcome">
+                <div class="web-welcome-copy" classList={{ "web-welcome-temporary": platform.temporary }}>
+                  <h1 class="web-welcome-heading">
+                    {language.t(platform.temporary ? "temporary.chat" : "sidebar.welcome")}
+                  </h1>
+                  <Show when={platform.temporary}>
+                    <p class="web-welcome-description">{language.t("temporary.historyNotice")}</p>
+                  </Show>
+                </div>
+              </div>
             </Show>
             <div class={platform.platform === "web" ? "web-new-session-composer" : "mt-8 flex flex-col gap-8"}>
               <Composer model={props.composer} />

@@ -21,7 +21,7 @@ export const HomeServersSchema = Schema.Struct({
   collapsed: Persistence.record(Persistence.fallback(Schema.Boolean, () => false)),
 })
 
-export function createHomeProjectsController(home: HomeController) {
+export function createHomeProjectsController(home: HomeController, beforeNavigate?: () => void) {
   const platform = usePlatform()
   const pickDirectory = useDirectoryPicker()
   const dialog = useDialog()
@@ -41,6 +41,8 @@ export function createHomeProjectsController(home: HomeController) {
   )
 
   function edit(conn: ServerConnection.Http, onSave?: (saved: ServerConnection.Http) => void) {
+    // Hand over before loading the dialog; a stale completion must not dismiss a newer conversation.
+    beforeNavigate?.()
     void import("@/servers/connect/dialog").then(({ DialogServer }) => {
       void dialog.show(() => <DialogServer mode="edit" server={conn} onSave={(saved) => onSave?.(saved)} />)
     })
@@ -107,12 +109,14 @@ export function createHomeProjectsController(home: HomeController) {
       },
       add: home.project.add,
       openNewSession: (conn: ServerConnection.Any, directory: string) => {
+        beforeNavigate?.()
         if (authenticate(conn, (next) => home.project.openProjectNewSession(next, directory))) return
         home.project.openProjectNewSession(conn, directory)
       },
       canImportSession: !!platform.openAttachmentPickerDialog,
       importSession: (conn: ServerConnection.Any, project: LocalProject) => {
         if (!platform.openAttachmentPickerDialog) return
+        beforeNavigate?.()
         void platform
           .openAttachmentPickerDialog(
             {
@@ -144,6 +148,7 @@ export function createHomeProjectsController(home: HomeController) {
           })
       },
       edit: (conn: ServerConnection.Any, project: LocalProject) => {
+        beforeNavigate?.()
         settings.openProject({
           server: ServerConnection.key(conn),
           project: project.worktree,
@@ -159,6 +164,7 @@ export function createHomeProjectsController(home: HomeController) {
         directories(project).forEach((directory) => notification.project.markViewed(directory))
       },
       choose: (conn: ServerConnection.Any) => {
+        beforeNavigate?.()
         if (authenticate(conn, (next) => choose(next))) return
 
         if (home.server.health(conn)?.healthy === false) return
@@ -181,7 +187,10 @@ export function createHomeProjectsController(home: HomeController) {
       reveal: revealProject.reveal,
     },
     utility: {
-      settings: openSettings,
+      settings: () => {
+        beforeNavigate?.()
+        openSettings()
+      },
       help: () => platform.openExternal("https://opencode.ai/desktop-feedback"),
     },
   }

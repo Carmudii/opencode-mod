@@ -14,6 +14,7 @@ import NewSession from "@/new-session/screen"
 import { IncompatibleServerPanel } from "@/session/incompatible-server-panel"
 import { ErrorPage } from "@/shell/errors/error"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
+import { usePlatform } from "@/runtime/platform/platform"
 
 export function DraftRoute() {
   const [search] = useSearchParams<{ draftId?: string }>()
@@ -48,6 +49,7 @@ function ResolvedDraftRoute(props: { draft: DraftTab }) {
 }
 
 function ResolvedDraftContent(props: { draft: DraftTab }) {
+  const platform = usePlatform()
   const server = useServer()
   const tabs = useTabs()
 
@@ -69,13 +71,17 @@ function ResolvedDraftContent(props: { draft: DraftTab }) {
       }
     >
       <ErrorBoundary
-        fallback={(error) => (
-          <SessionRouteFrame padded>
-            <SessionPanelFrame raised>
-              <ErrorPage error={error} />
-            </SessionPanelFrame>
-          </SessionRouteFrame>
-        )}
+        fallback={(error) => {
+          platform.failTemporary?.()
+
+          return (
+            <SessionRouteFrame padded>
+              <SessionPanelFrame raised>
+                <ErrorPage error={error} />
+              </SessionPanelFrame>
+            </SessionRouteFrame>
+          )
+        }}
       >
         <ModelsProvider directory={props.draft.directory}>
           <LocationProvider directory={props.draft.directory}>
