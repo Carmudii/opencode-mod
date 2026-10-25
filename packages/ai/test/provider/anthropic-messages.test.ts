@@ -18,7 +18,7 @@ import * as AnthropicMessages from "../../src/protocols/anthropic-messages.js"
 import { GoogleVertexMessages } from "../../src/providers.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, systemError } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 
 const model = AnthropicMessages.route
@@ -1852,32 +1852,53 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("settles pending tool calls at message_stop", () =>
+  it.effect("settles pending tool calls and releases the response at message_stop", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              {
-                type: "content_block_start",
-                index: 0,
-                content_block: { type: "tool_use", id: "call_1", name: "lookup" },
-              },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "input_json_delta", partial_json: '{"query":"weather"}' },
-              },
-              { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
-            ),
-          ),
-        ),
+      const body = sseRaw(
+        sseNamedEvent("message_start", { type: "message_start", message: { usage: { input_tokens: 5 } } }),
+        sseNamedEvent("content_block_start", {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "call_1", name: "lookup" },
+        }),
+        sseNamedEvent("content_block_delta", {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"query":"weather"}' },
+        }),
+        sseNamedEvent("message_delta", {
+          type: "message_delta",
+          delta: { stop_reason: "tool_use" },
+          usage: { output_tokens: 1 },
+        }),
+        sseNamedEvent("message_stop", { type: "message_stop" }),
       )
+      let pulls = 0
+      let cancelled = 0
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulls++
+            if (pulls === 1) {
+              controller.enqueue(new TextEncoder().encode(body))
+              return
+            }
+            controller.error(systemError("ECONNRESET", "socket closed after message_stop"))
+          },
+          cancel() {
+            cancelled++
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(stream)))
 
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
       expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_use" })
+      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 1, totalTokens: 6 })
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(pulls).toBe(1)
+      expect(cancelled).toBe(1)
     }),
   )
 

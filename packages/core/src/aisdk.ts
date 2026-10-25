@@ -725,10 +725,16 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
     Stream.make(LLMEvent.stepStart({ index: state.step })),
     Stream.unwrap(
       Effect.gen(function* () {
+        // The request owns its signal through body consumption, not only until doStream returns headers.
+        const controller = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => controller.abort()),
+        )
+        const request = { ...options, abortSignal: controller.signal }
         const context = yield* Effect.context<never>()
         return yield* Effect.tryPromise({
           try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+            http ? httpMiddleware.run({ http, context }, () => language.doStream(request)) : language.doStream(request),
           catch: (error) => llmError(error, "request"),
         })
       }).pipe(

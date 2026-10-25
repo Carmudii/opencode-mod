@@ -21,10 +21,10 @@ import {
   UnknownProviderError,
   isContextOverflowFailure,
 } from "@opencode/ai"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { LLMClient, RequestExecutor, type HttpMiddleware } from "@opencode/ai/route"
 import { compileRequest } from "@opencode/ai/route/client"
 import { expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 
@@ -694,7 +694,7 @@ const chatChunk = (text: string) =>
     choices: [{ index: 0, delta: { content: text }, finish_reason: "stop" }],
   })}\n\ndata: [DONE]\n\n`
 
-const compatibleModel = Effect.fn(function* (customFetch: typeof fetch) {
+const compatibleModel = Effect.fn(function* (customFetch: typeof fetch, settings: Provider.Settings = {}) {
   const aisdk = yield* AISDK.Service
   yield* aisdk.hook.sdk((event) => {
     event.sdk = createOpenAICompatible({
@@ -704,9 +704,121 @@ const compatibleModel = Effect.fn(function* (customFetch: typeof fetch) {
     })
   })
   return yield* aisdk.model(
-    model("@ai-sdk/openai-compatible", { apiKey: "test", baseURL: "https://example.test/v1", fetch: customFetch }),
+    model("@ai-sdk/openai-compatible", {
+      apiKey: "test",
+      baseURL: "https://example.test/v1",
+      ...settings,
+      fetch: customFetch,
+    }),
   )
 })
+
+for (const hooked of [false, true]) {
+  const http: HttpMiddleware | undefined = hooked ? (request, handler) => handler(request) : undefined
+  const path = hooked ? "with HTTP hooks" : "direct"
+
+  it.effect(`AI SDK cancellation before headers (${path})`, () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal>()
+      const pending = Promise.withResolvers<Response>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => pending.resolve(new Response(chatChunk("cleanup")))))
+      const resolved = yield* compatibleModel(
+        Object.assign(
+          async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const signal = init?.signal
+            if (!signal) throw new Error("Expected request abort signal")
+            const abort = () => pending.reject(signal.reason)
+            signal.addEventListener("abort", abort, { once: true })
+            Deferred.doneUnsafe(started, Effect.succeed(signal))
+            return pending.promise.finally(() => signal.removeEventListener("abort", abort))
+          },
+          { preconnect: fetch.preconnect },
+        ),
+        { headerTimeout: false, chunkTimeout: false },
+      )
+      const fiber = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+        Effect.provide(client),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const signal = yield* Deferred.await(started)
+      expect(signal.aborted).toBeFalse()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(signal.aborted).toBeTrue()
+    }),
+  )
+
+  it.effect(`AI SDK cancellation during body consumption (${path})`, () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<{
+        signal: AbortSignal
+        controller: ReadableStreamDefaultController<Uint8Array>
+      }>()
+      const first = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      const text: string[] = []
+      const resolved = yield* compatibleModel(
+        Object.assign(
+          async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const signal = init?.signal
+            if (!signal) throw new Error("Expected request abort signal")
+            let dispose = () => {}
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  const abort = () => controller.error(signal.reason)
+                  signal.addEventListener("abort", abort, { once: true })
+                  dispose = () => signal.removeEventListener("abort", abort)
+                  Deferred.doneUnsafe(started, Effect.succeed({ signal, controller }))
+                },
+                cancel() {
+                  dispose()
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          },
+          { preconnect: fetch.preconnect },
+        ),
+        // The caller must cancel the request even when the SSE timeout wrapper is disabled.
+        { chunkTimeout: false },
+      )
+      const fiber = yield* LLMClient.stream(LLM.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+        Stream.tap((event) => {
+          if (!LLMEvent.is.textDelta(event)) return Effect.void
+          text.push(event.text)
+          return Deferred.succeed(text.length === 1 ? first : second, undefined)
+        }),
+        Stream.runDrain,
+        Effect.provide(client),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const response = yield* Deferred.await(started)
+      const delta = (content: string) =>
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            id: "response-1",
+            object: "chat.completion.chunk",
+            created: 0,
+            model: "api-model",
+            choices: [{ index: 0, delta: { content }, finish_reason: null }],
+          })}\n\n`,
+        )
+      response.controller.enqueue(delta("first"))
+      yield* Deferred.await(first)
+      expect(response.signal.aborted).toBeFalse()
+      response.controller.enqueue(delta("second"))
+      yield* Deferred.await(second)
+      expect(response.signal.aborted).toBeFalse()
+      expect(text).toEqual(["first", "second"])
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(response.signal.aborted).toBeTrue()
+    }),
+  )
+}
 
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {

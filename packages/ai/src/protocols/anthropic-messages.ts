@@ -1601,6 +1601,7 @@ export const protocol = Protocol.make({
   },
   stream: {
     event: Protocol.jsonEvent(AnthropicEvent),
+    terminal: (event) => event.type === "message_stop",
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},

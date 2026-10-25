@@ -18,6 +18,11 @@ customizations and web workspace described below.
   and fresh tool-result images are included in the unseen-image guard.
 - Payload-size errors fail explicitly without a lossy automatic compaction or
   generic retry. Stored images remain available for the next primary request.
+- Anthropic-compatible responses finish at `message_stop`, releasing the HTTP
+  body after final tool, reasoning and usage processing. A later socket closure
+  cannot turn a completed response into a retry.
+- Explicit AI SDK adapters propagate cancellation throughout the request,
+  including while waiting for headers and while consuming the response body.
 - The terminal client can deliver events without a timer batch; reasoning uses
   Markdown. Rendered inline text and styles use the same parsed representation
   before and after asynchronous highlighting, preventing completed prefixes from
