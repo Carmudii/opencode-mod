@@ -6,6 +6,58 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
 
+it.live("creates one directory without overwriting or accepting traversal names", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const current = path.join(tmp.path, "current")
+    const parent = path.join(tmp.path, "browsed")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(current)
+      await fs.mkdir(parent)
+      await fs.writeFile(path.join(parent, "existing.txt"), "keep")
+    })
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const create = (name: string, directory = parent) =>
+      Effect.promise(() => {
+        const url = new URL("/api/experimental/fs/mkdir", server.base)
+        url.searchParams.set("location[directory]", current)
+        return fetch(url, {
+          method: "POST",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ path: directory, name }),
+        })
+      })
+    const created = yield* create("New folder")
+    expect(created.status).toBe(200)
+    expect(yield* Effect.promise(() => created.json())).toMatchObject({
+      location: { directory: current },
+      data: { path: path.join(parent, "New folder") },
+    })
+    expect(yield* Effect.promise(() => fs.readdir(path.join(parent, "New folder")))).toEqual([])
+
+    for (const name of ["New folder", "existing.txt"]) {
+      const duplicate = yield* create(name)
+      expect(duplicate.status).toBe(409)
+      expect(yield* Effect.promise(() => duplicate.json())).toMatchObject({ _tag: "ConflictError" })
+    }
+    for (const name of ["", "   ", ".", "..", "../escape", "nested/child", "nested\\child", "bad\u0000name"]) {
+      const invalid = yield* create(name)
+      expect({ name, status: invalid.status }).toEqual({ name, status: 400 })
+      expect(yield* Effect.promise(() => invalid.json())).toMatchObject({ _tag: "InvalidRequestError", field: "name" })
+    }
+    const missing = yield* create("child", path.join(tmp.path, "missing"))
+    expect(missing.status).toBe(404)
+    expect(yield* Effect.promise(() => missing.json())).toMatchObject({ _tag: "FileNotFoundError" })
+    const notDirectory = yield* create("child", path.join(parent, "existing.txt"))
+    expect(notDirectory.status).toBe(400)
+    expect(yield* Effect.promise(() => fs.readFile(path.join(parent, "existing.txt"), "utf8"))).toBe("keep")
+    expect((yield* Effect.promise(() => fs.readdir(parent))).sort()).toEqual(["New folder", "existing.txt"])
+    const siblings = yield* Effect.promise(() => fs.readdir(tmp.path))
+    expect(siblings).not.toContain("escape")
+    expect(siblings).not.toContain("missing")
+  }),
+)
+
 it.live(
   "browsing parents and siblings reuses the current Location and its MCP process",
   () =>

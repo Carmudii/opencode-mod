@@ -193,6 +193,8 @@ import type {
   FileListOutput,
   FileFindInput,
   FileFindOutput,
+  FileMkdirInput,
+  FileMkdirOutput,
   FileWriteInput,
   FileWriteOutput,
   CommandListInput,
@@ -1767,6 +1769,19 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+      mkdir: (input: FileMkdirInput, requestOptions?: RequestOptions) =>
+        request<FileMkdirOutput>(
+          {
+            method: "POST",
+            path: `/api/experimental/fs/mkdir`,
+            query: { location: input["location"] },
+            body: { path: input["path"], name: input["name"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
       write: (input: FileWriteInput, requestOptions?: RequestOptions) =>
         request<FileWriteOutput>(
           {
@@ -2248,7 +2263,13 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/vcs/diff`,
-            query: { location: input["location"], mode: input["mode"], base: input["base"], context: input["context"] },
+            query: {
+              location: input["location"],
+              mode: input["mode"],
+              base: input["base"],
+              path: input["path"],
+              context: input["context"],
+            },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],
             empty: false,

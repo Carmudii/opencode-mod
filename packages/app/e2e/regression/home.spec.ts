@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { expectPath, holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, sessionHref } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { MockInternal } from "../utils/mock-api"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { openChatNavigation } from "../utils/session-navigation"
 import { persistedBrowserData } from "../utils/temporary"
@@ -168,14 +169,17 @@ test("saved drafts hide empty chats and keep meaningful content across navigatio
 test("saved drafts stay open for repeated deletion and stay deleted after reload", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const { editor } = await openDraft(page, { name: "Delete drafts" })
+
   const navigation = page.getByRole("navigation", {
     name: "Chat navigation",
     exact: true,
   })
+
   const saved = navigation.getByRole("button", {
     name: "Drafts and recent chats",
     exact: true,
   })
+
   await editor.fill("discard this inactive draft")
   const first = page.url()
   await navigation.getByRole("button", { name: "New chat", exact: true }).click()
@@ -212,10 +216,12 @@ test("saved drafts stay open for repeated deletion and stay deleted after reload
   await expect(
     page.getByRole("menuitem", { name: /discard this inactive draft|discard this second draft/ }),
   ).toHaveCount(0)
+
   const remove = page.getByRole("menuitem", {
     name: "Delete draft: keep this active draft",
     exact: true,
   })
+
   await remove.focus()
   await remove.press("Enter")
   await expect(page).not.toHaveURL(active)
@@ -253,9 +259,11 @@ test("sidebar New chat uses the selected project while another project's convers
     },
   })
   const navigation = page.getByRole("navigation", { name: "Chat navigation", exact: true })
+
   const targetRow = navigation
     .locator('[data-component="home-project-row"]')
     .filter({ has: page.getByText("Sidebar target", { exact: true }) })
+
   await targetRow.click()
   await expect(targetRow).toHaveAttribute("aria-current", "page")
   await expectPath(page, sessionHref("ses_sidebar_active"))
@@ -293,6 +301,30 @@ test("the mobile sidebar traps focus, closes with Escape and dismisses after nav
   await page.keyboard.press("Escape")
   await expect(drawer).toBeHidden()
   await expect(trigger).toBeFocused()
+
+  const backgroundNewChat = page.getByRole("banner").getByRole("button", { name: "New session", exact: true })
+  await expect(backgroundNewChat).toBeVisible()
+  const backgroundBounds = await backgroundNewChat.boundingBox()
+
+  if (!backgroundBounds) throw new Error("The background New session button has no bounds")
+
+  await trigger.click()
+  await expect(drawer).toBeVisible()
+  const overlay = page.locator(".chat-navigation-overlay")
+  const overlayBounds = await overlay.boundingBox()
+
+  if (!overlayBounds) throw new Error("The sidebar overlay has no bounds")
+
+  // Dismiss over a real background action: the same click must not create a draft.
+  await overlay.click({
+    position: {
+      x: backgroundBounds.x + backgroundBounds.width / 2 - overlayBounds.x,
+      y: backgroundBounds.y + backgroundBounds.height / 2 - overlayBounds.y,
+    },
+  })
+  await expect(drawer).toBeHidden()
+  await expectPath(page, sessionHref("ses_mobile_sidebar_one"))
+  await expectSessionTitle(page, "First mobile chat")
 
   await trigger.click()
   await row(page, "Second mobile chat").click()
@@ -384,6 +416,174 @@ async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>
   })
   await page.goto("/")
 }
+
+test("inline session Delete supports keyboard confirmation without navigating the draft", async ({ page }) => {
+  const removed: string[] = []
+
+  const workspace = await openDraft(page, {
+    name: "Inline deletion",
+    sessions: [
+      { id: "ses_inline_delete", title: "Delete with keyboard" },
+      { id: "ses_inline_keep", title: "Keep in history" },
+    ],
+    onSessionRemove: (id) => void removed.push(id),
+  })
+
+  await workspace.editor.fill("Keep this unfinished draft")
+
+  const draft = page.url()
+  const target = row(page, "Delete with keyboard")
+  const remove = page.getByRole("button", { name: "Delete session: Delete with keyboard", exact: true })
+
+  await expect(remove).toBeVisible()
+  await expect(remove).toBeEnabled()
+  await target.focus()
+  await page.keyboard.press("Tab")
+  await expect(remove).toBeFocused()
+  await page.keyboard.press("Enter")
+
+  const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
+
+  await expect(dialog).toContainText('Delete session "Delete with keyboard"?')
+  await expect(page).toHaveURL(draft)
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(target).toBeVisible()
+  await expect(remove).toBeFocused()
+  expect(removed).toEqual([])
+
+  await remove.press("Enter")
+  await dialog.getByRole("button", { name: "Delete session", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(target).toHaveCount(0)
+  await expect(row(page, "Keep in history")).toBeVisible()
+  await expect(workspace.editor).toHaveText("Keep this unfinished draft")
+  await expect(page).toHaveURL(draft)
+  expect(removed).toEqual(["ses_inline_delete"])
+
+  await row(page, "Keep in history").click()
+  await expectPath(page, sessionHref("ses_inline_keep"))
+  await expectSessionTitle(page, "Keep in history")
+})
+
+test.describe("touch session deletion", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  test("inline Delete retains a failed active session and closes its tab only after success", async ({ page }) => {
+    const attempts: string[] = []
+    await openSession(page, {
+      name: "Touch deletion",
+      sessions: [
+        { id: "ses_touch_keep", title: "Keep another session" },
+        { id: "ses_touch_delete", title: "Touch delete target" },
+      ],
+      sessionID: "ses_touch_delete",
+      onSessionRemove: (id) => {
+        attempts.push(id)
+
+        return attempts.length === 1
+          ? { status: 500, body: new MockInternal({ message: "Deletion unavailable" }) }
+          : undefined
+      },
+    })
+
+    const navigation = await openChatNavigation(page)
+    const remove = navigation.getByRole("button", { name: "Delete session: Touch delete target", exact: true })
+    const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
+
+    await expect(remove).toBeVisible()
+    await expect(remove).toBeInViewport()
+    await expect(remove).toBeEnabled()
+    await remove.tap()
+    await expect(dialog).toContainText('Delete session "Touch delete target"?')
+    await expect(page.locator(".chat-navigation-drawer")).toBeHidden()
+    await dialog.getByRole("button", { name: "Delete session", exact: true }).tap()
+    await expect(page.getByText("Failed to delete session", { exact: true })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await expectPath(page, sessionHref("ses_touch_delete"))
+    await expectSessionTitle(page, "Touch delete target")
+    await openChatNavigation(page)
+    await expect(row(page, "Touch delete target")).toBeVisible()
+    await expect(row(page, "Keep another session")).toBeVisible()
+    expect(attempts).toEqual(["ses_touch_delete"])
+
+    await remove.tap()
+    await dialog.getByRole("button", { name: "Delete session", exact: true }).tap()
+    await expect(dialog).toHaveCount(0)
+    await expectPath(page, sessionHref("ses_touch_keep"))
+    await expectSessionTitle(page, "Keep another session")
+    await openChatNavigation(page)
+    await expect(row(page, "Touch delete target")).toHaveCount(0)
+    await expect(row(page, "Keep another session")).toBeVisible()
+    expect(attempts).toEqual(["ses_touch_delete", "ses_touch_delete"])
+  })
+})
+
+test("deleted sidebar sessions stay absent when their event arrives before the index refresh", async ({ page }) => {
+  const kept = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/session/ses_keep")
+
+  const workspace = await openDraft(page, {
+    name: "Delete history",
+    sessions: [
+      { id: "ses_delete", title: "Remove this session" },
+      { id: "ses_keep", title: "Keep this session" },
+    ],
+  })
+
+  const target = row(page, "Remove this session")
+  const keptSession = workspace.sessions.find((item) => item.id === "ses_keep")
+
+  if (!keptSession) throw new Error("The retained fixture session is missing")
+
+  await expect(target).toBeVisible()
+  await expect(row(page, "Keep this session")).toBeVisible()
+  await kept
+  const refresh = await holdRoute(page, /\/api\/session\?(?:[^#]*&)?parentID=null(?:&|$)/, { method: "GET" })
+
+  try {
+    await target.click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Delete…", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
+    await expect(dialog).toContainText('Delete session "Remove this session"?')
+
+    const removed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" && new URL(response.url()).pathname === "/api/session/ses_delete",
+    )
+
+    await dialog.getByRole("button", { name: "Delete session", exact: true }).click()
+    expect((await removed).status()).toBe(204)
+    await refresh.arrived
+    await expect(dialog).toHaveCount(0)
+    await expect(target).toHaveCount(0)
+
+    keptSession.title = "Still available"
+    await workspace.push([
+      {
+        id: "evt_delete_history",
+        type: "session.deleted",
+        created: Date.now(),
+        location: { directory: workspace.directory },
+        durable: { aggregateID: "ses_delete", seq: 1, version: 2 },
+        data: { sessionID: "ses_delete" },
+      },
+      {
+        id: "evt_keep_history",
+        type: "session.renamed",
+        created: Date.now(),
+        location: { directory: workspace.directory },
+        durable: { aggregateID: "ses_keep", seq: 1, version: 1 },
+        data: { sessionID: "ses_keep", title: "Still available" },
+      },
+    ])
+    // The next visible event proves the deletion was processed while the old index is still cached.
+    await expect(row(page, "Still available")).toBeVisible()
+    await expect(target).toHaveCount(0)
+    await expect(workspace.editor).toBeEditable()
+  } finally {
+    refresh.release()
+  }
+})
 
 test("the session context menu renames, exports, and deletes a Home session", async ({ page }) => {
   await openHome(page)

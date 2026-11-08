@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { PositiveInt } from "@opencode/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { FileNotFoundError } from "../errors.js"
+import { ConflictError, FileNotFoundError, InvalidRequestError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 const ListQuery = Schema.Struct({
@@ -72,6 +72,23 @@ export const FileSystemGroup = HttpApiGroup.make("server.fs")
           identifier: "fs.find",
           summary: "Find files",
           description: "Find recursively ranked filesystem entries relative to the requested location.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("fs.mkdir", "/api/experimental/fs/mkdir", {
+      query: LocationQuery,
+      payload: FileSystem.MkdirInput,
+      success: Location.response(FileSystem.Directory),
+      error: [InvalidRequestError, ConflictError, FileNotFoundError, ServiceUnavailableError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.fs.mkdir",
+          summary: "Create directory",
+          description:
+            "Create one named child in an existing directory without overwriting entries or creating parent directories. The parent path may be absolute or relative to the requested location. Browsing and creation do not switch locations.",
         }),
       ),
   )

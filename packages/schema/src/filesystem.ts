@@ -46,3 +46,14 @@ export interface Write extends Schema.Schema.Type<typeof Write> {}
 export const Write = Schema.Struct({
   path: AbsolutePath,
 }).annotate({ identifier: "FileSystem.Write" })
+
+export const MkdirInput = Schema.Struct({
+  path: Schema.String,
+  name: Schema.String,
+}).annotate({ identifier: "FileSystem.MkdirInput" })
+export type MkdirInput = typeof MkdirInput.Type
+
+export const Directory = Schema.Struct({
+  path: AbsolutePath,
+}).annotate({ identifier: "FileSystem.Directory" })
+export type Directory = typeof Directory.Type

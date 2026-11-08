@@ -28,6 +28,7 @@ const DiffQuery = Schema.Struct({
   ...LocationQuery.fields,
   mode: Vcs.Mode,
   base: optional(Schema.String),
+  path: optional(Schema.String),
   context: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional),
 })
 

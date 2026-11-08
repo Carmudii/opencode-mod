@@ -58,6 +58,41 @@ These improve transport handling but do not establish the cause of a particular
 `ECONNRESET`. The investigated resets included HTTP 200 responses with partial
 output; attributing those disconnects still requires matching gateway/provider logs.
 
+## HTTP connection diagnostics
+
+Enable `fetchVerbose` in a provider's options in `opencode.json` when diagnosing
+connection resets. It defaults to off and applies only to that provider:
+
+```json
+{
+  "provider": {
+    "localvllm": {
+      "options": { "fetchVerbose": true }
+    }
+  }
+}
+```
+
+Merge the option into the existing provider configuration. Set it to `false`
+after collecting the incident. Entries tagged `message=llm.http` are written to
+OpenCode's normal bounded log (`~/.local/share/opencode/log/opencode.log` on the
+default Unix installation). Each exchange has a diagnostic ID, session/model,
+origin, request/response phase, status, timing, consumed byte/chunk counts, and
+available allowlisted provider request IDs. First-byte time measures response
+bytes, not the first generated token. An early reader release is distinct from
+HTTP EOF and a failed stream.
+
+This is sanitized transport tracing, not Bun's raw `fetch(url, { verbose: true })`
+output: Bun writes directly to stderr, which the managed service drains, and
+can include cookies, API-key headers and URL secrets. Tracing omits request and
+response contents, credentials, raw errors and URL paths/queries. It observes
+the existing HTTP stream without adding requests or changing prompts, history,
+provider timeouts or retry behavior. It covers native HTTP and explicit AI SDK
+HTTP requests, including compaction; WebSocket frames are outside its scope.
+HTTP 200 followed by `phase=read`/`ECONNRESET` locates the failure while reading
+the response, but cannot by itself identify the server, proxy or network that
+closed the connection.
+
 ## Web workspace
 
 Use the sidebar to open projects, search history, return to drafts, and start
@@ -65,6 +100,13 @@ a new chat. On wide screens it collapses to an icon rail; on narrow screens it
 opens as a drawer. Switching conversations and toggling the sidebar retain the
 current document and draft state. Review, Git workspace, Activity and terminal
 panels remain available within the conversation.
+
+Use the trash button beside a session to delete it after confirmation. A successful
+deletion removes it from the sidebar immediately, including while the session list
+refreshes. Failed deletions leave the session available to retry.
+In **Open project**, use **New folder** to create a folder inside the directory
+currently being browsed, then select it without reopening the picker. Existing
+files and folders are not overwritten.
 
 Use **Drafts and recent chats** to resume an unsent draft. Empty, untouched chats
 are omitted; drafts with text, attachments or comments remain available. Its trash
@@ -130,6 +172,19 @@ In the desktop Review diff, click **+** to comment on one line, or drag **+** to
 another line to comment on a range. Selecting code remains ordinary text
 selection for copying; it does not open a comment. Unified and split views keep
 their existing review actions.
+
+Large Git change sets retain the file list when the combined patch reaches its
+size limit. Selecting an omitted file loads that file separately, so a large
+neighbor cannot leave a small diff blank. The header stays visible while loading;
+if the file still cannot be loaded, **Retry** requests it again.
+
+Use **Code / Preview** in Review to switch between the diff and a file's rendered
+contents. Preview uses the current workspace file and the existing file viewers
+for supported images, video, audio and document formats. It is not a historical
+commit snapshot; unsupported or unavailable content shows an explicit fallback.
+In **Git workspace > Changes**, the **Preview** button beside each available file
+opens the same viewer. **Code** returns to its diff, and **Back to changes** returns
+to the file list.
 
 Open the **Activity** side-panel tab to inspect agents, shells and terminals.
 The command palette's **Open Activity** command also opens it when the panel is

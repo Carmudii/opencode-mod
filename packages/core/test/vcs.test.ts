@@ -226,7 +226,7 @@ describe("Vcs", () => {
           editor.default.set("custom")
         })
 
-        yield* vcs.diff("committed", { context: 3, base: "release" })
+        yield* vcs.diff("committed", { context: 3, base: "release", path: "file.txt" })
         expect(observed).toEqual([
           {
             directory,
@@ -234,6 +234,7 @@ describe("Vcs", () => {
             canonical: directory,
             mode: "committed",
             base: "release",
+            path: "file.txt",
             context: 3,
             maxOutputBytes: 10_000_000,
           },
@@ -684,6 +685,90 @@ describe("Vcs", () => {
         expect(diff[1].patch).toContain("+hello")
         expect(diff[1].additions).toBe(1)
       }),
+    ),
+  )
+
+  it.live("recovers an exact file after a larger sibling exhausts the patch budget", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const file = "nested/z-Swiftfile[1]"
+        const options = { path: file, context: 3 }
+        const lines = Math.ceil(10_000_000 / 80) + 1
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, "nested"))
+          await fs.writeFile(path.join(directory, "nested/a-large.txt"), "")
+          await fs.writeFile(path.join(directory, file), "")
+          await fs.writeFile(path.join(directory, "nested/z-Swiftfile1"), "")
+          await commitAll(directory, "initial")
+          await $`git checkout -b feature main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "nested/a-large.txt"), `${"x".repeat(79)}\n`.repeat(lines))
+          await fs.writeFile(path.join(directory, file), Array.from({ length: 17 }, (_, i) => `small-${i}\n`).join(""))
+          await fs.writeFile(path.join(directory, "nested/z-Swiftfile1"), "decoy\n")
+        })
+        const vcs = yield* Vcs.Service
+        const index = yield* Effect.promise(() => fs.readFile(path.join(directory, ".git/index")))
+        const all = yield* vcs.diff("working", { context: 3 })
+        expect(all).toHaveLength(3)
+        expect(all.find((row) => row.file === file)).toMatchObject({ additions: 17, deletions: 0 })
+        expect(all.find((row) => row.file === file)?.patch).not.toContain("@@")
+
+        const selected = yield* vcs.diff("working", options)
+        expect(selected.find((row) => row.file === file)?.patch).toContain("+small-16")
+        expect(selected).toHaveLength(1)
+        expect(selected[0]).toMatchObject({ file, additions: 17, deletions: 0 })
+        const large = yield* vcs.diff("working", { ...options, path: "nested/a-large.txt" })
+        expect(large).toHaveLength(1)
+        expect(large[0]).toMatchObject({ additions: lines, deletions: 0 })
+        expect(large[0].patch).not.toContain("@@")
+        expect(Buffer.byteLength(large[0].patch)).toBeLessThan(10_000_000)
+        expect(yield* vcs.diff("working", { ...options, path: "nested/missing.txt" })).toEqual([])
+        expect(yield* Effect.promise(() => fs.readFile(path.join(directory, ".git/index")))).toEqual(index)
+
+        yield* Effect.promise(() => commitAll(directory, "feature"))
+        for (const mode of ["branch", "committed"] as const) {
+          expect(yield* vcs.diff(mode, options)).toEqual(selected)
+        }
+      }),
+    ),
+  )
+
+  it.live("selects repository-relative literal paths from a nested location across file states", () =>
+    withGit(
+      (directory) =>
+        Effect.gen(function* () {
+          const file = "nested/file[1].txt"
+          const options = { path: file, context: 3 }
+          yield* Effect.promise(async () => {
+            await fs.writeFile(path.join(directory, file), "small\n")
+            await fs.writeFile(path.join(directory, "nested/file1.txt"), "decoy\n")
+            await fs.writeFile(path.join(directory, "outside.txt"), "outside\n")
+          })
+          const vcs = yield* Vcs.Service
+          const unborn = yield* vcs.diff("working", options)
+          expect(unborn).toHaveLength(1)
+          expect(unborn[0]).toMatchObject({ file, additions: 1, deletions: 0 })
+          expect(unborn[0].patch).toContain("+small")
+          expect(yield* vcs.diff("branch", options)).toEqual(unborn)
+          expect(yield* vcs.diff("committed", options)).toEqual([])
+          expect(yield* vcs.diff("working", { ...options, path: "outside.txt" })).toMatchObject([
+            { file: "outside.txt", additions: 1 },
+          ])
+          yield* Effect.promise(async () => {
+            await commitAll(directory, "initial")
+            await fs.rm(path.join(directory, file))
+            await fs.writeFile(path.join(directory, "nested/new[1].txt"), "untracked\n")
+            await fs.writeFile(path.join(directory, "nested/new1.txt"), "decoy\n")
+          })
+          const deleted = yield* vcs.diff("working", options)
+          expect(deleted).toHaveLength(1)
+          expect(deleted[0]).toMatchObject({ file, status: "deleted", additions: 0, deletions: 1 })
+          expect(deleted[0].patch).toContain("-small")
+          expect(yield* vcs.diff("working", { ...options, path: "nested/new[1].txt" })).toMatchObject([
+            { file: "nested/new[1].txt", patch: expect.stringContaining("+untracked"), additions: 1 },
+          ])
+          expect(yield* vcs.diff("working", { ...options, path: "nested" })).toEqual([])
+        }),
+      { scope: "nested" },
     ),
   )
 

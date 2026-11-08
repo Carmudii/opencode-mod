@@ -8,7 +8,7 @@ import { mediaKindFromPath } from "../../pierre/media"
 import { cloneSelectedLineRange, previewSelectedLines } from "../../pierre/selection-bridge"
 import type { FileDiffInfo } from "@opencode/client/promise"
 import type { PresentationFileContent, PresentationFileDiff } from "../../file-presentation"
-import { createEffect, createMemo, onCleanup, Show, untrack } from "solid-js"
+import { createEffect, createMemo, onCleanup, Show, untrack, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { normalize, text, type ViewDiff } from "../../components/session-diff"
@@ -35,6 +35,8 @@ export type SessionReviewFilePreviewV2Props = {
   diff: ReviewDiff
   diffStyle: SessionReviewDiffStyle
   expandMode?: SessionReviewExpandMode
+  /** Body shown when a nonzero change summary has no diff content. Media viewers remain available. */
+  fallback?: JSX.Element
   readFile?: (path: string) => Promise<PresentationFileContent | undefined>
   onLineComment?: (comment: SessionReviewLineComment) => void
   onLineCommentUpdate?: (comment: SessionReviewCommentUpdate) => void
@@ -291,15 +293,17 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
         }}
         data-slot="session-review-v2-diff-scroll"
       >
-        <Show
-          when={diffCanRender() || mediaKind()}
-          fallback={
-            <div data-slot="session-review-v2-empty">
-              <span class="text-12-regular text-text-weak">{i18n.t("ui.fileMedia.binary.title")}</span>
-            </div>
-          }
-        >
-          {diffViewer()}
+        <Show when={mediaKind() || !diffCanRender() || view().fileDiff.hunks.length > 0} fallback={props.fallback}>
+          <Show
+            when={diffCanRender() || mediaKind()}
+            fallback={
+              <div data-slot="session-review-v2-empty">
+                <span class="text-12-regular text-text-weak">{i18n.t("ui.fileMedia.binary.title")}</span>
+              </div>
+            }
+          >
+            {diffViewer()}
+          </Show>
         </Show>
       </div>
     </>

@@ -365,6 +365,8 @@ export type TemporaryLease = {
 
 export type LocationPublicRef = { directory: AbsolutePath }
 
+export type FileSystemDirectory = { path: AbsolutePath }
+
 export type FileSystemWrite = { path: AbsolutePath }
 
 export type ReferenceLocalSource = { type: "local"; path: AbsolutePath }
@@ -5644,6 +5646,14 @@ export type FileFindInput = {
 
 export type FileFindOutput = { location: LocationPublicRef; data: Array<FileSystemEntry> }
 
+export type FileMkdirInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly path: { readonly path: string; readonly name: string }["path"]
+  readonly name: { readonly path: string; readonly name: string }["name"]
+}
+
+export type FileMkdirOutput = { location: LocationPublicRef; data: FileSystemDirectory }
+
 export type FileWriteInput = {
   readonly location?: {
     readonly location?: { readonly directory?: string | undefined } | undefined
@@ -6056,24 +6066,35 @@ export type VcsDiffInput = {
     readonly location?: { readonly directory?: string | undefined } | undefined
     readonly mode: "working" | "branch" | "committed"
     readonly base?: string | undefined
+    readonly path?: string | undefined
     readonly context?: number | undefined
   }["location"]
   readonly mode: {
     readonly location?: { readonly directory?: string | undefined } | undefined
     readonly mode: "working" | "branch" | "committed"
     readonly base?: string | undefined
+    readonly path?: string | undefined
     readonly context?: number | undefined
   }["mode"]
   readonly base?: {
     readonly location?: { readonly directory?: string | undefined } | undefined
     readonly mode: "working" | "branch" | "committed"
     readonly base?: string | undefined
+    readonly path?: string | undefined
     readonly context?: number | undefined
   }["base"]
+  readonly path?: {
+    readonly location?: { readonly directory?: string | undefined } | undefined
+    readonly mode: "working" | "branch" | "committed"
+    readonly base?: string | undefined
+    readonly path?: string | undefined
+    readonly context?: number | undefined
+  }["path"]
   readonly context?: {
     readonly location?: { readonly directory?: string | undefined } | undefined
     readonly mode: "working" | "branch" | "committed"
     readonly base?: string | undefined
+    readonly path?: string | undefined
     readonly context?: number | undefined
   }["context"]
 }

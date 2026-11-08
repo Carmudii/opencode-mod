@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test"
 import { GitWorkspace } from "@opencode/schema/git-workspace"
-import { fileDiff, openSession } from "../utils/workspace"
+import { fileDiff, openSession, type WorkspaceInput } from "../utils/workspace"
+import { MockNotFound } from "../utils/mock-api"
+import { selectSession } from "../utils/session-navigation"
 
 type FixtureState = {
   status: GitWorkspace.Status
@@ -18,6 +20,8 @@ async function workspace(
   page: Page,
   entries: GitWorkspace.Entry[],
   diffs = [fileDiff("src/alpha.ts"), fileDiff("src/beta.ts")],
+  fileContent?: WorkspaceInput["fileContent"],
+  options?: Pick<WorkspaceInput, "directory" | "project" | "sessions">,
 ) {
   const calls: { method: string; path: string; body: string | null; query: URLSearchParams }[] = []
   page.on("request", (request) => {
@@ -30,6 +34,8 @@ async function workspace(
   const fixture = await openSession(page, {
     name: "GitWorkspace",
     vcsDiff: diffs,
+    fileContent,
+    ...options,
   })
 
   const state: FixtureState = {
@@ -71,7 +77,7 @@ async function workspace(
     failStatus: false,
   }
 
-  const location = { directory: fixture.directory }
+  const location = { directory: fixture.session.directory }
   await page.route(/\/api\/git-workspace\//, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -93,7 +99,7 @@ async function workspace(
         json: new GitWorkspace.OperationError({ operation: path, code: "rejected", message }),
       })
 
-    expect(url.searchParams.get("location[directory]")).toBe(fixture.directory)
+    expect(url.searchParams.get("location[directory]")).toBe(location.directory)
 
     if (request.method() === "GET") {
       if (path === "status") {
@@ -200,7 +206,10 @@ async function workspace(
   } else {
     await page.getByRole("button", { name: "Toggle review", exact: true }).click()
 
-    if (diffs.length) await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("alpha.ts")
+    if (diffs.length)
+      await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(
+        diffs[0]!.file.split("/").at(-1)!,
+      )
   }
 
   return { ...fixture, state, calls, mutations: () => calls.filter((call) => call.method !== "GET") }
@@ -414,6 +423,8 @@ test("Git branches, remotes, commit diffs and stashes use explicit typed request
   await drawer.getByRole("button", { name: "View commit dddddddddd", exact: true }).click()
   await expect(drawer.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("history.ts")
   await expect(drawer.locator("diffs-container [data-line]").first()).toBeVisible()
+  await expect(drawer.getByRole("button", { name: "Preview", exact: true })).toBeDisabled()
+  await expect(drawer.getByText("Preview is unavailable for historical commits.", { exact: true })).toBeVisible()
   await drawer.getByRole("button", { name: "Back to history", exact: true }).click()
   await section("Stashes").click()
   await expect(drawer.getByRole("button", { name: "Apply stash@{0}", exact: true })).toBeEnabled()
@@ -515,3 +526,296 @@ for (const view of ["desktop", "mobile"] as const) {
     expect(fixture.mutations()).toEqual([])
   })
 }
+
+test("Review switches between Code and workspace Preview without replacing the diff", async ({ page }) => {
+  const reads: string[] = []
+  await openSession(page, {
+    name: "ReviewPreview",
+    vcsDiff: [fileDiff("README.md")],
+    fileContent: (path) => {
+      reads.push(path)
+
+      return "# Current workspace document\n\nRendered from the working tree.\n"
+    },
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("README.md")
+  const diff = page.locator("diffs-container")
+  await expect(diff.locator('[data-line][data-line-type="change-addition"]')).toContainText(
+    "export const value = 'after'",
+  )
+  const original = await diff.elementHandle()
+  const mode = page.getByRole("group", { name: "File view", exact: true })
+  expect(reads).toEqual([])
+  await diff.locator('[data-line][data-line-type="change-addition"]').hover()
+  await page.getByRole("button", { name: "Comment", exact: true }).click()
+  const draft = page.locator('[data-component="line-comment-v2"][data-variant="editor"]').getByRole("textbox")
+  await draft.fill("Keep this unsubmitted review comment")
+  await expect(mode.getByRole("button", { name: "Code", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await mode.getByRole("button", { name: "Preview", exact: true }).click()
+  await expect(page.getByText("Current workspace contents", { exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Current workspace document", exact: true })).toBeVisible()
+  await expect(mode.getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await expect
+    .poll(() =>
+      mode.evaluate((group) => {
+        const parent = group.closest('[data-slot="session-review-v2-preview"]')
+        const viewport = parent?.getBoundingClientRect()
+        const toolbar = parent?.querySelector('[data-slot="session-review-v2-toolbar"]')
+        const row = group.closest(".review-file-view-toolbar")?.getBoundingClientRect()
+
+        if (!viewport || !toolbar || !row) return undefined
+
+        const bounds = toolbar.getBoundingClientRect()
+        const buttons = Array.from(toolbar.querySelectorAll("button")).map((item) => item.getBoundingClientRect())
+
+        return {
+          clipped: Math.max(0, viewport.left - group.getBoundingClientRect().left),
+          overlap: Math.max(0, bounds.bottom - row.top, ...buttons.map((button) => button.bottom - row.top)),
+          outside: Math.max(
+            0,
+            ...buttons.flatMap((button) => [
+              bounds.left - button.left,
+              button.right - bounds.right,
+              bounds.top - button.top,
+              button.bottom - bounds.bottom,
+            ]),
+          ),
+        }
+      }),
+    )
+    .toEqual({ clipped: 0, overlap: 0, outside: 0 })
+  await expect
+    .poll(() =>
+      mode.evaluate((group) => {
+        const selected = group.querySelector('[aria-pressed="true"]')?.getBoundingClientRect()
+        const indicator = group.querySelector('[data-slot="segmented-control-v2-indicator"]')?.getBoundingClientRect()
+
+        return selected && indicator ? Math.abs(selected.left - indicator.left) : Infinity
+      }),
+    )
+    .toBeLessThan(1)
+  await expect(diff).toBeHidden()
+  await mode.getByRole("button", { name: "Code", exact: true }).click()
+  await expect(diff).toBeVisible()
+  expect(await original?.evaluate((element) => element.isConnected)).toBe(true)
+  await expect(draft).toHaveValue("Keep this unsubmitted review comment")
+  await expect(diff.locator('[data-line][data-line-type="change-addition"]')).toContainText(
+    "export const value = 'after'",
+  )
+  expect(reads).toEqual(["README.md"])
+})
+
+test("Git previews media, HTML and honest fallbacks on narrow screens", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7x8AAAAASUVORK5CYII="
+
+  // A 16 × 16 VP8 frame generated with Chromium's MediaRecorder; no network media dependency.
+  const video =
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAAAFJEU2bdLlNu4tTq4QVSalmU6yBbk27i1OrhBZUrmtTrIGTTbuLU6uEH0O2dVOsgcFNu4xTq4QcU7trU6yCATfsrgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBEiYQ/gAAATYCGQ2hyb21lV0GGQ2hyb21lFlSua6mup9eBAXPFh8eTiEpo3o+DgQFV7oEBhoVWX1ZQOOCKsIEQuoEQU8CBAR9DtnUBAAAAAAAAaueBAKDlobuBAAAA8AIAnQEqEAAQAADHCIWFiJmEiAUCAnWqA/gD+gINTbYA/uAlf/gTBLeI/+BO//KexxX0f+UCAHWhpaaj7oEBpZ4QAgCdASoQABAABIcIhYWImYSIGAIADA1gAP72pQAcU7trjbuLs4EAt4b3gQHxgcE="
+
+  const paths = [
+    "src/image.png",
+    "src/demo.webm",
+    "src/view.html",
+    "src/unknown.bin",
+    "src/missing.md",
+    "src/deleted.md",
+  ]
+
+  const reads: string[] = []
+  let missing = true
+
+  const fixture = await workspace(
+    page,
+    paths.map((path) => ({
+      path,
+      index: ".",
+      worktree: path === "src/deleted.md" ? "D" : "M",
+      conflicted: false,
+      untracked: false,
+    })),
+    [fileDiff("src/alpha.ts")],
+    (path) => {
+      reads.push(path)
+
+      if (path.endsWith("image.png")) return { encoding: "base64", content: image }
+
+      if (path.endsWith("demo.webm")) return { encoding: "base64", content: video }
+
+      if (path.endsWith("view.html"))
+        return "<!doctype html><title>Workspace HTML</title><h1>Current workspace HTML</h1>"
+
+      if (path.endsWith("unknown.bin")) return { encoding: "base64", content: "AQAC" }
+
+      if (missing) return { status: 404, body: new MockNotFound({ message: "Fixture preview file missing" }) }
+
+      return "# Preview recovered\n"
+    },
+  )
+
+  await page.getByRole("button", { name: "Open Git workspace" }).click()
+  const drawer = page.getByRole("dialog", { name: "Git workspace" })
+  await expect(drawer.getByRole("button", { name: "Preview src/deleted.md", exact: true })).toBeDisabled()
+  const preview = drawer.getByRole("region", { name: "File preview", exact: true })
+  await drawer.getByRole("button", { name: "Preview src/image.png", exact: true }).click()
+  await expect(preview.locator("img")).toBeVisible()
+  await expect(preview.locator("img")).toHaveJSProperty("naturalWidth", 1)
+  await expect(drawer.getByText("Current workspace contents", { exact: true })).toBeVisible()
+  const imageURL = await preview.locator("img").getAttribute("src")
+  await drawer.getByRole("button", { name: "Back to changes", exact: true }).click()
+  expect(
+    await page.evaluate(
+      (src) =>
+        fetch(src ?? "").then(
+          () => false,
+          () => true,
+        ),
+      imageURL,
+    ),
+  ).toBe(true)
+
+  await drawer.getByRole("button", { name: "Preview src/demo.webm", exact: true }).click()
+  const player = preview.locator("video")
+  await expect(player).toBeVisible()
+  await expect(player).toHaveJSProperty("videoWidth", 16)
+  await expect(player).toHaveJSProperty("controls", true)
+  await drawer.getByRole("button", { name: "Back to changes", exact: true }).click()
+  await expect(player).toHaveCount(0)
+
+  await drawer.getByRole("button", { name: "Preview src/view.html", exact: true }).click()
+  await expect(
+    preview.frameLocator("iframe").getByRole("heading", { name: "Current workspace HTML", exact: true }),
+  ).toBeVisible()
+  await expect(preview.locator("iframe")).not.toHaveAttribute("sandbox", /allow-same-origin/)
+  await drawer.getByRole("button", { name: "Back to changes", exact: true }).click()
+  await drawer.getByRole("button", { name: "Preview src/unknown.bin", exact: true }).click()
+  await expect(preview.getByText("Binary file · 3 bytes", { exact: true })).toBeVisible()
+  await expect(preview.locator("img,video,iframe,diffs-container")).toHaveCount(0)
+  await drawer.getByRole("button", { name: "Back to changes", exact: true }).click()
+  await drawer.getByRole("button", { name: "Preview src/missing.md", exact: true }).click()
+  await expect(preview.getByRole("alert")).toHaveText("Could not load the file preview.")
+  missing = false
+  await preview.getByRole("button", { name: "Retry preview", exact: true }).click()
+  await expect(preview.getByRole("heading", { name: "Preview recovered", exact: true })).toBeVisible()
+  expect(reads).not.toContain("src/deleted.md")
+  expect(fixture.mutations()).toEqual([])
+})
+
+test("Review discards a pending Preview when routing to another workspace", async ({ page }) => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<string>()
+  let reads = 0
+
+  const fixture = await openSession(page, {
+    name: "PreviewRouting",
+    locationProject: (directory) => ({ directory, canonical: directory }),
+    sessions: [
+      { id: "ses_preview_a", title: "Preview Alpha", directory: "C:/OpenCode/PreviewAlpha" },
+      { id: "ses_preview_b", title: "Preview Beta", directory: "C:/OpenCode/PreviewBeta" },
+    ],
+    seed: { panes: { ses_preview_a: { review: true }, ses_preview_b: { review: true } } },
+    vcsDiff: [fileDiff("README.md")],
+    fileContent: () => {
+      reads++
+
+      if (reads !== 1) return "# Beta workspace preview\n"
+      started.resolve()
+
+      return release.promise
+    },
+  })
+
+  const mode = page.getByRole("group", { name: "File view", exact: true })
+  await mode.getByRole("button", { name: "Preview", exact: true }).click()
+  await started.promise
+  await expect(page.getByRole("region", { name: "File preview", exact: true }).getByRole("status")).toHaveText(
+    "Loading",
+  )
+  await selectSession(page, fixture.sessions[1]!)
+  await expect(mode.getByRole("button", { name: "Code", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await mode.getByRole("button", { name: "Preview", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Beta workspace preview", exact: true })).toBeVisible()
+
+  const response = page.waitForResponse((item) => {
+    const url = new URL(item.url())
+
+    return (
+      url.pathname.endsWith("/api/fs/read/README.md") &&
+      url.searchParams.get("location[directory]") === "C:/OpenCode/PreviewAlpha"
+    )
+  })
+
+  release.resolve("# Stale Alpha preview\n")
+  expect((await response).status()).toBe(200)
+  await expect(page.getByRole("heading", { name: "Beta workspace preview", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Stale Alpha preview", exact: true })).toHaveCount(0)
+  expect(reads).toBe(2)
+})
+
+test("Git Preview resolves literal repository paths from a nested session", async ({ page }) => {
+  const reads: { path: string; directory: string | null }[] = []
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+
+    if (url.pathname.startsWith("/api/fs/read/"))
+      reads.push({
+        path: decodeURIComponent(url.pathname.slice(13)),
+        directory: url.searchParams.get("location[directory]"),
+      })
+  })
+  const paths = ["assets/chart#draft.png", "assets/chart%20draft.png"]
+
+  const fixture = await workspace(
+    page,
+    paths.map((path) => ({ path, index: ".", worktree: "M", conflicted: false, untracked: false })),
+    [fileDiff("packages/app/README.md")],
+    (path) =>
+      path.endsWith(".md")
+        ? "# Nested workspace preview\n"
+        : {
+            encoding: "base64",
+            content: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7x8AAAAASUVORK5CYII=",
+          },
+    {
+      directory: "C:/OpenCode/PreviewRepo",
+      project: {
+        worktree: "C:/OpenCode/MainRepo",
+        canonical: "C:/OpenCode/MainRepo",
+        sandboxes: ["C:/OpenCode/PreviewRepo"],
+      },
+      sessions: [
+        { id: "ses_preview_nested", title: "Nested Preview", directory: "C:/OpenCode/PreviewRepo/packages/app" },
+      ],
+    },
+  )
+
+  fixture.state.status = { ...fixture.state.status, root: "C:/OpenCode/PreviewRepo" }
+  await page.getByRole("button", { name: "Open Git workspace" }).click()
+  const drawer = page.getByRole("dialog", { name: "Git workspace" })
+
+  for (const path of paths) {
+    await drawer.getByRole("button", { name: `Preview ${path}`, exact: true }).click()
+    await expect
+      .poll(() => reads.at(-1))
+      .toEqual({ path: path.slice("assets/".length), directory: "C:/OpenCode/PreviewRepo/assets/" })
+    await expect(drawer.getByRole("region", { name: "File preview", exact: true }).locator("img")).toHaveJSProperty(
+      "naturalWidth",
+      1,
+    )
+    await drawer.getByRole("button", { name: "Back to changes", exact: true }).click()
+  }
+
+  await drawer.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(drawer).toBeHidden()
+  await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("README.md")
+  await page
+    .getByRole("group", { name: "File view", exact: true })
+    .getByRole("button", { name: "Preview", exact: true })
+    .click()
+  await expect
+    .poll(() => reads.at(-1))
+    .toEqual({ path: "README.md", directory: "C:/OpenCode/PreviewRepo/packages/app" })
+  await expect(page.getByRole("heading", { name: "Nested workspace preview", exact: true })).toBeVisible()
+  expect(reads).toHaveLength(3)
+})

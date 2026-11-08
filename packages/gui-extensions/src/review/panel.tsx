@@ -11,6 +11,7 @@ import {
 } from "@opencode/session-ui/v2/session-review-v2"
 import { SessionReviewFilePreviewV2 } from "@opencode/session-ui/v2/session-review-file-preview-v2"
 import { DiffChanges } from "@opencode/ui/diff-changes"
+import { Button } from "@opencode/ui/button"
 import type {
   SessionReviewComment,
   SessionReviewCommentActions,
@@ -33,6 +34,7 @@ import {
 import type { ReviewModel } from "./model"
 import { ReviewPanelEmpty, ReviewTitle } from "./parts"
 import { GitWorkspaceButton } from "./git-toolbar"
+import { ReviewFileView } from "./preview"
 import appearance from "./appearance.css?inline"
 
 type ReviewPanelState = {
@@ -55,8 +57,12 @@ type ReviewPanelProps = {
   kinds: ReturnType<typeof reviewDiffKinds>
   diffsReady: boolean
   diffVersion?: number
-  loadDiff?: (path: string, version?: number) => Promise<RenderDiff | undefined>
+  loadDiff?: (path: string, version?: number, force?: boolean) => Promise<RenderDiff | undefined>
   readFile: ReviewModel["readFile"]
+  /** Only current workspace reviews may read workspace contents for Preview. Historical diffs leave this off. */
+  workspacePreview?: boolean
+  /** The active checkout root; Preview waits while location metadata is unavailable. */
+  workspaceRoot?: string
   activeFile?: string
   onSelectFile: (path: string) => void
   diffStyle: SessionReviewDiffStyle
@@ -104,6 +110,8 @@ export default function ReviewPanelContent(props: {
       diffVersion={props.review.diffVersion()}
       loadDiff={props.review.loadDiff}
       readFile={props.review.readFile}
+      workspacePreview
+      workspaceRoot={props.review.workspaceRoot()}
       activeFile={props.review.activeFile()}
       onSelectFile={props.review.focusFile}
       diffStyle={props.diffStyle}
@@ -175,24 +183,38 @@ export function ReviewPanel(props: ReviewPanelProps) {
 
     if (!diff || !load || !reviewDiffNeedsLoad(diff)) return undefined
 
-    return { diff, load, version: props.diffVersion }
+    return { diff, load, version: props.diffVersion, visit: props.session.visit, directory: props.session.directory }
   })
 
-  const [loadedDiff] = createResource(detailSource, async ({ diff, load, version }) => {
-    const value = await load(diff.file, version)
+  const [loadedDiff, { refetch }] = createResource(
+    detailSource,
+    async (
+      source,
+      info,
+    ): Promise<{ source: NonNullable<ReturnType<typeof detailSource>>; value: RenderDiff } | undefined> => {
+      const value = await source.load(source.diff.file, source.version, info.refetching === true)
 
-    if (value?.file !== diff.file) return undefined
+      if (value?.file !== source.diff.file) return undefined
 
-    return { source: diff, version, value }
-  })
+      return { source, value }
+    },
+  )
 
   const activeItem = createMemo(() => {
     const source = sourceActiveItem()
 
     if (loadedDiff.state !== "ready") return source
-    const loaded = loadedDiff()
+    const loaded = loadedDiff.latest
 
-    if (loaded && loaded.source === source && loaded.version === props.diffVersion) return loaded.value
+    if (
+      loaded &&
+      loaded.source.diff === source &&
+      loaded.source.version === props.diffVersion &&
+      loaded.source.visit === props.session.visit &&
+      loaded.source.directory === props.session.directory
+    ) {
+      return loaded.value
+    }
 
     return source
   })
@@ -247,20 +269,53 @@ export function ReviewPanel(props: ReviewPanelProps) {
             {(file) => (
               <Show when={activeItem()}>
                 {(diff) => (
-                  <SessionReviewFilePreviewV2
-                    file={file}
-                    diff={diff()}
-                    diffStyle={props.diffStyle}
-                    expandMode={props.state.expandMode()}
-                    readFile={props.readFile}
-                    onLineComment={props.onLineComment}
-                    onLineCommentUpdate={props.onLineCommentUpdate}
-                    onLineCommentDelete={props.onLineCommentDelete}
-                    lineCommentActions={props.lineCommentActions}
-                    comments={props.comments}
-                    focusedComment={props.focusedComment}
-                    onFocusedCommentChange={props.onFocusedCommentChange}
-                  />
+                  <ReviewFileView
+                    screen={props.screen}
+                    session={props.session}
+                    path={file}
+                    revision={props.diffVersion}
+                    workspace={props.workspacePreview}
+                    root={props.workspaceRoot}
+                    deleted={diff().status === "deleted"}
+                    focusedComment={props.focusedComment?.file === file ? props.focusedComment : undefined}
+                  >
+                    <SessionReviewFilePreviewV2
+                      file={file}
+                      diff={diff()}
+                      diffStyle={props.diffStyle}
+                      expandMode={props.state.expandMode()}
+                      readFile={props.readFile}
+                      onLineComment={props.onLineComment}
+                      onLineCommentUpdate={props.onLineCommentUpdate}
+                      onLineCommentDelete={props.onLineCommentDelete}
+                      lineCommentActions={props.lineCommentActions}
+                      comments={props.comments}
+                      focusedComment={props.focusedComment}
+                      onFocusedCommentChange={props.onFocusedCommentChange}
+                      fallback={
+                        <div
+                          class="flex flex-col items-start gap-3 px-4 py-6 text-12-regular text-text-weak"
+                          role="status"
+                        >
+                          <Show
+                            when={detailSource() && loadedDiff.loading}
+                            fallback={
+                              <>
+                                <span>{ctx.t("diff.unavailable")}</span>
+                                <Show when={props.loadDiff}>
+                                  <Button size="small" onClick={() => void refetch(true)}>
+                                    {ctx.t("diff.retry")}
+                                  </Button>
+                                </Show>
+                              </>
+                            }
+                          >
+                            {ctx.t("diff.loading")}
+                          </Show>
+                        </div>
+                      }
+                    />
+                  </ReviewFileView>
                 )}
               </Show>
             )}

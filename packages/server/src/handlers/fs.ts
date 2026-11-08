@@ -1,6 +1,11 @@
 import { FileSystem } from "@opencode/core/filesystem"
 import { RelativePath } from "@opencode/core/schema"
-import { FileNotFoundError } from "@opencode/protocol/errors"
+import {
+  ConflictError,
+  FileNotFoundError,
+  InvalidRequestError,
+  ServiceUnavailableError,
+} from "@opencode/protocol/errors"
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -51,6 +56,38 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
             return yield* fs.write({ path: ctx.query.path, data: ctx.payload })
+          }),
+        ),
+      )
+      .handle("fs.mkdir", (ctx) =>
+        response(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.Service
+            return yield* fs.mkdir(ctx.payload).pipe(
+              Effect.mapError((error) => {
+                if (error.reason === "invalid-name")
+                  return new InvalidRequestError({
+                    message: "Enter a single folder name without path separators.",
+                    field: "name",
+                  })
+                if (error.reason === "invalid-parent")
+                  return new InvalidRequestError({ message: "The parent path must be a directory.", field: "path" })
+                if (error.reason === "exists")
+                  return new ConflictError({
+                    message: "A file or folder with this name already exists.",
+                    resource: error.path,
+                  })
+                if (error.reason === "not-found")
+                  return new FileNotFoundError({
+                    message: "The parent directory no longer exists.",
+                    path: ctx.payload.path,
+                  })
+                return new ServiceUnavailableError({
+                  message: "Unable to create this folder. Check the name and permissions, then try again.",
+                  service: "filesystem",
+                })
+              }),
+            )
           }),
         ),
       )

@@ -37,6 +37,7 @@ const Query = Schema.Struct({
   query: Schema.optional(Schema.String),
   type: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),
+  context: Schema.optional(Schema.NumberFromString),
 })
 
 const SessionParams = { sessionID: Schema.String }
@@ -226,6 +227,14 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(HttpApiEndpoint.get("fsFind", "/api/fs/find", { query: Query, success: Json }))
   .add(
+    HttpApiEndpoint.post("fsMkdir", "/api/experimental/fs/mkdir", {
+      query: Query,
+      payload: Schema.Struct({ path: Schema.String, name: Schema.String }),
+      success: Json,
+      error: Unsupported,
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("fsWrite", "/api/experimental/fs/write", {
       payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       success: Json,
@@ -297,6 +306,13 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(HttpApiEndpoint.post("sessionCreate", "/api/session", { payload: JsonPayload, success: Json }))
   .add(HttpApiEndpoint.get("sessionActive", "/api/session/active", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("sessionDiff", "/api/session/:sessionID/diff", {
+      params: SessionParams,
+      query: Query,
+      success: Json,
+    }),
+  )
   .add(
     HttpApiEndpoint.get("sessionGet", "/api/session/:sessionID", {
       params: SessionParams,

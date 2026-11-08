@@ -30,6 +30,7 @@ describe("Provider", () => {
         apiKey: "secret",
         reasoningEffort: "high",
         chunkTimeout: 1000,
+        fetchVerbose: true,
         compaction: { type: "native" },
         transport: "websocket",
       }),
@@ -44,6 +45,7 @@ describe("Provider", () => {
       Provider.modelSettings({
         timeout: 60_000,
         chunkTimeout: 30_000,
+        fetchVerbose: true,
         transport: "websocket",
         compaction: { type: "native" },
         reasoningEffort: "high",

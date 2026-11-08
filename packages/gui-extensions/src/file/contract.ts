@@ -34,6 +34,24 @@ export interface FileTree {
 
 export const FileTree = Contract.define<FileTree, "file.tree">("file.tree")
 
+export interface FilePreviewProps {
+  /** The session screen whose current workspace file is read. */
+  readonly screen: SessionScreen
+  readonly session: MountedSession
+  /** Literal workspace-relative or absolute file path, never a URL. Previews current contents, never a Git revision. */
+  readonly path: string
+  /** Reloads the preview when its caller refreshes the workspace changes. */
+  readonly revision?: number
+}
+
+/** The file extension's media and document viewer, without a second source editor. */
+export interface FilePreview {
+  /** Loads current workspace contents; missing, unreadable and unsupported files show an explicit fallback. */
+  View(props: FilePreviewProps): JSX.Element
+}
+
+export const FilePreview = Contract.define<FilePreview, "file.preview">("file.preview")
+
 export interface OpenInAppProps {
   /** The session screen whose workspace opens. */
   readonly screen: SessionScreen

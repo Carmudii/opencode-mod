@@ -171,6 +171,7 @@ it.effect("projects request settings, headers, and body overlays", () =>
       thinkingConfig: { thinkingBudget: 1024 },
       compaction: { type: "native" },
       transport: "websocket",
+      fetchVerbose: true,
     })
     const resolved = yield* aisdk.model({
       ...input,
@@ -195,6 +196,7 @@ it.effect("projects request settings, headers, and body overlays", () =>
     expect(body).toEqual({ safety_setting: "strict" })
     expect(options).not.toHaveProperty("compaction")
     expect(options).not.toHaveProperty("transport")
+    expect(options).not.toHaveProperty("fetchVerbose")
   }),
 )
 
@@ -561,11 +563,19 @@ it.effect("normalizes file data across AI SDK prompt parts", () =>
           Message.user([
             { type: "media", media: Media.bytes(bytes, "image/png"), filename: "bytes.png" },
             { type: "media", media: Media.base64("AAAA", "image/png"), filename: "base64.png" },
-            { type: "media", media: Media.fromDataUrl("data:image/png;charset=utf-8;base64,AQID"), filename: "inline.png" },
+            {
+              type: "media",
+              media: Media.fromDataUrl("data:image/png;charset=utf-8;base64,AQID"),
+              filename: "inline.png",
+            },
             { type: "media", media: Media.url("https://example.com/image.png", { mediaType: "image/png" }) },
             { type: "media", media: Media.base64("s3://bucket/image.png", "image/png") },
           ]),
-          Message.assistant({ type: "media", media: Media.url("http://example.com/document.pdf", { mediaType: "application/pdf" }), filename: "document.pdf" }),
+          Message.assistant({
+            type: "media",
+            media: Media.url("http://example.com/document.pdf", { mediaType: "application/pdf" }),
+            filename: "document.pdf",
+          }),
           Message.tool({
             id: "call_1",
             name: "screenshot",
@@ -860,15 +870,94 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
     expect(sent[0]?.headers.get("x-hook")).toBe("applied")
     expect(sent[0]?.headers.get("authorization")).toBe("Bearer test")
     expect(JSON.parse(sent[0]?.body ?? "")).toMatchObject({ model: "api-model" })
-    expect(seen).toEqual([
-      "POST https://example.test/v1/chat/completions",
-      sent[0]?.body,
-      sent[0]?.body,
-      "status 200",
-    ])
+    expect(seen).toEqual(["POST https://example.test/v1/chat/completions", sent[0]?.body, sent[0]?.body, "status 200"])
     expect(response.events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["rewritten"])
   }),
 )
+
+for (const outcome of ["complete", "error", "cancel", "cancel before read"] as const) {
+  it.effect(`keeps AI SDK middleware response reads demand-driven (${outcome})`, () =>
+    Effect.gen(function* () {
+      const aisdk = yield* AISDK.Service
+      const first = new TextEncoder().encode("first").subarray(1)
+      const second = new TextEncoder().encode("second")
+      const failure = Object.assign(new Error("fixture reset"), { code: "ECONNRESET" })
+      const sent: Array<{ method: string | undefined; body: string }> = []
+      let reads = 0
+      let cancelled = false
+      yield* aisdk.hook.sdk((event) => {
+        const request: typeof fetch = event.options.fetch
+        event.sdk = {
+          languageModel: () => ({
+            ...streamModel([]),
+            async doStream(options: Parameters<LanguageModelV3["doStream"]>[0]) {
+              const response = await request("https://example.test/v1/chat/completions", {
+                method: "POST",
+                body: '{"fixture":"é"}',
+                signal: options.abortSignal,
+              })
+              if (!response.body) throw new Error("Expected response body")
+              const reader = response.body.getReader()
+              try {
+                await Promise.resolve()
+                expect(reads).toBe(0)
+                if (outcome === "cancel before read") return streamModel([]).doStream(options)
+                expect(await reader.read()).toEqual({ done: false, value: first })
+                await Promise.resolve()
+                expect(reads).toBe(1)
+                if (outcome === "error") {
+                  await expect(reader.read()).rejects.toMatchObject({ reason: { cause: failure } })
+                  expect(reads).toBe(2)
+                }
+                if (outcome === "complete") {
+                  expect(await reader.read()).toEqual({ done: false, value: second })
+                  await Promise.resolve()
+                  expect(reads).toBe(2)
+                  expect(await reader.read()).toEqual({ done: true, value: undefined })
+                  expect(reads).toBe(3)
+                }
+                return streamModel([]).doStream(options)
+              } finally {
+                await reader.cancel().catch(() => {})
+              }
+            },
+          }),
+        }
+      })
+      const resolved = yield* aisdk.model(
+        model("test-ai-sdk", {
+          headerTimeout: false,
+          chunkTimeout: false,
+          fetch: async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            sent.push({ method: init?.method, body: await new Response(init?.body).text() })
+            return new Response(
+              new ReadableStream<Uint8Array>(
+                {
+                  pull(controller) {
+                    reads++
+                    if (reads === 1) return controller.enqueue(first)
+                    if (outcome === "error") return controller.error(failure)
+                    if (reads === 2) return controller.enqueue(second)
+                    controller.close()
+                  },
+                  cancel() {
+                    cancelled = true
+                  },
+                },
+                { highWaterMark: 0 },
+              ),
+            )
+          },
+        }),
+      )
+      yield* LLMClient.stream(LLM.request({ model: resolved, prompt: "Hello" }), {
+        http: (request, handler) => handler(request),
+      }).pipe(Stream.runDrain, Effect.provide(client))
+      expect(sent).toEqual([{ method: "POST", body: '{"fixture":"é"}' }])
+      if (outcome === "cancel" || outcome === "cancel before read") expect(cancelled).toBeTrue()
+    }),
+  )
+}
 
 it.effect("sends AI SDK requests directly when no HTTP hook middleware is attached", () =>
   Effect.gen(function* () {

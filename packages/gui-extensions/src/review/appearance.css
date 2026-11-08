@@ -8,6 +8,24 @@
   overflow: hidden;
 }
 
+/* Focusing a wide comment must not scroll the shared toolbar and preview behind the file tree. */
+.review-surface [data-slot="session-review-v2-preview"] {
+  overflow: clip;
+}
+
+.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-toolbar"] {
+  height: auto;
+  min-height: 48px;
+  flex-wrap: wrap;
+  padding-block: 8px;
+}
+
+.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-toolbar-group"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
 .review-surface [data-slot="session-review-v2-file-header"] {
   min-height: 36px;
   margin: 8px 8px 0;
@@ -26,7 +44,7 @@
   order: 2;
 }
 
-.review-surface [data-slot="session-review-v2-file-path"] {
+.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-file-path"] {
   order: 1;
   flex: 0 1 auto;
   min-width: 0;
@@ -93,4 +111,38 @@
 
 .review-empty-tools:empty {
   display: none;
+}
+
+.review-file-view,
+.review-code-view,
+.review-workspace-preview {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.review-code-view[hidden] {
+  display: none;
+}
+
+.review-file-view-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+
+.review-file-view-toolbar [data-slot="segmented-control-v2"] {
+  width: auto;
+}
+
+.review-file-view-toolbar [data-slot="segmented-control-v2-item"] {
+  flex: 0 0 auto;
+  padding: 0 14px;
 }

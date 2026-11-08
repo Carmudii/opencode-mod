@@ -7,7 +7,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Location } from "./location.js"
 import { AbsolutePath, PositiveInt, RelativePath } from "./schema.js"
 import { FileSystemSearch } from "./filesystem/search.js"
-import { Entry, FileSystem, FindInput, Write } from "@opencode/schema/filesystem"
+import { Directory, Entry, FileSystem, FindInput, MkdirInput, Write } from "@opencode/schema/filesystem"
 export { Entry, Match, Submatch } from "@opencode/schema/filesystem"
 
 export const ReadInput = Schema.Struct({
@@ -25,6 +25,14 @@ export type WriteInput = typeof WriteInput.Type
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("FileSystem.NotFoundError", {
   path: RelativePath,
 }) {}
+
+export class DirectoryCreateError extends Schema.TaggedError<DirectoryCreateError>()(
+  "FileSystem.DirectoryCreateError",
+  {
+    path: AbsolutePath,
+    reason: Schema.Literals(["invalid-name", "invalid-parent", "exists", "not-found", "unavailable"]),
+  },
+) {}
 
 export class DirectoryNotFoundError extends Schema.TaggedError<DirectoryNotFoundError>()(
   "FileSystem.DirectoryNotFoundError",
@@ -104,6 +112,8 @@ export interface Interface {
   readonly find: (input: FindInput) => Effect.Effect<Entry[]>
   /** Writes a file at an absolute path or one relative to the location; not confined to it. */
   readonly write: (input: WriteInput) => Effect.Effect<Write>
+  /** Creates one child directory without replacing existing entries or creating parents. */
+  readonly mkdir: (input: MkdirInput) => Effect.Effect<Directory, DirectoryCreateError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem") {}
@@ -206,6 +216,28 @@ const baseLayer = Layer.effect(
         const target = path.resolve(location.directory, input.path)
         yield* fs.writeWithDirs(target, input.data).pipe(Effect.orDie)
         return Write.make({ path: AbsolutePath.make(target) })
+      }),
+      mkdir: Effect.fn("FileSystem.mkdir")(function* (input) {
+        const parent = AbsolutePath.make(path.resolve(location.directory, input.path))
+        const name = input.name.trim()
+        if (!name || name === "." || name === ".." || /[/\\]/.test(input.name) || input.name.includes("\u0000"))
+          return yield* new DirectoryCreateError({ path: parent, reason: "invalid-name" })
+        const target = AbsolutePath.make(path.join(parent, input.name))
+        const failure = (cause: PlatformError.PlatformError) =>
+          new DirectoryCreateError({
+            path: target,
+            reason:
+              cause.reason._tag === "AlreadyExists"
+                ? "exists"
+                : cause.reason._tag === "NotFound"
+                  ? "not-found"
+                  : "unavailable",
+          })
+        const info = yield* fs.stat(parent).pipe(Effect.mapError(failure))
+        if (info.type !== "Directory")
+          return yield* new DirectoryCreateError({ path: parent, reason: "invalid-parent" })
+        yield* fs.makeDirectory(target).pipe(Effect.mapError(failure))
+        return Directory.make({ path: target })
       }),
     })
   }),

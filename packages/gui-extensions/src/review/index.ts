@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { FileTree, OpenInApp } from "../file/contract"
+import { FilePreview, FileTree, OpenInApp } from "../file/contract"
 import { Extension, Store } from "../sdk"
 import { Changes } from "./contract"
 import en from "./i18n/en"
@@ -21,7 +21,7 @@ export default Extension.define({
   provides: { changes: Changes },
   // The changed files list in the file browser's tree; without it the list stays empty. The toolbar also shows the
   // file extension's "Open in" button.
-  uses: { tree: FileTree, openIn: OpenInApp },
+  uses: { tree: FileTree, openIn: OpenInApp, preview: FilePreview },
   stores: {
     diff: Store.global(
       DiffState,

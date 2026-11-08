@@ -32,7 +32,7 @@ import {
 } from "@opencode/ai"
 import { Auth, Endpoint, RequestExecutor, type AnyRoute, type HttpMiddleware } from "@opencode/ai/route"
 import { ProviderShared } from "@opencode/ai/protocols/shared"
-import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Pull, Schema, Scope, Stream } from "effect"
 import { makeParser } from "effect/encoding/Sse"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
@@ -133,6 +133,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string) {
   delete options.chunkTimeout
   delete options.compaction
   delete options.transport
+  delete options.fetchVerbose
   options.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const opts = { ...(init ?? {}) }
     // A plain AbortSignal.timeout would keep running into the body stream, so the header limit uses
@@ -216,12 +217,52 @@ function throughMiddleware(
       )
       const stream = [204, 205, 304].includes(response.status)
         ? null
-        : yield* Stream.toReadableStreamEffect(response.stream)
+        : yield* readableResponse(response.stream, store.context)
       return new Response(stream, { status: response.status, headers: response.headers })
     }),
     { signal: init.signal ?? undefined },
   )
 }
+
+// The default Effect/Web Stream bridge reads ahead in start(). Fetch middleware
+// must acquire cleanup now but pull bytes only when the SDK requests them.
+const readableResponse = Effect.fn(function* <E>(
+  source: Stream.Stream<Uint8Array, E>,
+  context: Context.Context<never>,
+) {
+  const scope = yield* Scope.make()
+  const pull = yield* Stream.toPull(source).pipe(Scope.provide(scope))
+  const runPromise = Effect.runPromiseWith(context)
+  const runFork = Effect.runForkWith(context)
+  let interrupt = Effect.void
+  let closing: Promise<void> | undefined
+  const close = (exit: Exit.Exit<unknown, unknown>) =>
+    (closing ??= runPromise(Effect.andThen(interrupt, Scope.close(scope, exit))))
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (closing) return
+        const fiber = runFork(pull)
+        interrupt = Fiber.interrupt(fiber)
+        const exit = await runPromise(Fiber.await(fiber))
+        if (closing) return
+        if (Exit.isSuccess(exit)) {
+          for (const chunk of exit.value) controller.enqueue(chunk)
+          return
+        }
+        if (Pull.isDoneCause(exit.cause)) {
+          await close(Exit.void)
+          controller.close()
+          return
+        }
+        await close(exit)
+        controller.error(Cause.squash(exit.cause))
+      },
+      cancel: () => close(Exit.void),
+    },
+    { highWaterMark: 0 },
+  )
+})
 
 const HEADER_TIMEOUT_MESSAGE = "Response headers timed out"
 
@@ -464,6 +505,7 @@ function requestSettings(settings: Readonly<Record<string, unknown>> | undefined
           "chunkTimeout",
           "compaction",
           "fetch",
+          "fetchVerbose",
           "headerTimeout",
           "timeout",
           "transport",

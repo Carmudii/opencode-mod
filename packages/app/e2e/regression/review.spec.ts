@@ -9,6 +9,102 @@ import { expectSessionTitle } from "../utils/waits"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
+test("review recovers a selected file omitted from an oversized Git diff", async ({ page }) => {
+  const file = "src/CashDiaryListResponse.swift"
+
+  const detail = {
+    ...fileDiff(file, { additions: 17, deletions: 0, status: "added" }),
+    patch: `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,17 @@\n${Array.from({ length: 17 }, (_, index) => `+let value${index} = ${index}\n`).join("")}`,
+  }
+
+  const requests: string[] = []
+  await openSession(page, {
+    name: "ReviewOversized",
+    vcsDiff: ({ path }) => {
+      if (path) requests.push(path)
+
+      return path === file ? [detail] : [{ ...detail, patch: "" }]
+    },
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  const panel = page.locator("#review-panel")
+  await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("CashDiaryListResponse.swift")
+  await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toHaveCount(17)
+  await expect(panel.locator("diffs-container")).toContainText("let value16 = 16")
+  expect(requests).toContain(file)
+})
+
+test("review keeps the file header while loading and retries an unavailable diff", async ({ page }) => {
+  const file = "src/[cash]#%.swift"
+  const detail = fileDiff(file)
+  const arrived = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const requests: string[] = []
+  let available = false
+  await openSession(page, {
+    name: "ReviewUnavailable",
+    vcsDiff: async ({ path, context, directory }) => {
+      if (path || context !== undefined || directory !== "C:/OpenCode/ReviewUnavailable") {
+        requests.push(path ?? directory)
+        arrived.resolve()
+        await release.promise
+
+        if (available) return [detail]
+      }
+
+      return [{ ...detail, patch: "" }]
+    },
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await arrived.promise
+  const panel = page.locator("#review-panel")
+
+  try {
+    await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("[cash]#%.swift")
+    await expect(panel.getByText("Loading diff…", { exact: true })).toBeVisible()
+  } finally {
+    release.resolve()
+  }
+
+  await expect(panel.getByText("This diff could not be loaded.", { exact: true })).toBeVisible()
+  const before = requests.length
+  available = true
+  await panel.getByRole("button", { name: "Retry", exact: true }).click()
+  await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
+    "export const value = 'after'",
+  )
+  expect(requests.length).toBeGreaterThan(before)
+  await expect(panel.getByText("This diff could not be loaded.", { exact: true })).toHaveCount(0)
+})
+
+test("review shares bounded last-turn diffs across selected files", async ({ page }) => {
+  const diffs = [fileDiff("src/alpha.ts"), fileDiff("src/beta.ts")]
+  const requests: number[] = []
+  await openSession(page, {
+    name: "ReviewSharedTurn",
+    vcsDiff: diffs,
+    sessionDiff: ({ context }) => {
+      if (context !== undefined) requests.push(context)
+
+      return context === 3 ? diffs : diffs.map((diff) => ({ ...diff, patch: "" }))
+    },
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await page.getByRole("button", { name: "Git changes", exact: true }).click()
+  await page.getByRole("option", { name: "Last turn changes", exact: true }).click()
+  const panel = page.locator("#review-panel")
+
+  for (const name of ["alpha.ts", "beta.ts"]) {
+    await panel.getByRole("button", { name, exact: true }).click()
+    await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(name)
+    await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
+      "export const value = 'after'",
+    )
+  }
+
+  expect(requests).toEqual([3])
+})
+
 for (const view of ["desktop", "mobile"] as const) {
   test(`offers Git initialization for a project without VCS (${view})`, async ({ page }) => {
     if (view === "mobile") await page.setViewportSize({ width: 390, height: 844 })
@@ -99,6 +195,7 @@ test("a rejected Git init releases its session's button without showing an error
     ],
     seed: { panes: { ses_init_failure_a: { review: true }, ses_init_failure_b: { review: true } } },
   })
+
   const request = await holdRoute(page, (url) => url.pathname === "/api/vcs/init", { method: "POST" })
   const init = page.locator("#review-panel").getByRole("button", { name: "Create Git repository", exact: true })
   await init.click()

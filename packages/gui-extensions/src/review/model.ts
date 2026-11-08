@@ -18,13 +18,7 @@ import {
   type SetupContext,
 } from "../sdk"
 import type Review from "./index"
-import {
-  filterRenderableDiff,
-  reviewDiffDirectory,
-  reviewDiffKinds,
-  reviewDiffNeedsLoad,
-  reviewRootDirectory,
-} from "./kinds"
+import { filterRenderableDiff, reviewDiffKinds, reviewDiffNeedsLoad, reviewRootDirectory } from "./kinds"
 
 export type ChangeMode = "git" | "branch" | "turn"
 
@@ -317,31 +311,48 @@ export function createReviewModel(input: {
       })
   }
 
-  const loadDiff = async (path: string, version?: number): Promise<FileDiffInfo | undefined> => {
+  const loadDiff = async (path: string, version?: number, force = false): Promise<FileDiffInfo | undefined> => {
     const source = diffs().find((diff) => diff.file === path)
 
-    const valid = (diff: FileDiffInfo | undefined): FileDiffInfo | undefined => {
-      if (!diff || !source) return undefined
+    if (!source) return undefined
+    const session = view()
+    const workspace = directory()
+    const value = mode()
+    const counts = { additions: source.additions, deletions: source.deletions }
 
-      if (diff.additions !== source.additions || diff.deletions !== source.deletions) return undefined
+    const current = () =>
+      alive() &&
+      view().visit === session.visit &&
+      view().directory === session.directory &&
+      directory() === workspace &&
+      mode() === value &&
+      (version === undefined || diffQuery.dataUpdatedAt === version)
 
-      if (reviewDiffNeedsLoad(diff)) return undefined
+    // VCS validates inside queryFn; turn snapshots share an array and validate the selected row after fetching.
+    const valid = (diff: FileDiffInfo | undefined) => {
+      if (
+        !diff ||
+        diff.additions !== counts.additions ||
+        diff.deletions !== counts.deletions ||
+        reviewDiffNeedsLoad(diff)
+      ) {
+        throw new Error(ctx.t("diff.unavailable"))
+      }
 
       return diff
     }
 
-    const value = mode()
-
-    // Oversized full-file patches come back empty; bounded context usually fits.
+    // Bounded turn responses include every file, so selection changes reuse the same snapshot.
     if (value === "turn") {
       return queryClient
         .fetchQuery({
           queryKey: [...turnKey(), "bounded", version] as const,
-          staleTime: Number.POSITIVE_INFINITY,
-          retry: 2,
-          queryFn: () => view().server.client.session.diff({ sessionID: view().id, context: 3 }),
+          staleTime: force ? 0 : Number.POSITIVE_INFINITY,
+          retry: false,
+          queryFn: ({ signal }) =>
+            session.server.client.session.diff({ sessionID: session.id, context: 3 }, { signal }),
         })
-        .then((result) => valid(result.find((diff) => diff.file === path)))
+        .then((result) => (current() ? valid(result.find((diff) => diff.file === path)) : undefined))
         .catch((error) => {
           console.debug("[session-review] failed to load bounded turn diff", { path, error })
 
@@ -349,46 +360,45 @@ export function createReviewModel(input: {
         })
     }
 
-    const root = reviewRootDirectory(view().project?.worktree ?? directory())
-    const scoped = reviewDiffDirectory(root, path)
+    const root = reviewRootDirectory(
+      session.server.data.location.info({ directory: workspace })?.project.directory ?? workspace,
+    )
 
-    const request = (scope: string, context?: number) =>
-      queryClient
-        .fetchQuery({
-          queryKey: [ctx.id, ...vcsKey(), value, "directory", scope, context, version] as const,
-          staleTime: Number.POSITIVE_INFINITY,
-          retry: 2,
-          queryFn: () =>
-            view()
-              .server.client.vcs.diff({
-                location: { directory: scope },
-                mode: value === "git" ? "working" : value,
-                context,
-              })
-              .then((result) => result.data),
-        })
-        .then((result) => result.find((diff) => diff.file === path))
+    const key = vcsKey()
 
-    if (scoped !== root) {
-      const result = await request(scoped).then(valid, (error) => {
-        console.debug("[session-review] failed to load scoped vcs diff", {
-          mode: value,
-          path,
-          directory: scoped,
-          error,
-        })
-
-        return undefined
+    // Restrict both attempts to this file; large siblings must not exhaust its patch budget.
+    const request = (context?: number) =>
+      queryClient.fetchQuery({
+        queryKey: [...key, value, "file", root, path, context, version] as const,
+        staleTime: force ? 0 : Number.POSITIVE_INFINITY,
+        retry: false,
+        queryFn: ({ signal }) =>
+          session.server.client.vcs
+            .diff(
+              { location: { directory: root }, mode: value === "git" ? "working" : value, path, context },
+              { signal },
+            )
+            .then((result) => valid(result.data.find((diff) => diff.file === path))),
       })
 
-      if (result) return result
-    }
-
-    return request(root, 3).then(valid, (error) => {
-      console.debug("[session-review] failed to load bounded vcs diff", { mode: value, path, root, error })
+    const result = await request().catch((error) => {
+      console.debug("[session-review] failed to load file vcs diff", { mode: value, path, root, error })
 
       return undefined
     })
+
+    if (!current()) return undefined
+
+    if (result) return result
+
+    return request(3).then(
+      (result) => (current() ? result : undefined),
+      (error) => {
+        console.debug("[session-review] failed to load bounded vcs diff", { mode: value, path, root, error })
+
+        return undefined
+      },
+    )
   }
 
   // Previews read files only to show images and audio, which need the raw bytes and their MIME type.
@@ -571,6 +581,8 @@ export function createReviewModel(input: {
     screen,
     view,
     activeFile,
+    // Location metadata names this checkout, including a linked worktree, rather than the project's main root.
+    workspaceRoot: () => view().server.data.location.info({ directory: directory() })?.project.directory,
     // The mode picker waits for the stored mode.
     canReview: () => !!view().project && !!stored(),
     comments: {

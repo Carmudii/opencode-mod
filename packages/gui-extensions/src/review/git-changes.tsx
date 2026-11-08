@@ -5,7 +5,11 @@ import { useExtension } from "../sdk"
 import type Review from "./index"
 import type { GitModel } from "./git-model"
 
-export function GitChanges(props: { model: GitModel; onReview: (path: string) => void }) {
+export function GitChanges(props: {
+  model: GitModel
+  onReview: (path: string) => void
+  onPreview: (path: string) => void
+}) {
   const ctx = useExtension<typeof Review>()
   const model = props.model
   const [state, setState] = createStore({ filter: "", group: "all", page: 0 })
@@ -128,6 +132,16 @@ export function GitChanges(props: { model: GitModel; onReview: (path: string) =>
                       <small>{ctx.t("workspace.renamedFrom", { path: entry.originalPath! })}</small>
                     </Show>
                   </button>
+                  <Button
+                    size="small"
+                    variant="ghost"
+                    aria-label={ctx.t("workspace.previewFile", { path: entry.path })}
+                    disabled={entry.worktree === "D" || entry.index === "D" || ctx.uses.preview().status !== "active"}
+                    title={entry.worktree === "D" || entry.index === "D" ? ctx.t("view.deleted") : undefined}
+                    onClick={() => props.onPreview(entry.path)}
+                  >
+                    {ctx.t("view.preview")}
+                  </Button>
                   <Show
                     when={entry.conflicted}
                     fallback={

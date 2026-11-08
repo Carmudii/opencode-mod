@@ -28,6 +28,7 @@ export class InitializeError extends Schema.TaggedError<InitializeError>()("Vcs.
 export interface DiffOptions {
   readonly context?: number
   readonly base?: string
+  readonly path?: string
 }
 
 export interface BranchOptions {
@@ -236,18 +237,21 @@ const layer = Layer.effect(
               ...scope,
               mode,
               ...(options?.base !== undefined ? { base: options.base } : {}),
+              ...(options?.path !== undefined ? { path: options.path } : {}),
               context: options?.context ?? PATCH_CONTEXT_LINES,
               maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
             })
             .pipe(Effect.flatMap(decodeDiff)),
         )
         let total = 0
-        return rows.map((row) => {
-          const bytes = Buffer.byteLength(row.patch)
-          if (total + bytes > MAX_TOTAL_PATCH_BYTES) return { ...row, patch: emptyPatch(row.file) }
-          total += bytes
-          return row
-        })
+        return rows
+          .filter((row) => options?.path === undefined || row.file === options.path)
+          .map((row) => {
+            const bytes = Buffer.byteLength(row.patch)
+            if (total + bytes > MAX_TOTAL_PATCH_BYTES) return { ...row, patch: emptyPatch(row.file) }
+            total += bytes
+            return row
+          })
       }),
     })
   }),

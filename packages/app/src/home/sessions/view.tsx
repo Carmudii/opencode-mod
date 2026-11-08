@@ -38,7 +38,7 @@ const HOME_SESSION_LONG_PRESS_MS = 500
 function isBackgroundOpen(event: MouseEvent) {
   return shouldOpenSessionInBackground({
     button: event.button,
-    mac: typeof navigator === "object" && /(Mac|iPod|iPhone|iPad)/.test(navigator.platform),
+    mac: /(Mac|iPod|iPhone|iPad)/.test(navigator.platform),
     meta: event.metaKey,
     ctrl: event.ctrlKey,
     shift: event.shiftKey,
@@ -678,8 +678,8 @@ function HomeSessionRow(
           aria-haspopup="menu"
           aria-expanded={!!menu()}
           class={`
-            flex h-10 min-w-0 w-full flex-1 shrink-0 cursor-default items-center rounded-[6px] border-0
-            bg-transparent py-3 ps-1.5 pe-3 md:ps-3 md:pe-10 text-start text-v2-text-text-muted [font-weight:530]
+            flex h-10 min-w-0 flex-1 cursor-default items-center rounded-[6px] border-0
+            bg-transparent py-3 ps-1.5 pe-3 md:ps-3 text-start text-v2-text-text-muted [font-weight:530]
             transition-[background-color,color,box-shadow] duration-[120ms] ease-in-out
             hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none
           `}
@@ -769,6 +769,17 @@ function HomeSessionRow(
             />
           </div>
         </button>
+        <Tooltip class="flex shrink-0 items-center" placement="bottom" value={props.language.t("common.delete")}>
+          <IconButton
+            type="button"
+            variant="ghost-muted"
+            size="large"
+            class="size-9 shrink-0"
+            icon={<Icon name="trash" />}
+            aria-label={props.language.t("home.sessions.delete.label", { title: title() })}
+            onClick={() => props.onDeleteSession(props.server, props.record.session)}
+          />
+        </Tooltip>
       </Show>
       <Menu
         modal={false}

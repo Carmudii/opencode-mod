@@ -1,12 +1,13 @@
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
-import { For, Match, Show, Switch } from "solid-js"
+import { createSignal, For, Match, Show, Switch } from "solid-js"
 import { Style, useExtension, type MountedSession, type SessionScreen } from "../sdk"
 import type Review from "./index"
 import { createGitWorkspace, type GitTab } from "./git-model"
 import { GitChanges } from "./git-changes"
 import { GitBranches, GitRemotes, GitStashes } from "./git-controls"
 import { GitHistory } from "./git-history"
+import { WorkspaceFilePreview } from "./preview"
 import styles from "./git-workspace.css?inline"
 
 export default function GitWorkspace(props: {
@@ -18,6 +19,7 @@ export default function GitWorkspace(props: {
   const ctx = useExtension<typeof Review>()
   ctx.add(Style, styles)
   const model = createGitWorkspace(props)
+  const [preview, setPreview] = createSignal<string>()
   const tabs: GitTab[] = ["changes", "branches", "remotes", "history", "stashes"]
 
   return (
@@ -131,7 +133,30 @@ export default function GitWorkspace(props: {
           <div class="git-workspace-pane" inert={!!model.state.confirm || !!model.state.pending}>
             <Switch>
               <Match when={model.state.tab === "changes"}>
-                <GitChanges model={model} onReview={props.onReview} />
+                <Show
+                  when={preview()}
+                  keyed
+                  fallback={<GitChanges model={model} onReview={props.onReview} onPreview={setPreview} />}
+                >
+                  {(path) => (
+                    <div class="git-workspace-file-preview">
+                      <div class="git-workspace-actions">
+                        <Button size="small" onClick={() => setPreview(undefined)}>
+                          {ctx.t("workspace.backChanges")}
+                        </Button>
+                        <code class="git-workspace-preview-path">{path}</code>
+                        <Button size="small" onClick={() => props.onReview(path)}>
+                          {ctx.t("view.code")}
+                        </Button>
+                      </div>
+                      <WorkspaceFilePreview
+                        screen={props.screen}
+                        session={props.session}
+                        path={`${(model.statusValue()?.root ?? props.session.directory).replace(/[/\\]+$/, "")}/${path}`}
+                      />
+                    </div>
+                  )}
+                </Show>
               </Match>
               <Match when={model.state.tab === "branches"}>
                 <GitBranches model={model} />

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import type { ConfigEntry, OpenCodeEvent, WorktreeDirectory } from "@opencode/client/promise"
+import { ConflictError, ServiceUnavailableError } from "../../../protocol/src/errors"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, session } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSettings, type WorkspaceInput } from "../utils/workspace"
@@ -214,6 +215,88 @@ test("project list menus rename, close, edit, add, and stay inside the scrollpor
   await select.click()
   await expect(picker).toBeHidden()
   await expect(panel.getByRole("heading", { name: "added", exact: true })).toBeVisible()
+})
+
+test("directory picker creates a folder in the browsed parent and recovers from creation errors", async ({ page }) => {
+  const folders = ["current", "existing"]
+  const calls: { path: string; name: string; directory: string }[] = []
+  const creation = Promise.withResolvers<void>()
+
+  const { settings } = await open(page, {
+    name: "current",
+    directory: "/projects/current",
+    sessions: [],
+    fileList: (path) =>
+      path === "/projects" ? folders.map((name) => ({ path: `../${name}/`, type: "directory" })) : [],
+    onDirectoryCreate: async (input) => {
+      calls.push(input)
+
+      if (input.name === "existing") return { status: 409, body: new ConflictError({ message: "Already exists" }) }
+
+      if (input.name === "blocked")
+        return { status: 503, body: new ServiceUnavailableError({ message: "Permission denied" }) }
+      await creation.promise
+      folders.push(input.name)
+
+      return { path: `${input.path}/${input.name}` }
+    },
+  })
+
+  await settings.getByRole("tab", { name: "Projects", exact: true }).click()
+  await settings.getByRole("button", { name: "Add project", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Open project", exact: true })
+  const browser = picker.getByRole("combobox")
+  await browser.fill("/projects")
+  await browser.press("Enter")
+  await expect(picker.getByRole("treeitem", { name: "existing", exact: true })).toBeVisible()
+  const newFolder = picker.getByRole("button", { name: "New folder", exact: true })
+  await expect(newFolder).toBeEnabled()
+  await newFolder.click()
+  const name = picker.getByRole("textbox", { name: "Folder name", exact: true })
+  const create = picker.getByRole("button", { name: "Create folder", exact: true })
+  await expect(name).toBeFocused()
+  await expect(create).toBeDisabled()
+  await name.fill("cancelled")
+  await picker.getByRole("button", { name: "Cancel new folder", exact: true }).click()
+  await expect(name).toBeHidden()
+  await newFolder.click()
+  await expect(name).toHaveValue("")
+  await name.fill("../escape")
+  await create.click()
+  await expect(picker.getByRole("alert")).toHaveText("Enter a single folder name without path separators.")
+  expect(calls).toEqual([])
+
+  await name.fill("existing")
+  await name.press("Enter")
+  await expect(picker.getByRole("alert")).toHaveText("A file or folder with this name already exists.")
+  await expect(name).toHaveValue("existing")
+  await name.fill("blocked")
+  await create.click()
+  await expect(picker.getByRole("alert")).toHaveText(
+    "Unable to create this folder. Check the name and permissions, then try again.",
+  )
+  await expect(name).toBeEditable()
+  await name.fill("new-project")
+  await name.press("Enter")
+  await expect(picker.getByRole("button", { name: "Creating folder…", exact: true })).toBeDisabled()
+  await expect(browser).toBeDisabled()
+  await expect(picker.getByRole("button", { name: "Parent", exact: true })).toBeDisabled()
+  await expect(picker.getByRole("button", { name: "Select folder", exact: true })).toBeDisabled()
+  creation.resolve()
+
+  const created = picker.getByRole("treeitem", { name: "new-project", exact: true })
+  await expect(created).toBeVisible()
+  await expect(picker).toBeVisible()
+  await expect(browser).toHaveValue("/projects")
+  await created.click()
+  await expect(created).toHaveAttribute("aria-selected", "true")
+  await expect(picker.getByText("/projects/new-project", { exact: true })).toBeVisible()
+  expect(calls).toEqual(
+    ["existing", "blocked", "new-project"].map((name) => ({ path: "/projects", name, directory: "/projects/current" })),
+  )
+  await picker.getByRole("button", { name: "Select folder", exact: true }).click()
+  await expect(picker).toBeHidden()
+  await expect(settings.getByRole("heading", { name: "new-project", exact: true })).toBeVisible()
 })
 
 test("project settings open as a nested view that keeps its route", async ({ page }) => {

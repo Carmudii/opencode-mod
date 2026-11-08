@@ -39,6 +39,7 @@ export type MockMcpStatus = { status: string; error?: string }
 export type MockFileContent =
   | string
   | { type?: string; content: string; encoding?: string; mimeType?: string }
+  | MockAnswer
   | undefined
 
 export interface MockServerConfig {
@@ -61,9 +62,17 @@ export interface MockServerConfig {
   // Records `POST /api/experimental/fs/write` (attachment uploads), which answers the requested path.
   // Without it, writes answer 501 MockUnsupported.
   onFileWrite?: (input: { path: string; directory: string; body: string }) => void
+  // Creates a child folder in the directory picker. Without it, this mutation answers 501.
+  onDirectoryCreate?: (input: {
+    path: string
+    name: string
+    directory: string
+  }) => { path: string } | MockAnswer | Promise<{ path: string } | MockAnswer>
   configEntries?: unknown[]
   directory: string
   project: unknown
+  // Distinct checkouts may share one project; location metadata identifies the active worktree root.
+  locationProject?: (directory: string) => { directory: string; canonical: string }
   // Replaces the `/api/project` inventory, which defaults to `[project]`.
   projects?: Resolvable<unknown[]>
   sessions: MockSession[]
@@ -78,7 +87,10 @@ export interface MockServerConfig {
   vcs?: { current: string; default: string }
   // Initializes the mock project's VCS; without a handler this mutation answers 501.
   onVcsInit?: (input: { directory: string; provider?: string }) => void
-  vcsDiff?: unknown[] | ((input: { mode?: string }) => unknown[])
+  vcsDiff?:
+    | unknown[]
+    | ((input: { mode?: string; path?: string; context?: number; directory: string }) => unknown[] | Promise<unknown[]>)
+  sessionDiff?: (input: { sessionID: string; context?: number }) => unknown[]
   // Benchmark latency only. Tests hold message pages with `beforeMessagesResponse`.
   messageDelay?: number
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
@@ -87,6 +99,8 @@ export interface MockServerConfig {
   onMessage?: (input: { sessionID: string; messageID: string }) => void
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
   onSession?: (sessionID: string) => void
+  // Holds or rejects deletion; successful removal updates the inventory, while tests control SSE delivery.
+  onSessionRemove?: (sessionID: string) => void | MockAnswer | Promise<void | MockAnswer>
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -775,12 +789,63 @@ function mockHandlers(
 
         return Effect.succeed(HttpServerResponse.text(retry + body, { contentType: "text/event-stream" }))
       })
+      .handleRaw("sessionRemove", (ctx) =>
+        Effect.gen(function* () {
+          const answer = yield* Effect.promise(async () => config.onSessionRemove?.(ctx.params.sessionID))
+
+          if (answer && (answer.status < 200 || answer.status >= 300))
+            return HttpServerResponse.jsonUnsafe(answer.body, { status: answer.status })
+
+          const removed = new Set<string>()
+
+          const remove = (id: string) => {
+            if (removed.has(id)) return
+
+            removed.add(id)
+
+            for (const session of config.sessions) {
+              if (session.parentID === id) remove(session.id)
+            }
+          }
+
+          remove(ctx.params.sessionID)
+          config.sessions.splice(
+            0,
+            config.sessions.length,
+            ...config.sessions.filter((session) => !removed.has(session.id)),
+          )
+
+          return HttpServerResponse.empty({ status: 204 })
+        }),
+      )
+      .handleRaw("fsMkdir", (ctx) =>
+        Effect.gen(function* () {
+          const create = config.onDirectoryCreate
+
+          if (!create) return yield* unsupported("create folders", "onDirectoryCreate")
+
+          const input = yield* Effect.orDie(
+            ctx.request.json.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ path: Schema.String, name: Schema.String }))),
+            ),
+          )
+
+          const directory = requestDirectory(config, ctx.request)
+          const answer = yield* Effect.promise(async () => create({ ...input, directory }))
+
+          return "status" in answer
+            ? HttpServerResponse.jsonUnsafe(answer.body, { status: answer.status })
+            : HttpServerResponse.jsonUnsafe({ location: location(config, directory), data: answer })
+        }),
+      )
       .handleRaw("fsRead", (ctx) =>
         Effect.gen(function* () {
           const path = decodeURIComponent(new URL(ctx.request.url, "http://localhost").pathname.slice(13))
           const value = yield* Effect.promise(() => Promise.resolve(config.fileContent?.(path)))
 
           if (Predicate.isString(value)) return HttpServerResponse.uint8Array(new TextEncoder().encode(value))
+
+          if (value && "status" in value) return HttpServerResponse.jsonUnsafe(value.body, { status: value.status })
 
           // Like the server, stream base64 content as the bytes it encodes.
           return HttpServerResponse.uint8Array(
@@ -1030,10 +1095,15 @@ function mockHandlers(
         vcsStatus: () => Effect.succeed({ location: location(config), data: [] }),
         vcsBranches: () => Effect.succeed({ location: location(config), data: ["main"] }),
         vcsDiff: (ctx) =>
-          Effect.sync(() => ({
+          Effect.promise(async () => ({
             location: location(config),
             data: Predicate.isFunction(config.vcsDiff)
-              ? config.vcsDiff({ mode: ctx.query.mode })
+              ? await config.vcsDiff({
+                  mode: ctx.query.mode,
+                  path: ctx.query.path,
+                  context: ctx.query.context,
+                  directory: requestDirectory(config, ctx.request),
+                })
               : (config.vcsDiff ?? []),
           })),
         fsList: (ctx) =>
@@ -1211,6 +1281,10 @@ function mockHandlers(
               ),
             ),
           }),
+        sessionDiff: (ctx) =>
+          Effect.sync(() => ({
+            data: config.sessionDiff?.({ sessionID: ctx.params.sessionID, context: ctx.query.context }) ?? [],
+          })),
         sessionGet: (ctx) =>
           Effect.suspend(() => {
             config.onSession?.(ctx.params.sessionID)
@@ -1220,7 +1294,6 @@ function mockHandlers(
               ? Effect.succeed({ data: currentSession(session, config.directory) })
               : Effect.fail(new MockNotFound({ message: "Session not found" }))
           }),
-        sessionRemove: () => noContent,
         sessionShell: () => noContent,
         sessionForm: (ctx) =>
           Effect.succeed({
@@ -1411,9 +1484,14 @@ function mockHandlers(
 
 // The requested workspace (directory) inside the configured project.
 function location(config: MockServerConfig, directory = config.directory) {
+  const project = config.locationProject?.(directory) ?? {
+    directory: config.directory,
+    canonical: config.directory,
+  }
+
   return {
     directory,
-    project: { id: projectSeed(config)?.id, directory: config.directory, canonical: config.directory },
+    project: { id: projectSeed(config)?.id, ...project },
   }
 }
 

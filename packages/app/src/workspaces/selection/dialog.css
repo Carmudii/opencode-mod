@@ -64,6 +64,35 @@
   background: transparent;
 }
 
+.directory-picker-create {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.directory-picker-name {
+  min-width: 140px;
+  flex: 1;
+}
+
+.directory-picker-create-error {
+  width: 100%;
+  color: var(--v2-state-fg-danger);
+  font-size: 12px;
+  line-height: var(--line-height-compact);
+}
+
+.directory-picker [data-slot="dialog-footer"] {
+  flex-wrap: wrap;
+}
+
+.directory-picker-new-folder {
+  flex-shrink: 0;
+  margin-inline-end: auto;
+}
+
 .directory-picker-tree {
   display: block;
   width: 100%;

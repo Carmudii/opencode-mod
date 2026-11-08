@@ -5,10 +5,11 @@ import { Button } from "@opencode/ui/button"
 import { TextInput } from "@opencode/ui/text-input"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
-import type { LocationRef } from "@opencode/client/promise"
+import { isConflictError, isInvalidRequestError, type LocationRef } from "@opencode/client/promise"
 import {
   absoluteTreePath,
   activeTreeNavigation,
@@ -63,6 +64,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal(false)
   const [rootValid, setRootValid] = createSignal(false)
+  const [folder, setFolder] = createStore({ open: false, name: "", busy: false, error: "" })
   const listings = new Map<string, Promise<Array<{ name: string; type: "file" | "directory" }> | undefined>>()
   const loads = createPriorityTaskQueue<Array<{ name: string; type: "file" | "directory" }> | undefined>(3)
   const advanced = new Set<string>()
@@ -177,6 +179,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
   }
 
   async function navigate(path: string) {
+    if (folder.busy) return
     const value = policy.navigation(pickerAbsoluteInput(cleanPickerInput(path), home(), root() || start() || home()))
 
     if (!value) return
@@ -184,6 +187,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
     setLoading(true)
     setRootValid(false)
     setSelected("")
+    setFolder({ open: false, name: "", error: "" })
     setSuggestionsOpen(false)
     setActiveSuggestion(-1)
     setRoot(value)
@@ -196,6 +200,45 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
     if (!activeTreeNavigation(token, navigation)) return
     setRootValid(valid)
     setLoading(false)
+  }
+
+  async function createFolder() {
+    if (folder.busy || !rootValid()) return
+    const name = folder.name.trim()
+
+    if (!name || name === "." || name === ".." || /[/\\]/.test(name) || name.includes("\u0000")) {
+      setFolder("error", language.t("dialog.directory.invalidFolderName"))
+
+      return
+    }
+
+    const token = navigation
+    setFolder({ busy: true, error: "" })
+
+    try {
+      await sdk.api.file.mkdir({ location: location(), path: root(), name })
+
+      if (!activeTreeNavigation(token, navigation)) return
+      listings.delete("")
+      tree?.add(`${name}/`)
+      tree?.getItem(`${name}/`)?.select()
+      tree?.getItem(`${name}/`)?.focus()
+      setFolder({ open: false, name: "" })
+    } catch (cause) {
+      if (!activeTreeNavigation(token, navigation)) return
+      setFolder(
+        "error",
+        language.t(
+          isConflictError(cause)
+            ? "dialog.directory.folderExists"
+            : isInvalidRequestError(cause) && cause.field === "name"
+              ? "dialog.directory.invalidFolderName"
+              : "dialog.directory.createFolderError",
+        ),
+      )
+    } finally {
+      setFolder("busy", false)
+    }
   }
 
   function complete() {
@@ -323,7 +366,10 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
     void navigate(path)
   })
 
-  onCleanup(() => tree?.cleanUp())
+  onCleanup(() => {
+    navigation++
+    tree?.cleanUp()
+  })
 
   return (
     <Dialog size="large" class="directory-picker">
@@ -338,6 +384,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
             autofocus
             autocomplete="off"
             spellcheck={false}
+            disabled={folder.busy}
             class="!w-full"
             onInput={(event) => {
               setInput(cleanPickerInput(event.currentTarget.value))
@@ -355,13 +402,23 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
             onKeyDown={handleInputKey}
           />
           <div class="directory-picker-actions">
-            <Button size="small" variant="ghost" onClick={() => void navigate(home())}>
+            <Button size="small" variant="ghost" disabled={folder.busy} onClick={() => void navigate(home())}>
               ~
             </Button>
-            <Button size="small" variant="ghost" onClick={() => void navigate(pickerRoot(root()) || root())}>
+            <Button
+              size="small"
+              variant="ghost"
+              disabled={folder.busy}
+              onClick={() => void navigate(pickerRoot(root()) || root())}
+            >
               {language.t("dialog.directory.root")}
             </Button>
-            <Button size="small" variant="ghost" onClick={() => void navigate(pickerParent(root()))}>
+            <Button
+              size="small"
+              variant="ghost"
+              disabled={folder.busy}
+              onClick={() => void navigate(pickerParent(root()))}
+            >
               {language.t("dialog.directory.parent")}
             </Button>
           </div>
@@ -386,6 +443,45 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
             </div>
           </Show>
         </div>
+        <Show when={!policy.includeFiles && folder.open}>
+          <form
+            class="directory-picker-create"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void createFolder()
+            }}
+          >
+            <TextInput
+              ref={(element) => queueMicrotask(() => element.focus())}
+              class="directory-picker-name"
+              aria-label={language.t("dialog.directory.folderName")}
+              placeholder={language.t("dialog.directory.folderName")}
+              aria-describedby={folder.error ? "directory-picker-create-error" : undefined}
+              invalid={!!folder.error}
+              value={folder.name}
+              disabled={folder.busy}
+              autocomplete="off"
+              onInput={(event) => setFolder({ name: event.currentTarget.value, error: "" })}
+            />
+            <Button
+              size="small"
+              variant="neutral"
+              type="button"
+              disabled={folder.busy}
+              onClick={() => setFolder({ open: false, name: "", error: "" })}
+            >
+              {language.t("dialog.directory.cancelNewFolder")}
+            </Button>
+            <Button size="small" variant="contrast" type="submit" disabled={folder.busy || !folder.name.trim()}>
+              {language.t(folder.busy ? "dialog.directory.creatingFolder" : "dialog.directory.createFolder")}
+            </Button>
+            <Show when={folder.error}>
+              <div id="directory-picker-create-error" role="alert" class="directory-picker-create-error">
+                {folder.error}
+              </div>
+            </Show>
+          </form>
+        </Show>
         <div
           class="directory-picker-browser"
           ref={container}
@@ -421,10 +517,24 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
         <div class="directory-picker-selection">{policy.result(root(), selected(), rootValid())}</div>
       </DialogBody>
       <DialogFooter>
+        <Show when={!policy.includeFiles}>
+          <Button
+            class="directory-picker-new-folder"
+            variant="neutral"
+            disabled={folder.open || folder.busy || !rootValid() || loading()}
+            onClick={() => setFolder("open", true)}
+          >
+            {language.t("dialog.directory.newFolder")}
+          </Button>
+        </Show>
         <Button variant="neutral" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
-        <Button variant="contrast" disabled={!policy.result(root(), selected(), rootValid())} onClick={resolve}>
+        <Button
+          variant="contrast"
+          disabled={folder.busy || !policy.result(root(), selected(), rootValid())}
+          onClick={resolve}
+        >
           {action[policy.action]}
         </Button>
       </DialogFooter>

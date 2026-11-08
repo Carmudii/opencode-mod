@@ -29,6 +29,7 @@ import "./navigation.css"
 function navigationScope() {
   const platform = usePlatform()
   const id = platform.temporary ? "chat-navigation-temporary" : "chat-navigation"
+
   // The ordinary app stays mounted while Temporary owns a separate root in this document.
   const root = platform.temporary
     ? document.querySelector<HTMLElement>("[data-temporary-root]")
@@ -82,23 +83,33 @@ export function Navigation() {
   const tabs = useTabs()
   const mobile = createMediaQuery("(max-width: 1279px)")
   const active = () => platform.active?.() !== false || (!platform.temporary && isTemporarySessionActive())
+
   const beforeNavigate = () => {
     if (!platform.temporary) closeTemporarySession()
   }
+
   const home = createHomeController()
   const projects = createHomeProjectsController(home, beforeNavigate)
   // The mounted composer owns Find and the palette. Sidebar search is reached through the Home shortcut.
   const shortcuts = () => false
-  const sessions = createHomeSessionsController(home, shortcuts, beforeNavigate)
+
+  const sessions = createHomeSessionsController(home, shortcuts, () => {
+    beforeNavigate()
+    layout.mobileSidebar.hide()
+  })
+
   const search = createHomeSessionSearchController(home, sessions, shortcuts)
   const scroll = createHomeScrollController(sessions.data.groups)
+
   const [state, setState] = createStore<{ close: HTMLButtonElement | undefined; saved: boolean }>({
     close: undefined,
     saved: false,
   })
+
   const draftDeletes = new Map<string, HTMLElement>()
   let menuContent: HTMLElement | undefined
   let newChatButton: HTMLButtonElement | undefined
+
   const drafts = createMemo(() =>
     tabs.store
       .filter((tab) => tab.type === "draft")
@@ -112,6 +123,7 @@ export function Navigation() {
         )
       }),
   )
+
   const pending = createMemo(() =>
     tabs.store.flatMap((tab) => {
       if (tab.type !== "session") return []
@@ -120,6 +132,7 @@ export function Navigation() {
       return value ? [{ tab, value }] : []
     }),
   )
+
   const recent = createMemo(() => listClosedTabs(tabs.closed, tabs.store).filter((entry) => entry.info?.prompted))
   const hasSavedChats = () => drafts().length > 0 || pending().length > 0 || recent().length > 0
 
@@ -128,6 +141,7 @@ export function Navigation() {
       layout.route,
       () => {
         search.query.close()
+
         if (!state.saved) layout.mobileSidebar.hide()
       },
       { defer: true },
@@ -158,6 +172,7 @@ export function Navigation() {
 
   function newChat() {
     if (!active()) return
+
     if (!platform.temporary) closeTemporarySession()
     home.project.openNewChat()
     layout.mobileSidebar.hide()
@@ -205,6 +220,7 @@ export function Navigation() {
                     <Menu.Item
                       onSelect={() => {
                         setState("saved", false)
+
                         if (!platform.temporary) closeTemporarySession()
                         tabs.select(entry.tab)
                       }}
@@ -245,6 +261,7 @@ export function Navigation() {
                           style={{ height: "40px" }}
                           onSelect={() => {
                             setState("saved", false)
+
                             if (!platform.temporary) closeTemporarySession()
                             tabs.select(tab)
                           }}
@@ -289,6 +306,7 @@ export function Navigation() {
                     <Menu.Item
                       onSelect={() => {
                         setState("saved", false)
+
                         if (!platform.temporary) closeTemporarySession()
                         tabs.reopenClosedTab(entry.tab, { append: true })
                       }}
@@ -438,6 +456,7 @@ export function Navigation() {
 
             return
           }
+
           if (!platform.temporary && isTemporarySessionActive()) {
             event.preventDefault()
             scope.trigger()?.focus()
@@ -445,6 +464,8 @@ export function Navigation() {
         }}
         trapFocus={active() && !dialog.active}
         closeOnOutsideFocus={false}
+        // The full-screen overlay blocks outside clicks. Avoid a second body pointer lock competing with dialogs.
+        noOutsidePointerEvents={false}
       >
         <Drawer.Portal forceMount mount={scope.mount}>
           <Drawer.Overlay class="chat-navigation-overlay" />

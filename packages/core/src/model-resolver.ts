@@ -124,6 +124,8 @@ export interface Resolved {
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
+  /** Safe HTTP transport diagnostics; never a model generation option. */
+  readonly fetchVerbose?: boolean
 }
 
 export interface Interface {
@@ -404,6 +406,7 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         transport: provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
+        fetchVerbose: provider?.settings?.fetchVerbose === true,
       }
     })
     return Service.of({

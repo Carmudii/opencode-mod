@@ -172,6 +172,30 @@ describeHg("Vcs mercurial", () => {
     ),
   )
 
+  it.live("selects an exact literal path before batching patches", () =>
+    withHg((directory) =>
+      Effect.gen(function* () {
+        const file = "nested/z-file[1].txt"
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, "nested"))
+          await fs.writeFile(path.join(directory, "nested/a-large.txt"), "")
+          await fs.writeFile(path.join(directory, file), "")
+          await fs.writeFile(path.join(directory, "nested/z-file1.txt"), "")
+          await commitAll(directory, "initial")
+          await fs.writeFile(path.join(directory, "nested/a-large.txt"), `${"x".repeat(79)}\n`.repeat(125_001))
+          await fs.writeFile(path.join(directory, file), "selected\n")
+          await fs.writeFile(path.join(directory, "nested/z-file1.txt"), "decoy\n")
+        })
+        const vcs = yield* Vcs.Service
+        const selected = yield* vcs.diff("working", { path: file, context: 3 })
+        expect(selected).toHaveLength(1)
+        expect(selected[0]).toMatchObject({ file, additions: 1, deletions: 0 })
+        expect(selected[0].patch).toContain("+selected")
+        expect(yield* vcs.diff("working", { path: "nested/missing.txt" })).toEqual([])
+      }),
+    ),
+  )
+
   it.live("respects the context option", () =>
     withHg((directory) =>
       Effect.gen(function* () {

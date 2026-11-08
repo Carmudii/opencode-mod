@@ -197,6 +197,8 @@ import type {
   FileListOutput,
   FileFindInput,
   FileFindOutput,
+  FileMkdirInput,
+  FileMkdirOutput,
   CommandListInput,
   CommandListOutput,
   SkillListInput,
@@ -1313,7 +1315,19 @@ const EndpointFileFind = (raw: RawClient["server.fs"]) => (input: FileFindInput)
     }).pipe(Effect.mapError(mapClientError)),
   )
 
-const adaptGroupFile = (raw: RawClient["server.fs"]) => ({ list: EndpointFileList(raw), find: EndpointFileFind(raw) })
+const EndpointFileMkdir = (raw: RawClient["server.fs"]) => (input: FileMkdirInput) =>
+  preserveEffect<FileMkdirOutput>()(
+    raw["fs.mkdir"]({
+      query: { location: input["location"] },
+      payload: { path: input["path"], name: input["name"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupFile = (raw: RawClient["server.fs"]) => ({
+  list: EndpointFileList(raw),
+  find: EndpointFileFind(raw),
+  mkdir: EndpointFileMkdir(raw),
+})
 
 const EndpointCommandList = (raw: RawClient["server.command"]) => (input?: CommandListInput) =>
   preserveEffect<CommandListOutput>()(
@@ -1641,7 +1655,13 @@ const EndpointVcsBranchList = (raw: RawClient["server.vcs"]) => (input?: VcsBran
 const EndpointVcsDiff = (raw: RawClient["server.vcs"]) => (input: VcsDiffInput) =>
   preserveEffect<VcsDiffOutput>()(
     raw["vcs.diff"]({
-      query: { location: input["location"], mode: input["mode"], base: input["base"], context: input["context"] },
+      query: {
+        location: input["location"],
+        mode: input["mode"],
+        base: input["base"],
+        path: input["path"],
+        context: input["context"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 

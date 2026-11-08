@@ -22,7 +22,7 @@ export function createDesktopData(input: { data: Data; remove: (sessionID: strin
 }
 
 export function createSessionMutations(remove: (sessionID: string) => Promise<void>) {
-  const [store, setStore] = createStore({ session: [] as SessionMutation[] })
+  const [store, setStore] = createStore<{ session: SessionMutation[] }>({ session: [] })
 
   const clear = (id: string) => {
     setStore("session", (current) => current.filter((mutation) => mutation.id !== id))
@@ -48,7 +48,14 @@ export function createSessionMutations(remove: (sessionID: string) => Promise<vo
         })
     },
     deleted(sessionID: string) {
-      setStore("session", (current) => current.filter((mutation) => mutation.sessionID !== sessionID))
+      // Home keeps a separate index, and an in-flight list can still contain this ID.
+      // Keep one tombstone per deleted ID until this server runtime is disposed,
+      // without persisting it; neither cache alone can prove a safe eviction.
+      // A late request failure must not clear the confirmed deletion.
+      setStore("session", (current) => [
+        ...current.filter((mutation) => mutation.sessionID !== sessionID),
+        { id: uuid(), type: "remove", sessionID },
+      ])
     },
   }
 }

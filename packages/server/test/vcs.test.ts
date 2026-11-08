@@ -217,10 +217,12 @@ it.live(
         await $`git config user.email test@opencode.test`.cwd(tmp.path).quiet()
         await $`git config user.name Test`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "base\n")
+        await Bun.write(path.join(tmp.path, "other.txt"), "base\n")
         await $`git add .`.cwd(tmp.path).quiet()
         await $`git commit -m initial`.cwd(tmp.path).quiet()
         await $`git checkout -b feature main`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "committed\n")
+        await Bun.write(path.join(tmp.path, "other.txt"), "other\n")
         await $`git commit -am feature`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "dirty\n")
       })
@@ -252,8 +254,23 @@ it.live(
       const diff = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
       expect(diff.status).toBe(200)
       expect(yield* Effect.promise(() => diff.json())).toMatchObject({
+        data: [
+          { file: "file.txt", patch: expect.stringContaining("-base\n+committed"), additions: 1, deletions: 1 },
+          { file: "other.txt", additions: 1, deletions: 1 },
+        ],
+      })
+      url.searchParams.set("path", "file.txt")
+      url.searchParams.set("context", "3")
+      const selected = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
+      expect(selected.status).toBe(200)
+      expect(yield* Effect.promise(() => selected.json())).toMatchObject({
         data: [{ file: "file.txt", patch: expect.stringContaining("-base\n+committed"), additions: 1, deletions: 1 }],
       })
+      url.searchParams.set("path", "missing.txt")
+      const absent = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
+      expect(absent.status).toBe(200)
+      expect(yield* Effect.promise(() => absent.json())).toMatchObject({ data: [] })
+      url.searchParams.delete("path")
       url.searchParams.set("base", "missing")
       const unavailable = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
       expect(unavailable.status).toBe(503)

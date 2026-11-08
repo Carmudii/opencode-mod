@@ -36,7 +36,7 @@ import { artifactKind } from "@opencode/util/artifact"
 import { resolveArtifactPath } from "./artifact"
 import { FileContext, type FileShared } from "./context"
 import type { OpenApp } from "./apps"
-import { FileTree, OpenInApp } from "./contract"
+import { FilePreview, FileTree, OpenInApp } from "./contract"
 import type File from "./index"
 import { FileVisual } from "./label"
 import { fileTabId, fileTabPath, isFileTab, workspaceFileUrl } from "./path"
@@ -243,6 +243,7 @@ const setup: Setup<typeof File> = (ctx) => {
   const Sidebar = lazy(() => styled(import("./sidebar")))
   const Tree = lazy(() => styled(import("./tree-v2")))
   const List = lazy(() => styled(import("./list")))
+  const Preview = lazy(() => styled(import("./preview")))
 
   onCleanup(
     onIdle(() => {
@@ -250,6 +251,7 @@ const setup: Setup<typeof File> = (ctx) => {
       void Sidebar.preload()
       void Tree.preload()
       void List.preload()
+      void Preview.preload()
       void import("./resolve-link")
 
       if (layout.narrow()) void MobileFiles.preload()
@@ -481,6 +483,16 @@ const setup: Setup<typeof File> = (ctx) => {
     )),
   })
 
+  ctx.provide(FilePreview, {
+    View: bindExtension((props) => (
+      <FileProvider>
+        <Suspense fallback={<div class="px-4 py-3 text-text-weak">{ctx.t("common.loading")}</div>}>
+          <Preview {...props} />
+        </Suspense>
+      </FileProvider>
+    )),
+  })
+
   /**
    * Turn a link into a path the file model can load: workspace-relative when it is under the root,
    * otherwise absolute. Relative links resolve against `base`; ones that climb past the root
@@ -643,8 +655,7 @@ const setup: Setup<typeof File> = (ctx) => {
 
     const id = focused.get(screen)
 
-    if (id && active(session, id))
-      void screen.file.sync(fileTabPath(screen.file, id), { force: true, silent: true })
+    if (id && active(session, id)) void screen.file.sync(fileTabPath(screen.file, id), { force: true, silent: true })
   })
 }
 

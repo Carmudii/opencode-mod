@@ -52,7 +52,7 @@ export const Plugin = define({
         base: () => adapter.base(),
         branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
         status: () => adapter.status(),
-        diff: (input) => adapter.diff(input.mode, { context: input.context, base: input.base }),
+        diff: (input) => adapter.diff(input.mode, { context: input.context, base: input.base, path: input.path }),
       })
     })
   }),
@@ -111,12 +111,13 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
     }),
     diff: Effect.fn("VcsGit.diff")(function* (mode: Mode, options?: DiffOptions) {
       const git = ctx.git
+      const scoped = options?.path === undefined ? ctx : { ...ctx, directory: ctx.worktree }
       if (mode === "working") {
-        return yield* track(ctx, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+        return yield* track(scoped, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
       }
 
       if (!(yield* git.hasHead(ctx.directory))) {
-        return mode === "committed" ? [] : yield* track(ctx, undefined, options)
+        return mode === "committed" ? [] : yield* track(scoped, undefined, options)
       }
       const base = options?.base ?? (yield* git.defaultBranch(ctx.directory))?.ref
       const ref = base ? yield* git.mergeBase(ctx.directory, base) : undefined
@@ -125,7 +126,7 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
           message: base ? `No merge base available for ${base}` : "No review base available",
         })
       }
-      return yield* diffAgainstRef(ctx, ref, { ...options, target: mode === "committed" ? "HEAD" : undefined })
+      return yield* diffAgainstRef(scoped, ref, { ...options, target: mode === "committed" ? "HEAD" : undefined })
     }),
   } satisfies Adapter
 }
@@ -173,6 +174,7 @@ const cfg = [
   "core.symlinks=true",
   "-c",
   "core.quotepath=false",
+  "--literal-pathspecs",
 ] as const
 
 const kind = (code: string): Kind => {
@@ -363,9 +365,11 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     return result.text().trim() || undefined
   })
 
-  const status = Effect.fn("VcsGit.statusNames")(function* (cwd: string) {
+  const status = Effect.fn("VcsGit.statusNames")(function* (cwd: string, file?: string) {
     return nuls(
-      yield* text(["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--", "."], { cwd }),
+      yield* text(["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--", file ?? "."], {
+        cwd,
+      }),
     ).flatMap((item) => {
       const file = item.slice(3)
       if (!file) return []
@@ -374,9 +378,19 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     })
   })
 
-  const diff = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string) {
+  const diff = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string, file?: string) {
     const result = yield* run(
-      ["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, ...(target ? [target] : []), "--", "."],
+      [
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        ref,
+        ...(target ? [target] : []),
+        "--",
+        file ?? ".",
+      ],
       { cwd },
     )
     if (result.exitCode !== 0) return yield* new DiffError({ message: "Unable to list Git changes" })
@@ -389,10 +403,20 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     })
   })
 
-  const stats = Effect.fn("VcsGit.stats")(function* (cwd: string, ref: string, target?: string) {
+  const stats = Effect.fn("VcsGit.stats")(function* (cwd: string, ref: string, target?: string, file?: string) {
     return numstat(
       yield* text(
-        ["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, ...(target ? [target] : []), "--", "."],
+        [
+          "diff",
+          "--no-ext-diff",
+          "--no-renames",
+          "--numstat",
+          "-z",
+          ref,
+          ...(target ? [target] : []),
+          "--",
+          file ?? ".",
+        ],
         { cwd },
       ),
     )
@@ -427,7 +451,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
         ref,
         ...(options?.target ? [options.target] : []),
         "--",
-        ".",
+        options?.path ?? ".",
       ],
       { cwd, maxOutputBytes: options?.maxOutputBytes },
     )
@@ -620,6 +644,7 @@ const batchPatches = Effect.fnUntraced(function* (ctx: Ctx, ref: string, list: I
 
   const result = yield* ctx.git.patchAll(ctx.directory, ref, {
     target: options?.target,
+    path: options?.path,
     context: options?.context ?? PATCH_CONTEXT_LINES,
     maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
   })
@@ -727,26 +752,37 @@ const files = Effect.fnUntraced(function* (
 const diffAgainstRef = Effect.fnUntraced(function* (ctx: Ctx, ref: string, options?: GitDiffOptions) {
   const [list, stats, extra] = yield* Effect.all(
     [
-      ctx.git.diff(ctx.directory, ref, options?.target),
-      ctx.git.stats(ctx.directory, ref, options?.target),
-      options?.target ? Effect.succeed([]) : ctx.git.status(ctx.directory),
+      ctx.git.diff(ctx.directory, ref, options?.target, options?.path),
+      ctx.git.stats(ctx.directory, ref, options?.target, options?.path),
+      options?.target ? Effect.succeed([]) : ctx.git.status(ctx.directory, options?.path),
     ],
     { concurrency: 3 },
   )
+  const selected = merge(
+    list,
+    extra.filter((item) => item.code === "??"),
+  ).filter((item) => options?.path === undefined || item.file === options.path)
   return yield* files(
     ctx,
     ref,
-    merge(
-      list,
-      extra.filter((item) => item.code === "??"),
-    ),
+    selected,
     nums(stats),
-    yield* batchPatches(ctx, ref, list, options),
+    yield* batchPatches(
+      ctx,
+      ref,
+      selected.filter((item) => item.code !== "??"),
+      options,
+    ),
     options,
   )
 })
 
 const track = Effect.fnUntraced(function* (ctx: Ctx, ref: string | undefined, options?: DiffOptions) {
-  if (!ref) return yield* files(ctx, ref, yield* ctx.git.status(ctx.directory), new Map(), emptyBatch(), options)
+  if (!ref) {
+    const list = (yield* ctx.git.status(ctx.directory, options?.path)).filter(
+      (item) => options?.path === undefined || item.file === options.path,
+    )
+    return yield* files(ctx, ref, list, new Map(), emptyBatch(), options)
+  }
   return yield* diffAgainstRef(ctx, ref, options)
 })

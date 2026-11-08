@@ -69,7 +69,7 @@ export default function ArtifactView(props: {
   path: string
   content: FileContent
   cacheKey?: string
-  source: JSX.Element
+  source?: JSX.Element
 }) {
   const ctx = useExtension()
   const locale = ctx.locale
@@ -154,7 +154,7 @@ export default function ArtifactView(props: {
     <>
       <ArtifactToolbar
         mode={state().mode}
-        onModeChange={previewable() ? (mode) => change({ mode }) : undefined}
+        onModeChange={previewable() && Object.hasOwn(props, "source") ? (mode) => change({ mode }) : undefined}
         meta={meta()}
         actions={
           <Show when={kind() === "html"}>
@@ -639,8 +639,7 @@ function ArtifactVideo(props: MediaProps) {
           onClick={toggle}
           style={box.ready ? { left: `${box.left}px`, top: `${box.top}px` } : { right: "72px", bottom: "48px" }}
           classList={{
-            "absolute z-10 flex size-12 items-center justify-center transition-opacity focus-visible:opacity-100 focus-visible:outline-none":
-              true,
+            "absolute z-10 flex size-12 items-center justify-center transition-opacity focus-visible:opacity-100 focus-visible:outline-none": true,
             "opacity-100": controlsVisible(),
             "pointer-events-none opacity-0": !controlsVisible(),
           }}
