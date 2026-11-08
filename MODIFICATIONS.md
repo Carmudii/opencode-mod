@@ -1,7 +1,7 @@
 # OpenCode Mod
 
-This fork is based on upstream OpenCode `v2.1.2`
-(`a517687fde98a7329ada3ae644a01a9fc6c4e99e`), retaining its MIT license and
+This fork is based on upstream OpenCode `v2.2.6`
+(`dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06`), retaining its MIT license and
 history. Install and update from the `master` branch to get the native
 customizations and web workspace described below.
 
@@ -27,6 +27,11 @@ customizations and web workspace described below.
   Markdown. Rendered inline text and styles use the same parsed representation
   before and after asynchronous highlighting, preventing completed prefixes from
   flickering as new characters arrive. Code fences retain language highlighting.
+- Web and terminal clients reveal new text one grapheme per rendered frame,
+  independently of incoming token chunks. Completion drains the remaining text
+  at the same cadence; resuming a paused frame does not dump a catch-up batch.
+  Existing history appears immediately. The terminal behavior also works with
+  `--standalone`, without a character-splitting HTTP proxy.
 - Session tabs have a distinct background. Chat, Shell, Write and Patch cards
   share consistent gutters, including narrow layouts.
 - Global Settings can enable automatic backgrounding and adjust its delay from
@@ -39,6 +44,9 @@ customizations and web workspace described below.
   preferences. The native desktop keeps its existing tab layout.
 - The web titlebar offers Temporary with isolated server history and browser
   drafts in memory. Its namespace ends on close, reload or expiry.
+  Initial model preferences and catalogs finish loading before the private draft
+  mounts. Cancelling startup cannot create a late draft, and editor autofocus
+  respects an active search in the ordinary sidebar.
 - Review retains its selection, inline comments and split/unified modes, with
   GitHub-style file headers and borders. An additional Git workspace handles
   local and remote operations without replacing the existing review flow.
@@ -51,6 +59,20 @@ customizations and web workspace described below.
 The OpenTUI Bun renderer correction is maintained as a normal Bun
 `patchedDependencies` entry. Installation applies it from the committed patch
 and lockfile; native source changes are already part of this repository.
+
+The 2.2.6 sync adopts upstream whole-conversation compaction, measured prompt
+sizing, provider activation, Markdown block updates and native persistent-terminal
+support. The superseded provider waits, terminal protocol wrappers and four
+OpenTUI table-refresh patch sections were removed. The remaining OpenTUI patch
+targets 0.8.1; the diff hover correction targets Pierre 1.6.1.
+
+Character reveal follows each client's frame scheduler and waits for Markdown or
+syntax highlighting to paint before advancing. It preserves Unicode graphemes,
+including emoji split across incoming chunks. Browser reduced-motion preferences
+and the terminal's `animations: false` setting bypass the animation. A producer
+faster than the display can leave text waiting to be shown; completion does not
+flush that queue into one sudden burst. This is presentation timing, not a change
+to model requests, prompts, stored history or token delivery.
 
 Upstream 2.1.2 includes the [native fetch idle-timeout correction](https://github.com/anomalyco/opencode/pull/55007)
 and [shared retry policy for buffered generation](https://github.com/anomalyco/opencode/pull/56497).
@@ -196,7 +218,7 @@ delay. Shell output is bounded to recent output for large jobs.
 
 ## Requirements
 
-Install Git, GitHub CLI (`gh`), **Bun 1.4.2** as pinned by `packageManager`, and
+Install Git, GitHub CLI (`gh`), **Bun 1.4.4** as pinned by `packageManager`, and
 **Node.js 24**. Make sure these tools are available on `PATH` in the terminal
 used for the build:
 
@@ -328,6 +350,9 @@ Terminal background synchronizer are separate global customizations. They are
 not required to build the native fork and are not bundled here. Keep a separate
 private backup of the settings, credentials and session data you need when
 moving machines; cloning this repository does not recreate that personal setup.
+When using native character reveal, disable the older proxy in its
+`smooth-stream.json` (`enabled: false`) to avoid applying a second pacing layer.
+This setting controls that optional proxy, not the native animation.
 
 The cache fix removes a verified client-side history mutation. Actual compaction,
 cache eviction, server/model changes and capacity fallback can still cause a
@@ -337,7 +362,7 @@ omitted images are restored. Provider image/payload limits still apply.
 ## Maintaining the fork
 
 Make future changes in this source tree, commit them to `master`, and rebuild.
-Keep the dependency patch and `bun.lock` together when updating OpenTUI.
+Keep the dependency patches and `bun.lock` together when updating OpenTUI or Pierre.
 
 For upstream updates, configure `upstream` to
 `https://github.com/anomalyco/opencode.git`, fetch the desired release, and merge
@@ -349,6 +374,26 @@ upstream API changes still need review.
 
 Run the repository check with `bun run check`. Run package tests from their
 package directories; the repository intentionally rejects tests from its root.
+
+The 2.2.6 sync passed the 32-task repository check, official app/session-UI and
+E2E TypeScript checks, five production-component browser pacing cases, 32 focused
+web workflow cases and 32 Review browser cases on macOS Apple Silicon. The web
+workflow cases cover Temporary startup, cancellation, failure recovery, isolation,
+mobile layout, retained sidebar focus, drafts, session deletion and folder creation.
+The Unicode reveal, native TUI renderer, backend transport/compaction, terminal,
+Git and Temporary suites also passed. All 85 Harness2 integration cases passed
+against the compiled V2 runtime and pinned V1 runtime with localhost fixtures;
+52 Loop plugin checks passed against the host's Effect 4.1.0 runtime.
+
+The complete CLI/web build passed. Isolated compiled-runtime checks verified
+password protection, API access, embedded JavaScript/CSS delivery, and standalone
+TUI startup and clean exit. Installation replaces the binary atomically and keeps
+existing processes running; the updated interface is used by subsequent launches.
+
+These checks do not measure production vLLM cache hit rate or TTFT, physical
+screen frame rate, Windows behavior or live remote Git authentication. Two
+upstream large-folder VCS fixtures reached their 30-second timeout; their limits
+were not changed. The full monorepo unit-test suite was not run.
 
 The image-prefix work was verified with nine offline historical serialization
 snapshots, focused core/installer tests, TypeScript checks, and a complete
@@ -389,10 +434,9 @@ All 85 Harness2 integration tests passed with the new compiled 2.1.2 executable
 and pinned V1 runtime against localhost providers, including JSONC configuration
 support in the runner and installer; no production inference was used.
 
-Known verification limits remain visible: the existing review keeper has three
-baseline failures, the session-entry benchmark has two baseline assertions that
-reject worktree-refresh POSTs, and E2E typechecking reports nine errors in
-untouched upstream files. A single cold-entry sample changed from 254.7/275.6 ms
+That 2.1.2 verification recorded three baseline review-keeper failures, two
+session-entry benchmark assertions that rejected worktree-refresh POSTs, and nine
+E2E type errors. A single cold-entry sample changed from 254.7/275.6 ms
 (first correct/stable) to 316.5/330.5 ms; this is not a statistically meaningful
 performance comparison. These checks do not measure production model TTFT,
 physical terminal frame rate, or remote SSH/HTTPS Git authentication.

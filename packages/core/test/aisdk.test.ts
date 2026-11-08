@@ -2,30 +2,33 @@ import { APICallError } from "@ai-sdk/provider"
 import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
+import { ModelRetry } from "@opencode/core/model-retry"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import {
-  Media,
-  LLM,
+  ai,
   AIError,
   CompactionPart,
-  ProviderID,
   HttpContext,
   InvalidRequestError,
+  isContextOverflowFailure,
   LLMEvent,
+  Media,
   Message,
+  ProviderID,
   RateLimitError,
   TransportError,
   UnknownProviderError,
-  isContextOverflowFailure,
-} from "@opencode/ai"
+} from "@opencode/ai/effect"
 import { LLMClient, RequestExecutor, type HttpMiddleware } from "@opencode/ai/route"
-import { compileRequest } from "@opencode/ai/route/client"
+import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(AISDK.locationLayer)
@@ -81,7 +84,7 @@ it.effect("rejects native provider compaction rather than silently dropping repl
     })
     const resolved = yield* aisdk.model(model("@ai-sdk/openai"))
     const error = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: resolved,
         messages: [
           Message.assistant(
@@ -150,7 +153,7 @@ it.effect("uses canonical names and metadata without merging connection cache pa
     expect(resolved).toMatchObject({ id: "api-model", provider: "openai" })
     expect(resolved.route).toMatchObject({ provider: "openai", providerMetadataKey: "openai" })
     expect(resolved.route.model({ id: "another-model" })).toMatchObject({ provider: "openai" })
-    const prepared = yield* compileRequest(LLM.request({ model: resolved, prompt: "Hello" }))
+    const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
     expect(prepared.body.providerOptions).toEqual({ openai: { reasoningEffort: "high" } })
   }),
 )
@@ -170,6 +173,9 @@ it.effect("projects request settings, headers, and body overlays", () =>
       apiKey: "secret",
       thinkingConfig: { thinkingBudget: 1024 },
       compaction: { type: "native" },
+      cache: { ttl: "1h" },
+      encoding: "gzip",
+      timeout: 600_000,
       transport: "websocket",
       fetchVerbose: true,
     })
@@ -179,7 +185,7 @@ it.effect("projects request settings, headers, and body overlays", () =>
       body: { safety_setting: "strict" },
     })
     const prepared = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: resolved,
         prompt: "Hello",
         providerOptions: { safetySettings: [{ category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" }] },
@@ -194,9 +200,8 @@ it.effect("projects request settings, headers, and body overlays", () =>
     })
     expect(prepared.body.headers).toEqual({ "x-test": "header" })
     expect(body).toEqual({ safety_setting: "strict" })
-    expect(options).not.toHaveProperty("compaction")
-    expect(options).not.toHaveProperty("transport")
-    expect(options).not.toHaveProperty("fetchVerbose")
+    for (const key of ["compaction", "cache", "encoding", "timeout", "transport", "fetchVerbose"])
+      expect(options).not.toHaveProperty(key)
   }),
 )
 
@@ -206,7 +211,9 @@ it.effect("uses only the provider timeout signal when the request signal is null
     let wrappedFetch: typeof fetch | undefined
     let requestSignal: AbortSignal | null | undefined
     yield* aisdk.hook.sdk((event) => {
-      wrappedFetch = event.options.fetch
+      if (typeof event.options.fetch === "function") {
+        wrappedFetch = event.options.fetch as typeof fetch
+      }
       event.sdk = { languageModel: () => ({ provider: event.model.providerID }) }
     })
 
@@ -237,7 +244,7 @@ it.effect("lowers chronological system updates to wrapped user messages", () =>
 
     const resolved = yield* aisdk.model(model("opaque-provider"))
     const prepared = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: resolved,
         system: "Initial instructions.",
         messages: [
@@ -276,7 +283,7 @@ it.effect("leaves max output tokens unset when the request omits them", () =>
       ...model("@openrouter/ai-sdk-provider"),
       limit: { context: 500_000, output: 500_000 },
     })
-    const prepared = yield* compileRequest(LLM.request({ model: resolved, prompt: "Hello" }))
+    const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
 
     expect(prepared.body.maxOutputTokens).toBeUndefined()
   }),
@@ -295,7 +302,7 @@ it.effect("maps pro reasoning bodies to AI SDK provider options", () =>
       ...model("@ai-sdk/openai"),
       body: { reasoning: { mode: "pro" } },
     })
-    const prepared = yield* compileRequest(LLM.request({ model: resolved, prompt: "Hello" }))
+    const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
 
     expect(body).toBeUndefined()
     expect(prepared.body.providerOptions).toEqual({
@@ -320,7 +327,7 @@ it.effect("maps package-specific AI SDK provider option keys", () =>
     ] as const
     for (const [packageName, key, settings] of cases) {
       const resolved = yield* aisdk.model(model(packageName, { reasoningEffort: "high" }))
-      const prepared = yield* compileRequest(LLM.request({ model: resolved, prompt: "Hello" }))
+      const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
       expect(prepared.body.providerOptions).toEqual({ [key]: settings })
     }
   }),
@@ -334,13 +341,13 @@ it.effect("forces reasoning and projects both Azure AI SDK namespaces", () =>
     })
 
     const openai = yield* aisdk.model(model("@ai-sdk/openai", { reasoningEffort: "high" }))
-    const openaiPrepared = yield* compileRequest(LLM.request({ model: openai, prompt: "Hello" }))
+    const openaiPrepared = yield* compileRequest(ai.request({ model: openai, prompt: "Hello" }))
     expect(openaiPrepared.body.providerOptions).toEqual({
       openai: { reasoningEffort: "high", forceReasoning: true },
     })
 
     const azure = yield* aisdk.model(model("@ai-sdk/azure", { reasoningEffort: "high" }))
-    const azurePrepared = yield* compileRequest(LLM.request({ model: azure, prompt: "Hello" }))
+    const azurePrepared = yield* compileRequest(ai.request({ model: azure, prompt: "Hello" }))
     expect(azurePrepared.body.providerOptions).toEqual({
       openai: { reasoningEffort: "high", forceReasoning: true },
       azure: { reasoningEffort: "high", forceReasoning: true },
@@ -362,7 +369,7 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
       }),
       modelID: Model.ID.make("anthropic/claude-sonnet-5"),
     })
-    const anthropicPrepared = yield* compileRequest(LLM.request({ model: anthropic, prompt: "Hello" }))
+    const anthropicPrepared = yield* compileRequest(ai.request({ model: anthropic, prompt: "Hello" }))
     expect(anthropicPrepared.body.providerOptions).toEqual({
       gateway: { order: ["anthropic"] },
       anthropic: { thinking: { type: "adaptive" } },
@@ -372,7 +379,7 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
       ...model("@ai-sdk/gateway", { reasoningConfig: { type: "enabled" } }),
       modelID: Model.ID.make("amazon/nova-2-lite"),
     })
-    const bedrockPrepared = yield* compileRequest(LLM.request({ model: bedrock, prompt: "Hello" }))
+    const bedrockPrepared = yield* compileRequest(ai.request({ model: bedrock, prompt: "Hello" }))
     expect(bedrockPrepared.body.providerOptions).toEqual({
       bedrock: { reasoningConfig: { type: "enabled" } },
     })
@@ -382,7 +389,7 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
       modelID: Model.ID.make("openai/gpt-5.5"),
     })
     const openaiPrepared = yield* compileRequest(
-      LLM.request({ model: openai, prompt: "Hello", providerOptions: { textVerbosity: "low" } }),
+      ai.request({ model: openai, prompt: "Hello", providerOptions: { textVerbosity: "low" } }),
     )
     expect(openaiPrepared.body.providerOptions).toEqual({
       gateway: { order: ["openai"] },
@@ -393,7 +400,7 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
       ...model("@ai-sdk/gateway", { reasoningEffort: "high" }),
       modelID: Model.ID.make("deepseek/deepseek-v4"),
     })
-    const fallbackPrepared = yield* compileRequest(LLM.request({ model: fallback, prompt: "Hello" }))
+    const fallbackPrepared = yield* compileRequest(ai.request({ model: fallback, prompt: "Hello" }))
     expect(fallbackPrepared.body.providerOptions).toEqual({
       deepseek: { reasoningEffort: "high" },
     })
@@ -419,7 +426,7 @@ it.effect("closes the open AI SDK reasoning part when the next one starts", () =
     })
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
-    const response = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Think" })).pipe(
+    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Think" })).pipe(
       Effect.provide(client),
     )
 
@@ -461,7 +468,7 @@ it.effect("normalizes repeated, reopened, and overlapping AI SDK fragment bounda
     })
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
-    const response = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Think" })).pipe(
+    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Think" })).pipe(
       Effect.provide(client),
     )
 
@@ -494,7 +501,7 @@ it.effect("projects replay metadata onto AI SDK prompt parts", () =>
     const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
     expect(resolved.route.providerMetadataKey).toBe("anthropic")
     const prepared = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: resolved,
         messages: [
           Message.assistant([
@@ -557,7 +564,7 @@ it.effect("normalizes file data across AI SDK prompt parts", () =>
     const resolved = yield* aisdk.model(model("opaque-provider"))
     const bytes = new Uint8Array([0, 1, 2, 3])
     const prepared = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: resolved,
         messages: [
           Message.user([
@@ -678,7 +685,7 @@ it.effect("does not treat SSE comment heartbeats as model progress", () =>
         fetch: customFetch,
       }),
     )
-    const result = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" })).pipe(
+    const result = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
       Effect.provide(client),
       Effect.result,
       Effect.ensuring(
@@ -746,7 +753,7 @@ for (const hooked of [false, true]) {
         ),
         { headerTimeout: false, chunkTimeout: false },
       )
-      const fiber = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+      const fiber = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
         Effect.provide(client),
         Effect.forkChild({ startImmediately: true }),
       )
@@ -794,7 +801,7 @@ for (const hooked of [false, true]) {
         // The caller must cancel the request even when the SSE timeout wrapper is disabled.
         { chunkTimeout: false },
       )
-      const fiber = yield* LLMClient.stream(LLM.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+      const fiber = yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
         Stream.tap((event) => {
           if (!LLMEvent.is.textDelta(event)) return Effect.void
           text.push(event.text)
@@ -829,6 +836,37 @@ for (const hooked of [false, true]) {
     }),
   )
 }
+// Not `it`, whose AISDK layer is already built with the harness's fetch and would be reused here.
+testEffect(Layer.empty).effect("sends AI SDK requests through the embedder's fetch when the provider names none", () =>
+  Effect.gen(function* () {
+    const sent: string[] = []
+    const embedder = async (input: Request | string | URL) => {
+      sent.push(input instanceof Request ? input.url : String(input))
+      return new Response(chatChunk("embedded"), { headers: { "content-type": "text/event-stream" } })
+    }
+    const response = yield* Effect.gen(function* () {
+      const aisdk = yield* AISDK.Service
+      yield* aisdk.hook.sdk((event) => {
+        event.sdk = createOpenAICompatible({
+          ...event.options,
+          name: String(event.options.name),
+          baseURL: String(event.options.baseURL),
+        })
+      })
+      const resolved = yield* aisdk.model(
+        model("@ai-sdk/openai-compatible", { apiKey: "test", baseURL: "https://example.test/v1" }),
+      )
+      return yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(Effect.provide(client))
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(AISDK.node, [LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(embedder))]),
+      ),
+    )
+
+    expect(sent).toEqual(["https://example.test/v1/chat/completions"])
+    expect(response.text).toBe("embedded")
+  }),
+)
 
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {
@@ -847,7 +885,7 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
       ),
     )
     const seen: string[] = []
-    const response = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" }), {
+    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" }), {
       http: (request, handler) =>
         Effect.gen(function* () {
           // Read the body twice the way session hooks do, to prove it is not a single-use stream.
@@ -886,7 +924,8 @@ for (const outcome of ["complete", "error", "cancel", "cancel before read"] as c
       let reads = 0
       let cancelled = false
       yield* aisdk.hook.sdk((event) => {
-        const request: typeof fetch = event.options.fetch
+        const request = event.options.fetch
+        if (typeof request !== "function") throw new Error("Expected SDK fetch implementation")
         event.sdk = {
           languageModel: () => ({
             ...streamModel([]),
@@ -950,7 +989,7 @@ for (const outcome of ["complete", "error", "cancel", "cancel before read"] as c
           },
         }),
       )
-      yield* LLMClient.stream(LLM.request({ model: resolved, prompt: "Hello" }), {
+      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" }), {
         http: (request, handler) => handler(request),
       }).pipe(Stream.runDrain, Effect.provide(client))
       expect(sent).toEqual([{ method: "POST", body: '{"fixture":"é"}' }])
@@ -971,7 +1010,7 @@ it.effect("sends AI SDK requests directly when no HTTP hook middleware is attach
         { preconnect: fetch.preconnect },
       ),
     )
-    const response = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" })).pipe(
+    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
       Effect.provide(client),
     )
     expect(bodies).toHaveLength(1)
@@ -1005,7 +1044,7 @@ it.effect("fails with a retryable transport error when response headers time out
         fetch: customFetch,
       }),
     )
-    const error = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" })).pipe(
+    const error = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
       Effect.provide(client),
       Effect.flip,
     )
@@ -1037,7 +1076,7 @@ it.effect("emits malformed AI SDK tool input without executing it", () =>
     })
 
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    const response = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Lookup" })).pipe(
+    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
       Effect.provide(client),
     )
 
@@ -1075,7 +1114,7 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
     })
 
     const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
-    const error = yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Search" })).pipe(
+    const error = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Search" })).pipe(
       Effect.provide(client),
       Effect.flip,
     )
@@ -1103,7 +1142,7 @@ const streamFailure = (failure: unknown, streamed = false) =>
       }
     })
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    return yield* LLMClient.generate(LLM.request({ model: resolved, prompt: "Hello" })).pipe(
+    return yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
       Effect.provide(client),
       Effect.flip,
     )
@@ -1354,6 +1393,21 @@ it.effect("classifies native fetch failures as request transport errors", () =>
     expect(error.message).toBe("connect ECONNREFUSED 127.0.0.1:443")
     expect(error.reason.cause).toBe(cause)
     expect(SessionRunnerRetry.isRetryable(error)).toBeTrue()
+  }),
+)
+
+it.effect("keeps the code of a host name that didn't resolve", () =>
+  Effect.gen(function* () {
+    const dns = Object.assign(new Error("getaddrinfo ENOTFOUND api.example.com"), { code: "ENOTFOUND" })
+    const raw = yield* streamFailure(dns)
+    expect(raw.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "ENOTFOUND" })
+    expect(ModelRetry.isUnreachable(raw)).toBeTrue()
+
+    const wrapped = yield* streamFailure(
+      apiCallError({ message: "Cannot connect to API: getaddrinfo ENOTFOUND", isRetryable: true, cause: dns }),
+    )
+    expect(wrapped.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "ENOTFOUND" })
+    expect(ModelRetry.isUnreachable(wrapped)).toBeTrue()
   }),
 )
 

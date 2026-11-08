@@ -1,5 +1,5 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
-import { RGBA, TextAttributes, type MouseEvent } from "@opentui/core"
+import { RGBA, TextAttributes, type MarkdownRenderable, type MouseEvent } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type {
   SessionMessageAssistant,
@@ -15,6 +15,7 @@ import { Locale } from "../../util/locale"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
+import { createPacedText } from "../../util/paced-text"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -41,6 +42,7 @@ export function toolDisplay(tool: string) {
 }
 
 export function ReasoningPart(props: {
+  initial?: string
   last: boolean
   part: SessionMessageAssistantReasoning
   message: SessionMessageAssistant
@@ -61,6 +63,14 @@ export function ReasoningPart(props: {
     () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
   )
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
+  let markdown: MarkdownRenderable | undefined
+  const display = createPacedText({
+    initial: props.initial,
+    text: () => props.part.text.replace("[REDACTED]", ""),
+    live: () => !isDone(),
+    enabled: () => ctx.config.animations !== false && (!inMinimal() || expanded()),
+    renderable: () => markdown,
+  })
   const duration = createMemo(() => {
     const end = props.part.time?.completed ?? props.message.time.completed
     const start = props.part.time?.created ?? props.message.time.created
@@ -100,9 +110,10 @@ export function ReasoningPart(props: {
               paddingLeft={inMinimal() ? 3 : 1}
             >
               <markdown
+                ref={(node) => (markdown = node)}
                 syntaxStyle={thinkingSyntax()}
-                content={content()}
-                streaming={!isDone()}
+                content={display.shown().trim()}
+                streaming={display.streaming()}
                 internalBlockMode="top-level"
                 tableOptions={{ style: "grid", cellPaddingX: 1 }}
                 conceal={ctx.markdownMode() === "rendered"}
@@ -171,6 +182,7 @@ function ReasoningHeader(props: {
 }
 
 export function TextPart(props: {
+  initial?: string
   last: boolean
   part: SessionMessageAssistantText
   message: SessionMessageAssistant
@@ -179,15 +191,24 @@ export function TextPart(props: {
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
+  let markdown: MarkdownRenderable | undefined
+  const display = createPacedText({
+    initial: props.initial,
+    text: () => props.part.text,
+    live: () => props.message.time.completed === undefined,
+    enabled: () => ctx.config.animations !== false,
+    renderable: () => markdown,
+  })
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} paddingRight={2} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
+          ref={(node) => (markdown = node)}
           syntaxStyle={syntax()}
           renderNode={plugins.markdown()}
-          content={props.part.text.trim()}
-          streaming={props.message.time.completed === undefined}
+          content={display.shown().trim()}
+          streaming={display.streaming()}
           internalBlockMode="top-level"
           tableOptions={{ style: "grid", cellPaddingX: 1 }}
           conceal={ctx.markdownMode() === "rendered"}

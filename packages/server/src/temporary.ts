@@ -239,6 +239,8 @@ function borrowedCredentials(parent: Credential.Interface): Credential.Interface
     all: () => parent.all().pipe(Effect.map(readable)),
     list: (id) => parent.list(id).pipe(Effect.map(readable)),
     get: (id) => parent.get(id).pipe(Effect.map((entry) => (entry?.value.type === "oauth" ? undefined : entry))),
+    // A parent's in-flight refresh returns OAuth material, so child locks must not join it.
+    lock: () => Effect.succeed(undefined),
     update: () => Effect.die(unavailable()),
     create: () => Effect.die(unavailable()),
     activate: () => Effect.die(unavailable()),

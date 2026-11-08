@@ -67,6 +67,7 @@ async function fixture(options: { enabled?: boolean; noops?: number; tabs?: stri
         : ids.map(info),
       cursor: {},
     })
+    if (url.pathname === "/api/session/active") return
     const match = url.pathname.match(/^\/api\/session\/([^/]+)(.*)$/)
     if (!match) return
     const [, id, suffix] = match
@@ -93,6 +94,7 @@ async function fixture(options: { enabled?: boolean; noops?: number; tabs?: stri
     if (suffix === "/view" || suffix === "/environment") return new Response(null, { status: 204 })
   }, events)
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: request => calls.fetch(request) })
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(run({
     app: { name: "test", version: "test", channel: "test" },
     server: { endpoint: { url: server.url.toString() } },
@@ -109,9 +111,10 @@ async function fixture(options: { enabled?: boolean; noops?: number; tabs?: stri
     },
     packages: { prepare: async () => ({ directory: "" }) },
     args: { sessionID },
-    terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+    terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
     log: () => {},
   }).pipe(Effect.provide(Global.layerWith({ state: root.path })), Effect.provide(FileSystem.layerNoop({}))))
+  await ready.promise
   await setup.waitForFrame(frame => frame.includes("Auto-background fixture"))
   return {
     ...setup, sessionID, posts, mutations, emit, complete, file, permissionReads,

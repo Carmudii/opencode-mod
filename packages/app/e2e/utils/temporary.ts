@@ -72,9 +72,10 @@ export async function temporaryWorkspace(
 
   const workspace = await open(page, {
     name: "NormalHistory",
+    findFiles: () => [],
     provider: input.provider ?? provider(),
     seed: {
-      projects: { local: projects.map((item) => ({ worktree: item.worktree, expanded: true })) },
+      usedProjects: { local: projects.map((item) => item.id) },
       ...input.seed,
     },
     project: { sandboxes: input.worktree ? [input.worktree.directory] : [] },
@@ -123,6 +124,7 @@ export async function temporaryWorkspace(
     }),
     sessions: [],
     createdSessionTitle: "TemporaryHistory",
+    findFiles: () => [],
     provider: input.provider ?? provider(),
     pageMessages: () => ({ items: [] }),
     onFileWrite: (input) => uploads.push(input.body),

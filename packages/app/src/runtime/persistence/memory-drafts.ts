@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect"
+import { uuid } from "@opencode/util/uuid"
 import { createDraftStore } from "./drafts"
 
 const reference = Schema.decodeUnknownOption(
@@ -14,7 +15,7 @@ const reference = Schema.decodeUnknownOption(
 export function createMemoryDraftStore() {
   const documents = new Map<string, string>()
   const blobs = new Map<string, Blob>()
-  const scope = `temporary:${crypto.randomUUID()}:`
+  const scope = `temporary:${uuid()}:`
   let disposed = false
 
   const store = createDraftStore(

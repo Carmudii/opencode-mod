@@ -13,7 +13,7 @@ import { useCommand } from "@/shell/commands/command"
 import { useToast } from "@/shell/notifications/toast"
 import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
-import type { PromptModel } from "@/composer/persistence"
+import type { PromptModel } from "@/composer/state"
 import { TemporaryToggle } from "./temporary-toggle"
 
 export function TemporaryWindowControl(props: {

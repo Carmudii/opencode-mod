@@ -10,14 +10,12 @@ import { createWebPlatform } from "./web"
 import { createApiForServer } from "@/runtime/server/api"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
-import { ServerScope } from "@/runtime/server/scope"
-import { clearSessionMessageHandoffs } from "@/session/handoff"
 import { flushPersisted } from "@/runtime/persistence/persist"
 import { Persist } from "@/runtime/persistence/storage"
 import { useGlobal } from "@/runtime/server/runtime"
 import { initialLayout } from "@/shell/state/layout"
 import { defaultSettings, type Settings } from "@/settings/model"
-import type { PromptModel } from "@/composer/persistence"
+import type { PromptModel } from "@/composer/state"
 import { retainTemporaryWindow, type TemporaryWindow } from "./temporary-window"
 import pkg from "../../../package.json"
 
@@ -160,10 +158,6 @@ export function openTemporarySession(input: {
     dispose?.()
     web.dispose()
 
-    if (state.window)
-      clearSessionMessageHandoffs(
-        ServerScope.fromServerKey(ServerConnection.key({ type: "http", http: state.window.server })),
-      )
     host.remove()
 
     for (const { element, inert, visibility } of portals) {
@@ -327,18 +321,24 @@ function TemporaryStart(props: {
   const global = useGlobal()
   // Hydrate the private tab store before routing; an initial asynchronous transition can suspend the draft.
   let started = false
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   createEffect(() => {
     if (started || !tabs.ready() || !props.input.directory) return
-    started = true
     const connection: ServerConnection.Http = { type: "http", http: props.input.server }
-    const context = global.ensureServerCtx(connection)
+    const context = global.serverCtx(ServerConnection.key(connection))
+
+    if (!context) return
+    started = true
     const directory = props.projectDirectory ?? props.input.directory
-    context.projects.open(directory)
     context.projects.touch(directory)
     const location = { directory: props.input.directory }
-    // The composer can appear ready before its agents or workspace resolve. Join their
-    // cached loads before revealing it, and retain failures for startup recovery.
+    // Hydrate the private scope before routing. Opening a draft during the initial
+    // model-store load can suspend its first mount before the composer reports readiness.
     void Promise.all([
+      global.models.ready.promise,
       context.data.location.syncInfo(location),
       context.data.project.sync(),
       context.data.location.vcs.sync(location),
@@ -349,17 +349,21 @@ function TemporaryStart(props: {
       context.data.location.provider.sync(location),
       context.data.location.model.sync(location),
       context.data.location.agent.sync(location),
-      tabs.newDraft(
-        {
-          server: ServerConnection.key(connection),
-          directory: props.input.directory,
-          worktree: props.worktree,
-          branch: props.branch,
-        },
-        undefined,
-        props.model,
-      ),
     ])
+      .then(() => {
+        if (disposed) return
+
+        return tabs.newDraft(
+          {
+            server: ServerConnection.key(connection),
+            directory: location.directory,
+            worktree: props.worktree,
+            branch: props.branch,
+          },
+          undefined,
+          props.model,
+        )
+      })
       .then(props.ready)
       .catch(props.failed)
   })

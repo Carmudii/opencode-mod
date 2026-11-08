@@ -81,6 +81,8 @@ for (const viewport of [
       await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(scrollTop)
       if (!mobile) {
         await expect(search).toHaveValue("Review note")
+        // Upstream closes search on blur; refocusing must restore the same highlighted result.
+        await search.focus()
         await expect(search).toHaveAttribute("aria-activedescendant", selectedResult!)
       }
       if (mobile) {
@@ -136,6 +138,8 @@ for (const viewport of [
       await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(scrollTop)
       if (!mobile) {
         await expect(search).toHaveValue("Review note")
+        // Upstream closes search on blur; refocusing must restore the same highlighted result.
+        await search.focus()
         await expect(search).toHaveAttribute("aria-activedescendant", selectedResult!)
       }
       if (mobile) {
@@ -185,8 +189,10 @@ for (const worktree of [undefined, { directory: "C:/OpenCode/selected-worktree",
       await expect(normal.getByText("New worktree", { exact: true })).toBeVisible()
       if (worktree) {
         await normal.getByRole("button", { name: "New worktree", exact: true }).click()
-        await page.getByRole("menuitem", { name: "Worktree", exact: true }).hover()
-        await page.getByRole("menuitem", { name: workspace, exact: true }).click()
+        await page
+          .getByRole("dialog")
+          .getByRole("option", { name: `${workspace} ${worktree.directory}`, exact: true })
+          .click()
         await expect(normal.getByText(worktree.branch, { exact: true })).toBeVisible()
       }
       await editor.fill("keep the ordinary draft")
@@ -194,7 +200,8 @@ for (const worktree of [undefined, { directory: "C:/OpenCode/selected-worktree",
       const child = page.locator(temporaryRoot)
       if (gate) {
         await gate.arrived
-        await expect(child.locator('[data-action="composer-model"]')).toHaveText("Thinking Model")
+        await expect(normal.locator('[data-action="composer-model"]')).toHaveText("Thinking Model")
+        await expect(page.getByRole("status")).toHaveText("Opening…")
         await expect(editor).toBeVisible()
         await expect(child.locator('[data-component="composer-editor"]')).toBeHidden()
         gate.release()
@@ -463,13 +470,15 @@ test("Temporary toggles without navigating the document", async ({ page }) => {
     await page.getByRole("button", { name: "Temporary", exact: true }).filter({ visible: true }).click()
     await expect(page.getByRole("button", { name: "Temporary", exact: true })).toHaveAttribute("aria-pressed", "true")
     await expect(page.locator('iframe[title="Temporary chat"]')).toHaveCount(0)
-    await expect(page.locator('[data-component="composer-editor"][contenteditable="true"]:visible')).toBeEditable()
+    await expect(page.locator(temporaryRoot).locator('[data-component="composer-editor"]')).toBeVisible()
+    await expect(page.locator(temporaryRoot).locator('[data-component="composer-editor"]')).toBeEditable()
     expect(fixture.navigations).toEqual([])
     await page.getByRole("button", { name: "Temporary", exact: true }).filter({ visible: true }).click()
     await expect(page.getByRole("button", { name: "Temporary", exact: true })).toHaveAttribute("aria-pressed", "false")
     expect(fixture.navigations).toEqual([])
     await page.getByRole("button", { name: "Temporary", exact: true }).click()
     const next = page.locator(temporaryRoot)
+    await expect(next.locator('[data-component="composer-editor"]')).toBeVisible()
     await expect(next.locator('[data-component="composer-editor"]')).toBeEditable()
     await expect(next.locator('[data-component="composer-editor"]')).toHaveText("")
     await next.getByRole("button", { name: "Temporary", exact: true }).click()
@@ -534,8 +543,9 @@ for (const resource of ["config", "agent"]) {
       )
       await normal.getByRole("button", { name: "Temporary", exact: true }).click()
       await gate.arrived
-      if (resource === "agent")
-        await expect(page.locator(`${temporaryRoot} [data-action="composer-model"]`)).toHaveCount(1)
+      await expect(editor).toBeVisible()
+      await expect(editor).toHaveText("keep the draft after failed startup")
+      await expect(page.getByRole("status")).toHaveText("Opening…")
       gate.release()
       await failure
       await expect(page.locator(temporaryRoot)).toHaveCount(0)
@@ -640,8 +650,8 @@ test("temporary toggle restores the regular draft and history in the same tab", 
     const modifier = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"))
     await page.keyboard.press(`${modifier}+Shift+P`)
     const palette = child.getByRole("dialog")
-    await expect(palette.getByRole("textbox")).toBeFocused()
-    await palette.getByRole("textbox").click()
+    await expect(palette.getByRole("combobox", { name: "Search files, commands, and sessions" })).toBeFocused()
+    await palette.getByRole("combobox", { name: "Search files, commands, and sessions" }).click()
     await page.keyboard.press("Escape")
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await expect(child.locator(`a[href="${sessionHref("ses_normalhistory")}"]`)).toHaveCount(0)
@@ -878,7 +888,7 @@ test("Temporary controls require a new draft and existing chats have no conversi
     const mac = await page.evaluate(() => /(Mac|iPod|iPhone|iPad)/.test(navigator.platform))
     await page.keyboard.press(mac ? "Meta+Shift+P" : "Control+Shift+P")
     const dialog = page.getByRole("dialog")
-    const search = dialog.getByRole("textbox")
+    const search = dialog.getByRole("combobox", { name: "Search files, commands, and sessions" })
     await expect(search).toBeFocused()
     await expect(dialog.getByRole("option")).not.toHaveCount(0)
     await search.fill("temporary")

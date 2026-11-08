@@ -30,6 +30,7 @@ const DiffQuery = Schema.Struct({
   base: optional(Schema.String),
   path: optional(Schema.String),
   context: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional),
+  untracked: optional(Vcs.Untracked),
 })
 
 export const VcsGroup = HttpApiGroup.make("server.vcs")

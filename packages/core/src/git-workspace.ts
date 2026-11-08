@@ -78,7 +78,7 @@ const layer = Layer.effect(
       const result = yield* proc
         .run(
           ChildProcess.make(
-            gitExecutable,
+            gitExecutable(),
             ["--no-pager", "-c", "core.quotepath=false", "-c", "protocol.ext.allow=never", ...args],
             {
               cwd: repository.worktree,

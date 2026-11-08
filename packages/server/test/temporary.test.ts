@@ -12,8 +12,8 @@ import { Session } from "@opencode/schema/session"
 import { Credential } from "@opencode/schema/credential"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { Shell } from "@opencode/schema/shell"
-import { Context, Effect, Exit, Layer, Schedule, Schema, Scope } from "effect"
-import { HttpRouter, HttpServer } from "effect/http"
+import { Context, Effect, Exit, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { HttpRouter, HttpServer, HttpServerRequest } from "effect/http"
 import { TestClock } from "effect/testing"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -391,6 +391,14 @@ it.live("preserves rotating OAuth credentials for normal refresh after a lease c
                   ...integration,
                   list: () =>
                     Effect.gen(function* () {
+                      // Provider catalog reconciliation also lists integrations. Exercise refresh only for the
+                      // explicit HTTP reads below, so normal-server background reads cannot consume the fixture.
+                      const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest)
+                      if (
+                        Option.isNone(request) ||
+                        new URL(request.value.url, "http://opencode.local").pathname !== "/api/integration"
+                      )
+                        return yield* integration.list()
                       const connection = yield* integration.connection.active(integrationID)
                       if (connection) yield* integration.connection.resolve(connection).pipe(Effect.orDie)
                       for (const id of oauthIDs)

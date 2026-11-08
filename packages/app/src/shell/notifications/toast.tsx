@@ -6,12 +6,14 @@ import {
   useToastScope,
   useToaster,
   showToast,
-  toaster,
   type ToastOptions,
 } from "@opencode/ui/toast"
 import { onCleanup, Show, type ParentProps } from "solid-js"
 import { usePlatform } from "@/runtime/platform/platform"
 import { UploadProvider } from "@/composer/attachments/uploads"
+import { createEffect } from "solid-js"
+import { useLanguage } from "@/runtime/i18n/language"
+import { acknowledgeLocalStorageNotice, localStorageNoticePending } from "@/runtime/persistence/storage"
 
 type AppToastOptions = Omit<ToastOptions, "icon"> & {
   icon?: IconProps["name"]
@@ -19,6 +21,16 @@ type AppToastOptions = Omit<ToastOptions, "icon"> & {
 
 export function ToastRegion() {
   const platform = usePlatform()
+  const language = useLanguage()
+  createEffect(() => {
+    if (platform.temporary || !localStorageNoticePending()) return
+    acknowledgeLocalStorageNotice()
+    showAppToast({
+      variant: "error",
+      title: language.t("toast.storage.writeFailed.title"),
+      description: language.t("toast.storage.writeFailed.description"),
+    })
+  })
 
   return (
     <Show when={platform.active?.() ?? true}>
@@ -73,10 +85,6 @@ function appToastOptions(options: AppToastOptions | string): ToastOptions | stri
 }
 
 export { showAppToast as showToast }
-
-export function dismissToast(toastId: number) {
-  return toaster.dismiss(toastId)
-}
 
 function resolveIcon(icon: IconProps["name"] | undefined, variant: ToastOptions["variant"]) {
   const name = icon ?? (variant === "success" ? "check" : undefined)

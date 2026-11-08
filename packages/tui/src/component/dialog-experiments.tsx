@@ -25,6 +25,11 @@ export const experiments: Experiment[] = [
     title: "Auto-background commands",
     description: "Automatically background eligible shell and subagent calls, as with Ctrl+B. Set the delay in Settings (default: 5 seconds).",
   },
+  {
+    id: "client-mcp",
+    title: "TUI tools",
+    description: "Let the agent open terminals in this TUI (requires server support)",
+  },
 ]
 
 export function DialogExperiments() {

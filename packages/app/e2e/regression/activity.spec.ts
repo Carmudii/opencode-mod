@@ -251,6 +251,7 @@ test("persistent terminals observe without input or resize until explicit contro
         id: "pty_cli",
         sessionID: "ses_terminal_activity",
         title: "CLI build terminal",
+        userTitle: null,
         command: "zsh",
         args: [],
         cwd: "C:/OpenCode/TerminalActivity",

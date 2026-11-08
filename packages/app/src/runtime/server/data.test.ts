@@ -2,10 +2,16 @@ import { expect, test } from "bun:test"
 import type { SessionInfo } from "@opencode/client/promise"
 import { createSessionMutations } from "./data"
 
-// SAFETY: mutation filtering reads only the ID; other SessionInfo fields are not accessed.
-const session = { id: "ses_test" } as SessionInfo
+const session: SessionInfo = {
+  id: "ses_test",
+  projectID: "project",
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 0, updated: 0 },
+  location: { directory: "/project" },
+}
 
-test("keeps a successful removal applied to stale snapshots after its event arrives", async () => {
+test("keeps a removed session hidden after its deletion event, for lists cached before it", async () => {
   const release = Promise.withResolvers<void>()
   const mutation = createSessionMutations(async () => release.promise)
 
@@ -15,6 +21,12 @@ test("keeps a successful removal applied to stale snapshots after its event arri
   await request
   expect(mutation.apply([session])).toEqual([])
 
+  mutation.deleted(session.id)
+  expect(mutation.apply([session])).toEqual([])
+})
+
+test("hides a session another client deleted", () => {
+  const mutation = createSessionMutations(async () => {})
   mutation.deleted(session.id)
   expect(mutation.apply([session])).toEqual([])
 })
@@ -49,8 +61,11 @@ test("a confirmed deletion survives a late failure of its request", async () => 
   expect(mutation.apply([session])).toEqual([])
 })
 
-test("a deletion from another client filters later stale snapshots", () => {
-  const mutation = createSessionMutations(async () => {})
-  mutation.deleted(session.id)
+test("treats SessionNotFoundError on removal as already deleted", async () => {
+  const mutation = createSessionMutations(async () => {
+    throw JSON.parse('{"_tag":"SessionNotFoundError","sessionID":"ses_test","message":"Session not found: ses_test"}')
+  })
+
+  await expect(mutation.remove(session.id)).resolves.toBeUndefined()
   expect(mutation.apply([session])).toEqual([])
 })

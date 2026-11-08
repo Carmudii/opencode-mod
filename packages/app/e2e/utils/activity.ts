@@ -5,6 +5,7 @@ import { mockWorkspace, type WorkspaceInput } from "./workspace"
 import { expectSessionTitle } from "./waits"
 import { Schema } from "effect"
 import { MockShellNotFound } from "./mock-api"
+import type { MockPersistentPtyMessage } from "./persistent-pty"
 
 /** Isolated process fixtures while the shared server's persistent-terminal support is integrated. */
 export async function openActivity(
@@ -64,6 +65,11 @@ export async function openActivity(
 
     if (!info) return void socket.close({ code: 4404 })
 
+    const attachmentID = url.searchParams.get("attachment_id")
+
+    if (!attachmentID) throw new Error("The terminal must identify its attachment")
+    const cursor = Number(url.searchParams.get("cursor") ?? "0")
+    const send = (message: MockPersistentPtyMessage) => socket.send(JSON.stringify(message))
     const frames: Uint8Array[] = []
     const entry = { url, frames, socket, closed: false }
 
@@ -73,20 +79,21 @@ export async function openActivity(
 
       entry.frames.push(frame)
 
-      if (frame[0] === 0)
-        socket.send(
-          JSON.stringify({
-            type: "controller_changed",
-            attachmentID: url.searchParams.get("attachment_id"),
-            generation: 1,
-          }),
-        )
+      if (frame[0] === 0) send({ type: "controller_changed", attachmentID, generation: 1 })
     })
     socket.onClose(() => {
       entry.closed = true
     })
-    socket.send(JSON.stringify({ type: "attached", role: "observer", inputProtocol: 1, info }))
-    socket.send(JSON.stringify({ type: "replay_complete" }))
+    send({
+      type: "attached",
+      attachmentID,
+      role: "observer",
+      inputProtocol: 1,
+      info,
+      generation: 0,
+      replay: { requestedOffset: cursor, availableOffset: cursor, endOffset: info.output.tail, truncated: false },
+    })
+    send({ type: "replay_complete", endOffset: info.output.tail })
   })
   const session = workspace.sessions[0]
 

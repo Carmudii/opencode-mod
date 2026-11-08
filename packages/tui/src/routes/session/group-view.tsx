@@ -1,11 +1,12 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { RGBA, type Renderable } from "@opentui/core"
+import { RGBA, type MarkdownRenderable, type Renderable } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
+import { createPacedText } from "../../util/paced-text"
 import { EntryAnchor, GroupAnchor, visitEntries } from "./anchor-view"
 import { groupID } from "./anchors"
 import { instructionPaths, type PartRef, type SessionEntry, type SessionGroup, type SessionNode } from "./grouping/session"
@@ -378,6 +379,14 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
     const item = part()
     return item ? reasoningContent(item) : ""
   })
+  let markdown: MarkdownRenderable | undefined
+  const display = createPacedText({
+    initial: props.entry.type === "part" ? ctx.initialText?.(props.entry.ref) : undefined,
+    text: () => part()?.text.replace("[REDACTED]", "") ?? "",
+    live: () => part()?.time?.completed === undefined && message()?.time.completed === undefined,
+    enabled: () => ctx.config.animations !== false,
+    renderable: () => markdown,
+  })
   return (
     <Show when={content()}>
       <EntryAnchor entry={props.entry} marginTop={1}>
@@ -389,9 +398,10 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
           paddingRight={2}
         >
           <markdown
+            ref={(node) => (markdown = node)}
             syntaxStyle={thinkingSyntax()}
-            content={content()}
-            streaming={part()?.time?.completed === undefined && message()?.time.completed === undefined}
+            content={display.shown().trim()}
+            streaming={display.streaming()}
             internalBlockMode="top-level"
             tableOptions={{ style: "grid", cellPaddingX: 1 }}
             conceal={ctx.markdownMode() === "rendered"}

@@ -22,6 +22,7 @@ export interface VcsDiffInput extends VcsScope {
   readonly path?: string
   readonly context: number
   readonly maxOutputBytes: number
+  readonly untracked?: Vcs.Untracked
 }
 
 export interface VcsDefinition {

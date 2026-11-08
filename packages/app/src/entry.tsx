@@ -66,7 +66,7 @@ const temporary = new URLSearchParams(location.search).get("temporary") === "1" 
 // The marker survives SPA navigation and refresh, without storing a session ID or credential.
 if (temporary) window.name = "opencode.temporary"
 
-const web = createWebPlatform(pkg.version, { temporary })
+const web = createWebPlatform(import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version, { temporary })
 
 web.platform.active = () => !isTemporarySessionActive()
 

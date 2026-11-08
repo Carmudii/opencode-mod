@@ -45,6 +45,11 @@ function rect(node: Renderable) {
   }
 }
 
+// OpenTUI 0.8 scroll parts expose native geometry rather than Renderable children/styles.
+function geometry(node: { x: number; y: number; width: number; height: number }) {
+  return { x: node.x, y: node.y, width: node.width, height: node.height, right: node.x + node.width }
+}
+
 async function launch(options: Options) {
   const messages: SessionMessageInfo[] = [
     { type: "user", id: "msg_short_user", text: "Short user marker", time: { created: 0 } },
@@ -125,6 +130,8 @@ async function launch(options: Options) {
       },
     },
     fetch: (url, request) => {
+      // The upstream goal footer reads through RPC, which uses POST even for queries.
+      if (url.pathname === "/api/rpc/opencode.goal/get") return
       if (request.method !== "GET") throw new Error(`Unexpected mutation: ${request.method} ${url.pathname}`)
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
@@ -171,10 +178,13 @@ async function measure(setup: Awaited<ReturnType<typeof launch>>, options: Optio
     ...options,
     pane: rect(setup.renderer.root.findDescendantById("session-pane")!),
     scroll: rect(found.scroll),
-    viewport: rect(found.scroll.viewport),
-    content: rect(found.scroll.content),
-    scrollbar: rect(found.scroll.verticalScrollBar),
-    scrollbarChildren: found.scroll.verticalScrollBar.getChildren().map(rect),
+    viewport: geometry(found.scroll.viewport),
+    content: geometry(found.scroll.content),
+    scrollbar: {
+      ...geometry(found.scroll.verticalScrollBar),
+      visible: found.scroll.verticalScrollBar.visible,
+      track: found.scroll._scrollState().bars[1].track,
+    },
     scrollHeight: found.scroll.scrollHeight,
     scrollTop: found.scroll.scrollTop,
     composer: rect(found.composer),
@@ -226,7 +236,8 @@ async function measure(setup: Awaited<ReturnType<typeof launch>>, options: Optio
   expect(found.markdown.conceal).toBe(true)
   expect(found.markdown.streaming).toBe(false)
   expect(result.scrollbar.visible).toBe(options.scrollbar)
-  expect(result.scrollbar.layout.width).toBe(options.scrollbar ? gutter : 0)
+  // Native retains track geometry when hidden; the visible flag controls painting.
+  expect(result.scrollbar.track.width).toBe(1)
   const frame = setup.captureCharFrame().split("\n")
   expect(frame.join("\n")).toContain("Assistant marker")
   expect(frame.join("\n")).not.toContain("**Assistant marker**")

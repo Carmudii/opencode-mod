@@ -42,7 +42,7 @@ it.live(
       const status = (endpoint: string, payload?: unknown) =>
         request(endpoint, payload === undefined ? "GET" : "POST", payload).pipe(
           Effect.map((result) => {
-            expect(result.status).toBe(200)
+            expect({ endpoint, ...result }).toMatchObject({ status: 200 })
             const body = Schema.decodeUnknownSync(Location.response(GitWorkspace.Status))(result.body)
             expect(body.location.directory).toBe(directory)
             return body.data
