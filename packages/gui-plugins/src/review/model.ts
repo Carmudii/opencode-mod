@@ -22,7 +22,6 @@ import {
   reviewDiffDirectory,
   reviewDiffKinds,
   reviewDiffNeedsLoad,
-  reviewFolderDirectory,
   reviewRootDirectory,
 } from "./kinds"
 import {
@@ -413,7 +412,11 @@ export function createReviewModel(input: {
     (current) =>
       onCleanup(
         current.data.listen(({ details }) => {
-          if (details.type === "filesystem.changed" && details.location?.directory === current.directory) refresh()
+          if (details.type !== "filesystem.changed" || !details.location) return
+          // Workspace events may use the repository root when this session opened in a subdirectory.
+          const root = current.data.location.info({ directory: current.directory })?.project.directory
+
+          if (details.location.directory === current.directory || details.location.directory === root) refresh()
         }),
       ),
     { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },
@@ -488,9 +491,10 @@ export function createReviewModel(input: {
       void view()
         .server.client.vcs.diff(
           {
-            location: { directory: reviewFolderDirectory(effect.source.root, effect.folder) },
+            location: { directory: effect.source.directory },
             mode: effect.source.mode === "branch" ? "branch" : "working",
             untracked: "folders",
+            "experimental.folder": normalizePath(effect.folder),
           },
           { signal: AbortSignal.any([ctx.signal, controller.signal]) },
         )
@@ -569,6 +573,7 @@ export function createReviewModel(input: {
     reviewFolderLabels(folderState(), {
       more: (count) => ctx.t("folder.more", { count }),
       failed: ctx.t("folder.failed"),
+      loading: ctx.t("common.loading"),
     }),
   )
 

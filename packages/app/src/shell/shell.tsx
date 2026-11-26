@@ -1,9 +1,6 @@
-import { Navigation } from "./navigation"
-import { useLayout } from "./state/layout"
-import { TitlebarRightProvider } from "./titlebar/right-slot"
-import { closeTemporarySession } from "@/runtime/platform/temporary-session"
-import "./web-shell.css"
 import { createEffect, on, Show, startTransition, Suspense, type ParentProps } from "solid-js"
+import { useLayout } from "./state/layout"
+import { closeTemporarySession } from "@/runtime/platform/temporary-session"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -38,7 +35,6 @@ export const sidebarToggleCommand = { id: "sidebar.toggle", keybind: "mod+shift+
 
 export default function Layout(props: ParentProps) {
   const platform = usePlatform()
-  const web = platform.platform === "web"
   const layout = useLayout()
   createEffect(
     on(
@@ -71,7 +67,7 @@ export default function Layout(props: ParentProps) {
     tabsPanel: undefined,
   })
 
-  const verticalTabs = () => !web && preferences.appearance.tabLayout() !== "horizontal" && !mobile()
+  const verticalTabs = () => preferences.appearance.tabLayout() !== "horizontal" && !mobile()
 
   const organizedSidebar = () =>
     preferences.appearance.tabLayout() === "vertical" && preferences.general.sidebarOrganize() === "projects"
@@ -162,9 +158,11 @@ export default function Layout(props: ParentProps) {
     closing: () => !preferences.appearance.sidebarOpen() && sidebarMotion.present(),
     // The toggle that reopens the sidebar, outside it.
     target: () =>
-      [...document.querySelectorAll<HTMLElement>('button[aria-controls="vertical-tabs-sidebar"]')].find(
-        (button) => !state.tabsAside?.contains(button),
-      ),
+      [
+        ...(state.tabsAside
+          ?.closest('[data-component="app-shell"]')
+          ?.querySelectorAll<HTMLElement>('button[aria-controls="vertical-tabs-sidebar"]') ?? []),
+      ].find((button) => !state.tabsAside?.contains(button)),
   })
 
   command.register("sidebar", () =>
@@ -218,148 +216,128 @@ export default function Layout(props: ParentProps) {
       },
     },
   ])
-  const bottomTitlebar = () => !web && mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
+  const bottomTitlebar = () => mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
   const dragInset = () => windowDragEnabled(platform) && !mobile()
 
-  const main = () => (
-    <main
-      class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content"
+  return (
+    <div
+      data-component="app-shell"
+      class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
-        "padding-top": bottomTitlebar() ? "env(safe-area-inset-top, 0px)" : "0px",
-        // A docked composer touch bar takes over the safe area.
-        "padding-bottom":
-          bottomTitlebar() || settings.active()
-            ? "0px"
-            : "var(--shell-safe-area-bottom, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
-        "--settings-bottom-inset": bottomTitlebar()
-          ? "40px"
-          : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
+        // Mobile panels only need clearance for their outer border.
+        "--shell-inline-inset": mobile() ? "1px" : "8px",
+        "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
+        "--sidebar-inset-start": "11px",
+        "--sidebar-inset-end": "3px",
+        "--sidebar-divider-bleed":
+          preferences.appearance.tabLayout() === "inbox" || organizedSidebar() ? "var(--shell-inline-inset)" : "0px",
+        // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
+        // retain outer-outline clearance.
+        "--shell-top-inset": bottomTitlebar()
+          ? "0px"
+          : platform.platform === "desktop" && platform.os === "windows"
+            ? "1px"
+            : "8px",
+        "--shell-bottom-inset": bottomTitlebar()
+          ? "8px"
+          : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
       }}
     >
-      <PluginServerCover>
-        <Suspense>{props.children}</Suspense>
-      </PluginServerCover>
-    </main>
-  )
-
-  return (
-    <TitlebarRightProvider>
-      <div
-        class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
-        classList={{ "web-shell": web }}
-        style={{
-          // Mobile panels only need clearance for their outer border.
-          "--shell-inline-inset": web ? "0px" : mobile() ? "1px" : "8px",
-          "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
-          "--sidebar-inset-start": "11px",
-          "--sidebar-inset-end": "3px",
-          "--sidebar-divider-bleed":
-            preferences.appearance.tabLayout() === "inbox" || organizedSidebar() ? "var(--shell-inline-inset)" : "0px",
-          // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
-          // retain outer-outline clearance.
-          "--shell-top-inset":
-            web || bottomTitlebar()
-              ? "0px"
-              : platform.platform === "desktop" && platform.os === "windows"
-                ? "1px"
-                : "8px",
-          "--shell-bottom-inset": web
-            ? "0px"
-            : bottomTitlebar()
-              ? "8px"
-              : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
-        }}
-      >
-        <Show when={!web}>
-          <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
+      <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
+      <div class="relative flex flex-1 min-h-0 min-w-0 flex-row">
+        {/* The empty inset above the panels moves the window, as the titlebar does. */}
+        <Show when={dragInset()}>
+          <div
+            data-slot="shell-drag-inset"
+            aria-hidden="true"
+            class="absolute inset-x-0 top-0 h-[var(--shell-top-inset,8px)]"
+            data-tauri-drag-region
+          />
         </Show>
-        <div class="relative flex flex-1 min-h-0 min-w-0 flex-row">
-          <Show when={web && !platform.parentNavigation}>
-            <Navigation />
-          </Show>
-          {/* The empty inset above the panels moves the window, as the titlebar does. */}
-          <Show when={dragInset()}>
-            <div
-              data-slot="shell-drag-inset"
-              aria-hidden="true"
-              class="absolute inset-x-0 top-0 h-[var(--shell-top-inset,8px)]"
-              data-tauri-drag-region
-            />
-          </Show>
-          <Show when={verticalTabs()}>
-            <aside
-              id="vertical-tabs-sidebar"
-              data-slot="vertical-tabs-sidebar"
-              data-state={preferences.appearance.sidebarOpen() ? "open" : "closed"}
-              data-peek={peek.shown() ? "" : undefined}
-              style={{ "--sidebar-peek-width": `${state.tabsWidth}px` }}
-              ref={(element) => setState("tabsAside", element)}
-              class="relative z-10 h-full min-h-0 shrink-0"
-            >
-              {/* Skipped rather than display: none or inert, so neither direction restyles the sidebar's contents and
+        <Show when={verticalTabs()}>
+          <aside
+            id="vertical-tabs-sidebar"
+            data-slot="vertical-tabs-sidebar"
+            data-state={preferences.appearance.sidebarOpen() ? "open" : "closed"}
+            data-peek={peek.shown() ? "" : undefined}
+            style={{ "--sidebar-peek-width": `${state.tabsWidth}px` }}
+            ref={(element) => setState("tabsAside", element)}
+            class="relative z-10 h-full min-h-0 shrink-0"
+          >
+            {/* Skipped rather than display: none or inert, so neither direction restyles the sidebar's contents and
                   a reopen reuses their layout. */}
-              <div
-                ref={(element) => setState("tabsPanel", element)}
-                data-slot="vertical-tabs-panel"
-                class="absolute inset-0 overflow-clip [contain:layout_style_paint] [overflow-clip-margin:var(--sidebar-divider-bleed,0px)]"
-                classList={{
-                  "z-20": organizedSidebar(),
-                  "[content-visibility:hidden]": !sidebarMotion.present() && !peek.shown(),
-                }}
-              >
-                {/* Under a peek's contents, so they dim over the sidebar's own background, as when docking, rather than
+            <div
+              ref={(element) => setState("tabsPanel", element)}
+              data-slot="vertical-tabs-panel"
+              class="absolute inset-0 overflow-clip [contain:layout_style_paint] [overflow-clip-margin:var(--sidebar-divider-bleed,0px)]"
+              classList={{
+                "z-20": organizedSidebar(),
+                "[content-visibility:hidden]": !sidebarMotion.present() && !peek.shown(),
+              }}
+            >
+              {/* Under a peek's contents, so they dim over the sidebar's own background, as when docking, rather than
                   showing the content beneath through them. */}
-                <div
-                  ref={peekSurface}
-                  data-slot="vertical-tabs-peek-surface"
-                  aria-hidden="true"
-                  class="pointer-events-none absolute inset-y-0 end-0 bg-v2-background-bg-deep shadow-[var(--v2-elevation-floating)]"
-                  style={{ width: `${state.tabsWidth}px` }}
-                />
-                <div
-                  ref={(element) => setState("tabsMount", element)}
-                  data-slot="vertical-tabs-mount"
-                  class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] will-change-[opacity] flex min-h-0 flex-col bg-v2-background-bg-deep ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
-                  style={{
-                    width: `${state.tabsWidth}px`,
-                    "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
-                  }}
-                />
-              </div>
-              {/* Takes the pointer while the sidebar closes, without restyling its contents. */}
               <div
-                class="absolute inset-0 z-20"
-                classList={{ hidden: preferences.appearance.sidebarOpen() || !sidebarMotion.present() }}
+                ref={peekSurface}
+                data-slot="vertical-tabs-peek-surface"
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0 end-0 bg-v2-background-bg-deep shadow-[var(--v2-elevation-floating)]"
+                style={{ width: `${state.tabsWidth}px` }}
               />
-              <Show when={preferences.appearance.sidebarOpen()}>
-                <ResizeHandle
-                  direction="horizontal"
-                  size={state.tabsWidth}
-                  min={136}
-                  max={640}
-                  onResize={(width) => setState("tabsWidth", width)}
-                  onDraggingChange={setPanelResizing}
-                />
-              </Show>
-            </aside>
-          </Show>
-          <Show when={web} fallback={main()}>
-            <div class="web-shell-column flex min-h-0 min-w-0 flex-1 flex-col">
-              <Titlebar />
-              {main()}
+              <div
+                ref={(element) => setState("tabsMount", element)}
+                data-slot="vertical-tabs-mount"
+                class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] will-change-[opacity] flex min-h-0 flex-col bg-v2-background-bg-deep ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
+                style={{
+                  width: `${state.tabsWidth}px`,
+                  "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
+                }}
+              />
             </div>
-          </Show>
-          <Show when={!web}>
-            <CollapsedSidebarToggle />
-          </Show>
-        </div>
-        {/* On touch devices the active composer moves its actions here: the bottom edge, or the top of the keyboard.
-          Last in order, so it stays below a bottom titlebar (also order-last, but earlier in the DOM). */}
-        <div data-slot="composer-touch-bar-mount" class="order-last shrink-0" />
-        <PluginSlot at="window.bottom" input={{}} />
-        <ToastRegion />
-        <UploadToastHost />
+            {/* Takes the pointer while the sidebar closes, without restyling its contents. */}
+            <div
+              class="absolute inset-0 z-20"
+              classList={{ hidden: preferences.appearance.sidebarOpen() || !sidebarMotion.present() }}
+            />
+            <Show when={preferences.appearance.sidebarOpen()}>
+              <ResizeHandle
+                direction="horizontal"
+                size={state.tabsWidth}
+                min={136}
+                max={640}
+                onResize={(width) => setState("tabsWidth", width)}
+                onDraggingChange={setPanelResizing}
+              />
+            </Show>
+          </aside>
+        </Show>
+        {/* Size containment collapses percentage-height descendants in WebKit. */}
+        <main
+          class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content"
+          style={{
+            "padding-top": bottomTitlebar() ? "env(safe-area-inset-top, 0px)" : "0px",
+            // A docked composer touch bar takes over the safe area.
+            "padding-bottom":
+              bottomTitlebar() || settings.active()
+                ? "0px"
+                : "var(--shell-safe-area-bottom, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
+            "--settings-bottom-inset": bottomTitlebar()
+              ? "40px"
+              : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
+          }}
+        >
+          <PluginServerCover>
+            <Suspense>{props.children}</Suspense>
+          </PluginServerCover>
+        </main>
+        <CollapsedSidebarToggle />
       </div>
-    </TitlebarRightProvider>
+      {/* On touch devices the active composer moves its actions here: the bottom edge, or the top of the keyboard.
+          Last in order, so it stays below a bottom titlebar (also order-last, but earlier in the DOM). */}
+      <div data-slot="composer-touch-bar-mount" class="order-last shrink-0" />
+      <PluginSlot at="window.bottom" input={{}} />
+      <ToastRegion />
+      <UploadToastHost />
+    </div>
   )
 }

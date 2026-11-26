@@ -11,7 +11,6 @@ import {
   openWorktreeDraft,
   type WorkspaceInput,
 } from "../utils/workspace"
-import { openChatNavigation, selectSession } from "../utils/session-navigation"
 
 const directory = "C:/OpenCode/WorkspacePending"
 
@@ -58,31 +57,6 @@ test.use({
 test("the new session screen does not show session details", async ({ page }) => {
   await openDraft(page, { name: "Summary" })
   await expect(page.getByRole("button", { name: "Session details", exact: true })).toHaveCount(0)
-
-  const newChat = page
-    .getByRole("button", { name: "New chat", exact: true })
-    .or(page.getByRole("banner").getByRole("button", { name: "New session", exact: true }))
-
-  await expect(newChat).toHaveCount(1)
-  await openChatNavigation(page)
-  await expect(newChat).toHaveCount(1)
-  await page.getByRole("button", { name: "Close sidebar", exact: true }).click()
-  await expect(newChat).toHaveCount(1)
-  await expect(newChat).toBeInViewport()
-  await newChat.click()
-  await expect(editor(page)).toBeEditable()
-
-  await page.setViewportSize({ width: 390, height: 844 })
-  const headerAction = page.getByRole("banner").getByRole("button", { name: "New session", exact: true })
-  await expect(headerAction).toBeInViewport()
-  await expect(newChat).toHaveCount(1)
-  await openChatNavigation(page)
-  await expect(headerAction).toBeHidden()
-  await expect(newChat).toHaveCount(1)
-  await newChat.click()
-  await expect(editor(page)).toBeEditable()
-  await expect(headerAction).toBeInViewport()
-  await expect(newChat).toHaveCount(1)
 })
 
 test("the location shortcuts choose worktrees from every state and keep cycling", async ({ page }) => {
@@ -686,23 +660,23 @@ test("the dark new session panel exposes no lighter background at its rounded co
     },
   )
 
-  expect(corners.filter(([red, green, blue, alpha]) => red > 14 || green > 14 || blue > 14 || alpha !== 255)).toEqual(
-    [],
-  )
+  expect(corners.filter(([red, green, blue, alpha]) => red > 8 || green > 8 || blue > 8 || alpha !== 255)).toEqual([])
 })
 
 test("a pending worktree session shows immediately, keeps its draft, and hands off to the created session", async ({
   page,
 }) => {
   const mock = await openWorktreeDraft(page, { ...pendingDraft, createdSessionTitle: "" })
-  const label = page.getByRole("banner").locator("[data-session-title]").getByRole("heading", { level: 1 })
-  await expect(page.locator('[data-slot="web-route-title"]')).toHaveText("New chat")
+  const label = page.locator('[data-titlebar-tab-slot][data-active="true"] [data-titlebar-tab-title]')
+  await expect(label).toHaveText("Session")
   const pending = await submitPending(page, mock)
-  const spinner = page.locator('.web-titlebar-content [data-component="activity-ring"]')
+
+  const spinner = page.locator(
+    `[data-titlebar-tab-slot]:has(a[href="${sessionHref(pending.sessionID)}"]) [data-component="activity-ring"]`,
+  )
+
   await expect(spinner).toBeVisible()
   await expect(label).toHaveText("Session")
-  const newSession = page.getByRole("button", { name: "New chat", exact: true })
-  await expect(newSession).toBeEnabled()
 
   await draftFollowUp(page)
   await expect(submit(page)).toBeDisabled()
@@ -712,27 +686,17 @@ test("a pending worktree session shows immediately, keeps its draft, and hands o
   await expect(editor(page)).toHaveText(followUp)
   expect(mock.worktreeRequests.map((request) => request.body)).toEqual([expect.objectContaining({ from: directory })])
 
-  await newSession.click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
-  await expect(editor(page)).toBeEditable()
-  await expect(editor(page)).toHaveText("")
-  await (await pendingMenu(page)).click()
-  await expect(page).toHaveURL(pending.url)
-  await expect(pending.shimmer).toHaveAttribute("data-active", "true")
-  await expect(editor(page)).toHaveText(followUp)
-
-  await selectSession(page, { id: otherID, title: "Other session" })
+  await tabLink(page, otherID).click()
   await expectPath(page, sessionHref(otherID))
   await expect(pending.shimmer).toBeHidden()
-  const pendingEntry = await pendingMenu(page)
-  await expect(pendingEntry.locator('[data-component="session-progress-indicator-v2"]')).toBeVisible()
-  await pendingEntry.click()
+  await expect(spinner).toBeVisible()
+  await tabLink(page, pending.sessionID).click()
   await expect(page).toHaveURL(pending.url)
   await expect(pending.message).toHaveAttribute("data-timeline-part-id", `${pending.messageID}:text:0`)
   await expect(pending.shimmer).toHaveAttribute("data-active", "true")
   await expect(editor(page)).toHaveText(followUp)
 
-  await selectSession(page, { id: otherID, title: "Other session" })
+  await tabLink(page, otherID).click()
   await expectPath(page, sessionHref(otherID))
   await editor(page).fill("Keep focus in this other session")
   await expect(editor(page)).toBeFocused()
@@ -747,7 +711,7 @@ test("a pending worktree session shows immediately, keeps its draft, and hands o
   await expect(editor(page)).toHaveText("Keep focus in this other session")
   await expect(editor(page)).toBeFocused()
 
-  await selectSession(page, { id: pending.sessionID, title: "New session" })
+  await tabLink(page, pending.sessionID).click()
   await expect(pending.shimmer).toHaveCount(0)
   await expect(pending.message.locator('[data-slot="user-message-text"]')).toHaveText(text)
   await expect(editor(page)).toHaveText(followUp)
@@ -809,18 +773,10 @@ test("a pending worktree session keeps Session as its mobile title until the gen
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const mock = await openWorktreeDraft(page, { ...pendingDraft, createdSessionTitle: "" })
-  const label = page.getByRole("banner").locator("[data-session-title]").getByRole("heading", { level: 1 })
-  await expect(page.locator('[data-slot="web-route-title"]')).toHaveText("New chat")
+  const label = page.locator('[data-slot="mobile-tab-title"]')
+  await expect(label).toHaveText("Session")
   const pending = await submitPending(page, mock)
-  await expect(page.locator('.web-titlebar-content [data-component="activity-ring"]')).toBeVisible()
-  const newSession = page.getByRole("banner").getByRole("button", { name: "New session", exact: true })
-  await expect(newSession).toBeEnabled()
-  await newSession.click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
-  await expect(editor(page)).toBeEditable()
-  await (await pendingMenu(page)).click()
-  await expect(page).toHaveURL(pending.url)
-  await expect(pending.shimmer).toHaveAttribute("data-active", "true")
+  await expect(page.locator('[data-slot="mobile-tabs-trigger"] [data-component="activity-ring"]')).toBeVisible()
   mock.worktree.resolve({ status: 200, json: { directory: workspace } })
   await expect(pending.shimmer).toHaveCount(0)
   await expect(submit(page)).toBeEnabled()
@@ -837,11 +793,6 @@ test("the title and message stay stable through worktree creation", async ({ pag
   const title = page.locator("[data-session-title]").getByRole("heading", { level: 1 })
   const before = await title.boundingBox()
   const messageBefore = await pending.message.boundingBox()
-  const banner = await page.getByRole("banner").boundingBox()
-  expect(messageBefore).not.toBeNull()
-  expect(banner).not.toBeNull()
-  // The conversation begins below the compact header, without reserving another header row.
-  expect(messageBefore!.y - banner!.y - banner!.height).toBeLessThan(48)
 
   // Observe painted frames during the handoff, without using frame counts to wait for readiness.
   const observation = await page.evaluateHandle(() => {
@@ -857,7 +808,9 @@ test("the title and message stay stable through worktree creation", async ({ pag
       frames.push({
         title: visible(title) ? title!.textContent : null,
         message: visible(document.querySelector('[data-component="user-message"]')),
-        spinner: visible(document.querySelector('.web-titlebar-content [data-component="activity-ring"]')),
+        spinner: visible(
+          document.querySelector('[data-titlebar-tab-slot][data-active="true"] [data-component="activity-ring"]'),
+        ),
         draft: visible(editor) ? editor!.textContent : null,
       })
       frame = requestAnimationFrame(sample)
@@ -1149,8 +1102,7 @@ test("restores the draft after closing and revisiting a pending session that fai
   await draftFollowUp(page)
   const tab = tabLink(page, pending.sessionID)
 
-  const modifier = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"))
-  await page.keyboard.press(`${modifier}+w`)
+  await page.locator("[data-titlebar-tab-slot]").filter({ has: tab }).locator('[data-slot="tab-close"] button').click()
 
   await expectPath(page, sessionHref(otherID))
   await expect(editor(page)).toBeEditable()
@@ -1160,7 +1112,7 @@ test("restores the draft after closing and revisiting a pending session that fai
   await page.goBack()
 
   await expect(page).toHaveURL(pending.url)
-  await expect(page.getByRole("banner").locator("[data-session-title]").getByRole("heading")).toHaveText("Session")
+  await expect(tab).toBeVisible()
   await expect(pending.message.locator('[data-slot="user-message-text"]')).toHaveText(text)
   await expect(pending.message).toHaveAttribute("data-timeline-part-id", `${pending.messageID}:text:0`)
   await expect(pending.shimmer).toContainText("Creating worktree")
@@ -1542,13 +1494,6 @@ function renamed(sessionID: string) {
   } as OpenCodeEvent
 }
 
-async function pendingMenu(page: Page) {
-  const navigation = await openChatNavigation(page)
-  await navigation.getByRole("button", { name: "Drafts and recent chats", exact: true }).click()
-
-  return page.getByRole("menuitem", { name: text, exact: true })
-}
-
 async function draftFollowUp(page: Page) {
   await editor(page).pressSequentially("!")
   await expect(editor(page)).toHaveText("!")
@@ -1570,9 +1515,7 @@ async function submitPending(page: Page, mock: Awaited<ReturnType<typeof openWor
   const preparing = page.locator('[data-component="session-preparing"]')
   const message = page.locator('[data-component="user-message"]')
   const shimmer = preparing.getByRole("status").locator('[data-component="text-shimmer"]')
-  await expect(page.getByRole("banner").locator("[data-session-title]").getByRole("heading", { level: 1 })).toHaveText(
-    "Session",
-  )
+  await expect(preparing.getByRole("heading", { level: 1 })).toHaveText("Session")
   await expect(editor(page)).toBeEditable()
   await expect(submit(page)).toBeDisabled()
   await expect(preparing.locator('[data-component="user-message"]')).toHaveCount(1)

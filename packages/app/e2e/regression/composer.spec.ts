@@ -1588,6 +1588,62 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
+test("the web chat editor fills the composer and accepts typing across its prompt row", async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 1009 })
+  const { editor } = await openSession(page, {
+    name: "ComposerPointerEntry",
+    sessions: [
+      {
+        id: "ses_composer_pointer_entry",
+        title: "Composer pointer entry",
+        model: { providerID: "opencode", id: "qwen-next", variant: "xhigh" },
+      },
+    ],
+    provider: provider({ id: "qwen-next", name: "Qwen3.8 Next Flash", variants: { high: {}, xhigh: {} } }),
+    seed: { panes: { ses_composer_pointer_entry: { sessionWidth: 600, review: true } } },
+    pageMessages: () => ({
+      items: [{ id: "msg_composer_pointer_entry", type: "user", text: "Check pointer entry", time: { created: T0 } }],
+    }),
+  })
+  const composer = page.locator('[data-component="composer"]')
+  await expect(
+    page.locator('[data-timeline-row="UserMessage"]').getByText("Check pointer entry", { exact: true }),
+  ).toBeVisible()
+  await expect(page.locator("#review-panel")).toBeVisible()
+  await expect(composer.getByRole("button", { name: "Qwen3.8 Next Flash", exact: true })).toBeVisible()
+  await expect(editor).toBeVisible()
+  await expect
+    .poll(() =>
+      editor.evaluate(
+        (element) =>
+          element.getBoundingClientRect().width /
+          element.closest('[data-component="composer"]')!.getBoundingClientRect().width,
+      ),
+    )
+    .toBeGreaterThan(0.8)
+
+  for (const [position, text] of [
+    [0.25, "Typed near the left"],
+    [0.75, "Typed near the right"],
+  ] as const) {
+    // Reset focus so a collapsed editor cannot pass through the draft's initial autofocus.
+    await editor.blur()
+    const point = await composer.evaluate((element, position) => {
+      const bounds = element.getBoundingClientRect()
+      const input = element.querySelector('[data-component="composer-editor"]')!.getBoundingClientRect()
+
+      return { x: bounds.width * position, y: input.top - bounds.top + input.height / 2 }
+    }, position)
+    await composer.click({ position: point })
+    await expect(editor).toBeFocused()
+    await page.keyboard.type(text)
+    await expect(editor).toHaveText(text)
+    await page.keyboard.press("ControlOrMeta+A")
+    await page.keyboard.press("Backspace")
+    await expect(editor).toBeEmpty()
+  }
+})
+
 test("keeps long model and reasoning controls usable beside Review and across viewport sizes", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const prompts: Record<string, unknown>[] = []
@@ -1631,7 +1687,8 @@ test("keeps long model and reasoning controls usable beside Review and across vi
           const controls = element.querySelector('[data-slot="composer-controls"]')!
           const targets = [
             element.querySelector('[data-component="composer-scroll"]')!,
-            ...element.querySelectorAll("button"),
+            controls,
+            ...Array.from(element.querySelectorAll("button")).filter((button) => !controls.contains(button)),
           ]
           const rects = targets.map((target) => target.getBoundingClientRect())
 
@@ -1656,12 +1713,12 @@ test("keeps long model and reasoning controls usable beside Review and across vi
                     Math.min(rect.bottom, other.bottom) > Math.max(rect.top, other.top) + 1,
                 ),
             ),
-            clipped: controls.scrollWidth > controls.clientWidth + 1,
           }
         }),
       )
-      .toEqual({ contained: true, overlap: false, clipped: false })
+      .toEqual({ contained: true, overlap: false })
 
+    // Native controls scroll when space is tight; opening each selector proves it remains reachable.
     await variant.click()
     if (width === 390) {
       await page

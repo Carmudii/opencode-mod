@@ -2,7 +2,14 @@ import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
-import { OpenCode, type ModelInfo, type OpenCodeEvent, type Project, type SessionInfo } from "../src/promise"
+import {
+  OpenCode,
+  type ModelInfo,
+  type OpenCodeEvent,
+  type Project,
+  type SessionInfo,
+  type SessionMessageInfo,
+} from "../src/promise"
 
 const session = (viewed: number): SessionInfo => ({
   id: "ses_refresh",
@@ -48,6 +55,225 @@ test("uses the configured initial window and retains normal cursor page sizes", 
     ])
     expect(setup.data.session.message.list("ses_refresh").map((message) => message.id)).toEqual(["msg_1", "msg_2"])
   } finally {
+    setup.dispose()
+  }
+})
+
+test.each(["new tail", "deleted message", "deleted anchor", "reverted tail", "failed page", "deleted session"])(
+  "refreshes loaded history authoritatively after reconnect: %s",
+  async (mode) => {
+    const message = (index: number): SessionMessageInfo => ({
+      // Timeline order is the server sequence, not ID or creation-time order.
+      id: `msg_${String(1000 - index).padStart(5, "0")}`,
+      type: "user",
+      text: `Message ${index}`,
+      time: { created: 1 },
+    })
+    let messages = Array.from({ length: 500 }, (_, index) => message(index + 1))
+    let refreshing = false
+    let failed = false
+    const requests: URL[] = []
+    const api = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: async (input, init) => {
+        const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+        requests.push(url)
+        if (refreshing && mode === "deleted session") {
+          return Response.json({ _tag: "SessionNotFoundError", sessionID: "ses_refresh" }, { status: 404 })
+        }
+        const cursor = url.searchParams.get("cursor")
+        if (refreshing && cursor && mode === "failed page" && !failed) {
+          failed = true
+          return Response.json({ message: "offline" }, { status: 503 })
+        }
+        const end = cursor ? messages.findIndex((item) => item.id === cursor) : messages.length
+        const start = Math.max(0, end - Number(url.searchParams.get("limit")))
+        const page = messages.slice(start, end).toReversed()
+        return Response.json({ data: page, cursor: start > 0 ? { next: page.at(-1)?.id } : {} })
+      },
+    })
+    const setup = createRoot((dispose) => ({
+      data: createData({
+        api: () => api,
+        directory: "/project",
+        event: { on: () => () => {}, listen: () => () => {} },
+      }),
+      dispose,
+    }))
+    try {
+      await setup.data.session.message.sync("ses_refresh")
+      for (let page = 0; page < 11; page++) await setup.data.session.message.loadMore("ses_refresh")
+      const loaded = [...setup.data.session.message.list("ses_refresh")]
+      const anchor = loaded[0]
+      expect(loaded).toHaveLength(240)
+      expect(anchor.id).toBe(message(261).id)
+
+      messages = messages.map((item) => (item.id === message(400).id ? { ...item, text: "Updated offline" } : item))
+      if (mode === "deleted message") messages = messages.filter((item) => item.id !== message(400).id)
+      if (mode === "deleted anchor") messages = messages.filter((item) => item.id !== anchor.id)
+      if (mode === "reverted tail") messages = messages.slice(0, 200)
+      messages.push(...Array.from({ length: 250 }, (_, index) => message(index + 501)))
+      refreshing = true
+      requests.length = 0
+      setup.data.session.message.invalidate("ses_refresh")
+      if (mode === "deleted session") {
+        await expect(setup.data.session.message.sync("ses_refresh")).rejects.toMatchObject({
+          _tag: "SessionNotFoundError",
+        })
+        expect(setup.data.session.message.list("ses_refresh")).toEqual([])
+        expect(setup.data.session.message.more("ses_refresh")).toBe(false)
+        return
+      }
+      if (mode === "failed page") {
+        await expect(setup.data.session.message.sync("ses_refresh")).rejects.toBeDefined()
+        expect(setup.data.session.message.list("ses_refresh")).toEqual(loaded)
+        expect(setup.data.session.message.more("ses_refresh")).toBe(true)
+        requests.length = 0
+      }
+      await setup.data.session.message.sync("ses_refresh")
+      const current = setup.data.session.message.list("ses_refresh")
+      const surviving = loaded.filter((item) => messages.some((canonical) => canonical.id === item.id))
+      expect(current.map((item) => item.id)).toEqual(expect.arrayContaining(surviving.map((item) => item.id)))
+      // Every published row is authoritative and in server order, including updated bodies.
+      expect(current).toEqual(messages.slice(messages.findIndex((item) => item.id === current[0]?.id)))
+      if (mode === "deleted anchor" || mode === "reverted tail") {
+        expect(current).toEqual(messages)
+        expect(setup.data.session.message.more("ses_refresh")).toBe(false)
+      } else {
+        expect(setup.data.session.message.get("ses_refresh", anchor.id)).toEqual(
+          messages.find((item) => item.id === anchor.id),
+        )
+        expect(setup.data.session.message.more("ses_refresh")).toBe(true)
+      }
+      expect(requests.length).toBeGreaterThan(2)
+      expect(Object.fromEntries(requests[0].searchParams)).toEqual({ limit: "20", order: "desc" })
+      expect(
+        requests
+          .slice(1)
+          .every((url) => Number(url.searchParams.get("limit")) <= 200 && !url.searchParams.has("order")),
+      ).toBe(true)
+      if (setup.data.session.message.more("ses_refresh")) {
+        const start = messages.findIndex((item) => item.id === current[0].id)
+        await setup.data.session.message.loadMore("ses_refresh")
+        expect(setup.data.session.message.list("ses_refresh")).toEqual(messages.slice(Math.max(0, start - 20)))
+      }
+    } finally {
+      setup.dispose()
+    }
+  },
+)
+
+test("refresh includes history whose pagination was already in flight", async () => {
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let reads = 0
+  let waiting = true
+  const message = (index: number) => ({
+    id: `msg_${index}`,
+    type: "user",
+    text: `Message ${index}`,
+    time: { created: index },
+  })
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+      const cursor = url.searchParams.get("cursor")
+      if (!cursor) {
+        reads++
+        return Response.json({ data: [message(reads === 1 ? 3 : 4)], cursor: { next: reads === 1 ? "two" : "three" } })
+      }
+      if (cursor === "two") return Response.json({ data: [message(2)], cursor: { next: "one" } })
+      if (cursor === "three") return Response.json({ data: [message(3), message(2)], cursor: { next: "one" } })
+      if (waiting) {
+        waiting = false
+        requested.resolve()
+        await release.promise
+      }
+      return Response.json({ data: [message(1)], cursor: {} })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({ api: () => api, directory: "/project", event: { on: () => () => {}, listen: () => () => {} } }),
+    dispose,
+  }))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    await setup.data.session.message.loadMore("ses_refresh")
+    const load = setup.data.session.message.loadMore("ses_refresh")
+    await requested.promise
+    setup.data.session.message.invalidate("ses_refresh")
+    const refresh = setup.data.session.message.sync("ses_refresh")
+    release.resolve()
+    await Promise.all([load, refresh])
+    expect(setup.data.session.message.list("ses_refresh")).toEqual([1, 2, 3, 4].map(message))
+    expect(setup.data.session.message.more("ses_refresh")).toBe(false)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test.each(["disposal", "session deletion"])("stops a history refresh after %s", async (mode) => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const message = (index: number) => ({
+    id: `msg_${index}`,
+    type: "user",
+    text: `Message ${index}`,
+    time: { created: index },
+  })
+  let reads = 0
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => {
+      reads++
+      if (reads === 1) return Response.json({ data: [message(2), message(1)], cursor: { next: "oldest" } })
+      if (reads === 2) return Response.json({ data: [message(3)], cursor: { next: "older" } })
+      requested.resolve()
+      await release.promise
+      return Response.json({ data: [message(2)], cursor: { next: "oldest" } })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.data.session.message.invalidate("ses_refresh")
+    const refresh = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    expect(setup.data.session.message.list("ses_refresh")).toEqual([message(1), message(2)])
+    if (mode === "disposal") setup.dispose()
+    else {
+      const event: OpenCodeEvent = {
+        id: "evt_delete",
+        created: 1,
+        type: "session.deleted",
+        durable: { aggregateID: "ses_refresh", seq: 1, version: 1 },
+        data: { sessionID: "ses_refresh" },
+      }
+      listeners.forEach((listener) => listener({ name: event.type, details: event }))
+    }
+    release.resolve()
+    await refresh
+    expect(reads).toBe(3)
+    expect(setup.data.session.message.list("ses_refresh")).toEqual(mode === "disposal" ? [message(1), message(2)] : [])
+    expect(setup.data.session.message.more("ses_refresh")).toBe(mode === "disposal")
+  } finally {
+    release.resolve()
     setup.dispose()
   }
 })

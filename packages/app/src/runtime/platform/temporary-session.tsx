@@ -5,15 +5,13 @@ import { Portal, render } from "solid-js/web"
 import { TemporaryToggle } from "@/shell/titlebar/temporary-toggle"
 import { AppBaseProviders, AppInterface } from "@/app"
 import { useLanguage, type Locale } from "@/runtime/i18n/language"
-import { PlatformProvider, type Platform } from "./platform"
+import { PlatformProvider } from "./platform"
 import { createWebPlatform } from "./web"
 import { createApiForServer } from "@/runtime/server/api"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
 import { flushPersisted } from "@/runtime/persistence/persist"
-import { Persist } from "@/runtime/persistence/storage"
 import { useGlobal } from "@/runtime/server/runtime"
-import { initialLayout } from "@/shell/state/layout"
 import { defaultSettings, type Settings } from "@/settings/model"
 import type { PromptModel } from "@/composer/state"
 import { retainTemporaryWindow, type TemporaryWindow } from "./temporary-window"
@@ -41,9 +39,8 @@ export function openTemporarySession(input: {
   worktree?: string
   branch?: string
   model?: PromptModel
-  sidebarOpen: boolean
-  navigation: NonNullable<Platform["parentNavigation"]>
   appearance: Settings["appearance"]
+  general: Pick<Settings["general"], "mobileTitlebarPosition" | "sidebarOrganize">
   anchor: HTMLElement
   locale: Locale
   failed: (kind: "open" | "close", retry?: () => void) => void
@@ -55,20 +52,18 @@ export function openTemporarySession(input: {
   const api = createApiForServer({ server: input.parent })
   const web = createWebPlatform(pkg.version, { temporary: true })
   // Copy presentation preferences only, never the ordinary conversation or draft stores.
-  const layout = initialLayout()
-  const target = Persist.global("layout")
-  void web.platform
-    .storage?.(target.storage)
-    ?.setItem(
-      target.key,
-      JSON.stringify({ ...layout, sidebar: { ...layout.sidebar, webCollapsed: !input.sidebarOpen } }),
-    )
   void web.platform
     .storage?.()
-    ?.setItem("settings.v3", JSON.stringify({ ...defaultSettings, appearance: input.appearance }))
+    ?.setItem(
+      "settings.v3",
+      JSON.stringify({
+        ...defaultSettings,
+        appearance: input.appearance,
+        general: { ...defaultSettings.general, ...input.general },
+      }),
+    )
   const root = document.getElementById("root")
-  const column = root?.querySelector<HTMLElement>(".web-shell-column")
-  const surface = column ?? root
+  const surface = root
   const focus = document.activeElement
   const inert = surface?.inert ?? false
   const ariaHidden = surface?.getAttribute("aria-hidden")
@@ -79,9 +74,7 @@ export function openTemporarySession(input: {
       (element): element is HTMLElement =>
         element instanceof HTMLElement &&
         element !== root &&
-        !["SCRIPT", "STYLE", "LINK"].includes(element.tagName) &&
-        !element.matches(".chat-navigation-drawer, .chat-navigation-overlay") &&
-        !element.querySelector(".chat-navigation-drawer, .chat-navigation-overlay"),
+        !["SCRIPT", "STYLE", "LINK"].includes(element.tagName),
     )
     .map((element) => ({ element, inert: element.inert, visibility: element.style.visibility }))
   setActivity("active", true)
@@ -93,28 +86,9 @@ export function openTemporarySession(input: {
     display: "flex",
     "flex-direction": "column",
     zIndex: "1",
-    padding: column ? "0" : "1px",
+    padding: "1px",
     "box-sizing": "border-box",
   })
-  const position = () => {
-    if (!column) return
-    const rect = column.getBoundingClientRect()
-    Object.assign(host.style, {
-      inset: "auto",
-      top: `${rect.top}px`,
-      left: `${rect.left}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
-    })
-  }
-  const observer = new ResizeObserver(position)
-  if (column) {
-    web.platform.parentNavigation = input.navigation
-    observer.observe(column)
-    observer.observe(document.documentElement)
-    window.addEventListener("resize", position)
-    position()
-  }
   const app = document.createElement("div")
   Object.assign(app.style, {
     display: "flex",
@@ -152,8 +126,6 @@ export function openTemporarySession(input: {
     if (ended) return
     ended = true
     endTemporary = undefined
-    observer.disconnect()
-    window.removeEventListener("resize", position)
     window.removeEventListener("pagehide", leavePage)
     dispose?.()
     web.dispose()
@@ -203,7 +175,7 @@ export function openTemporarySession(input: {
 
   web.platform.closeTemporary = async () => close()
   endTemporary = () => close(false)
-  web.platform.active = () => !ended && state.ready && !web.platform.parentNavigation?.opened()
+  web.platform.active = () => !ended && state.ready
   const ready = () => {
     if (ended || state.ready || !state.startupReady || !state.composerReady) return
     setState("ready", true)
@@ -211,7 +183,7 @@ export function openTemporarySession(input: {
     host.style.background = "var(--v2-background-bg-base)"
 
     if (surface) surface.style.visibility = "hidden"
-    // Navigation remains interactive during startup. Do not take focus back from its search or drawer.
+    // The ordinary shell stays mounted until the private composer and its catalogs are ready.
     const focused = document.activeElement
     if (
       web.platform.active?.() !== false &&

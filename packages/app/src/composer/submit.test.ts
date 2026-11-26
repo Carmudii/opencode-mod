@@ -187,6 +187,101 @@ function text(state: ComposerStateTarget) {
 }
 
 describe("Composer submission", () => {
+  test.each(["missing", "two-missing", "exists", "symlink", "unavailable", "no-preview", "unrelated-error"] as const)(
+    "preserves a Review comment when its source is %s",
+    async (source) => {
+      const state = createMemoryComposerState({ prompt: "Check this review" }).capture()
+      const preview = 'let title = "Bantuan ☎"\nlet enabled = true'
+      const selection = { startLine: 52, startChar: 0, endLine: 59, endChar: 0 }
+      state.context.add({
+        type: "file",
+        path: "src/HelpContactConfig.swift",
+        selection,
+        comment: "Compare with @src/api.ts",
+        commentOrigin: "review",
+        preview: source === "no-preview" ? undefined : preview,
+      })
+      if (source === "two-missing")
+        state.context.add({
+          type: "file",
+          path: "src/OldSecond.swift",
+          selection,
+          comment: "Check the second selection",
+          commentOrigin: "review",
+          preview: "let second = true",
+        })
+      const settled = Promise.withResolvers<void>()
+      const requests: Parameters<ComposerSession["data"]["session"]["prompt"]>[0][] = []
+      const failures: unknown[] = []
+      const calls: string[] = []
+      const target = session({
+        calls,
+        prompt: async (value) => {
+          requests.push({ ...value, files: value.files?.map((file) => ({ ...file })) })
+          if (source === "unavailable") throw new Error("Disconnected")
+          if (source === "unrelated-error")
+            throw Object.assign(new Error("Attachment exceeds limit"), { _tag: "InvalidRequestError", field: "files" })
+          const rejected = value.files?.find((file) => file.uri.startsWith("file:") && !file.uri.endsWith("/api.ts"))
+          if (rejected && (source === "missing" || source === "two-missing" || source === "no-preview"))
+            throw Object.assign(new Error(`Unable to read attachment: ${rejected.uri}`), {
+              _tag: "InvalidRequestError",
+              field: "files",
+            })
+          settled.resolve()
+        },
+      })
+      const folders: (string | undefined)[] = []
+      target.file.list = async (input) => {
+        folders.push(input?.path)
+        if (source === "unavailable") throw new Error("Disconnected")
+
+        return {
+          data: [{ path: "src/api.ts" }, ...(source === "exists" ? [{ path: "src/HelpContactConfig.swift" }] : [])],
+        }
+      }
+      await submitInput(active(state, target), {
+        missingSelection() {},
+        unqueueable() {},
+        failed: (_kind, error) => {
+          failures.push(error)
+          settled.resolve()
+        },
+      }).submit(new Event("submit"))
+      await settled.promise
+      const request = requests.at(-1)
+      expect(new Set(requests.map((item) => item.id)).size).toBe(1)
+      expect(calls.filter((call) => call === "switch-model")).toHaveLength(1)
+      expect(request?.metadata?.comments).toMatchObject(
+        expect.arrayContaining([
+          { path: "src/HelpContactConfig.swift", selection, comment: "Compare with @src/api.ts", origin: "review" },
+        ]),
+      )
+      expect(request?.text).toContain("lines 52 through 59 of src/HelpContactConfig.swift")
+      expect(folders).toEqual(["src/"])
+
+      const attachment = request?.files?.[0]
+      if (source !== "missing" && source !== "two-missing") {
+        expect(attachment?.uri).toBe("file:///C:/repo/src/HelpContactConfig.swift?start=52&end=59")
+        const failed = source !== "exists" && source !== "symlink"
+        expect(requests).toHaveLength(failed ? 2 : 1)
+        expect(failures).toHaveLength(failed ? 1 : 0)
+        if (failed) expect(state.context.items()).toHaveLength(1)
+
+        return
+      }
+      expect(failures).toEqual([])
+      expect(requests).toHaveLength(source === "two-missing" ? 3 : 2)
+      expect(requests[0]?.files?.[0]?.uri).toBe("file:///C:/repo/src/HelpContactConfig.swift?start=52&end=59")
+      const uri = attachment?.uri ?? ""
+      expect(uri).toStartWith("data:text/plain,")
+      expect(decodeURIComponent(uri.slice(uri.indexOf(",") + 1))).toBe(preview)
+      expect(attachment?.description).toContain("C:/repo/src/HelpContactConfig.swift")
+      expect(attachment?.description).toContain("preview may be incomplete")
+      expect(request?.files?.[1]?.uri).toBe("file:///C:/repo/src/api.ts")
+      if (source === "two-missing") expect(request?.files?.[2]?.uri).toStartWith("data:text/plain,")
+    },
+  )
+
   test("retains the submitting session before waiting for server admission", async () => {
     const calls: string[] = []
 

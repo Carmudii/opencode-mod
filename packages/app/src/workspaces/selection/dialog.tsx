@@ -1,5 +1,3 @@
-import { createStore } from "solid-js/store"
-import { isConflictError, isInvalidRequestError } from "@opencode/client/promise"
 import "@pierre/trees/web-components"
 import { FileTree } from "@pierre/trees"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
@@ -79,45 +77,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
   const dialog = useDialog()
   const language = useLanguage()
   const policy = pickerMode(props.mode ?? "directory", props.start)
-
-  const [folder, setFolder] = createStore({ open: false, name: "", busy: false, error: "" })
-  let disposed = false
-  onCleanup(() => {
-    disposed = true
-  })
-
-  async function createFolder() {
-    if (folder.busy || treeMachine().status !== "ready") return
-    const name = folder.name.trim()
-    if (!name || name === "." || name === ".." || /[/\\]/.test(name) || name.includes("\u0000")) {
-      setFolder("error", language.t("dialog.directory.invalidFolderName"))
-      return
-    }
-    const root = treeView().root
-    const current = location()
-    if (!current) return
-    setFolder({ busy: true, error: "" })
-    try {
-      await sdk.api.file.mkdir({ location: current, path: root, name })
-      if (disposed || treeView().root !== root) return
-      dispatchTree({ type: "directory.created", root, name })
-      setFolder({ open: false, name: "" })
-    } catch (cause) {
-      if (disposed || treeView().root !== root) return
-      setFolder(
-        "error",
-        language.t(
-          isConflictError(cause)
-            ? "dialog.directory.folderExists"
-            : isInvalidRequestError(cause) && cause.field === "name"
-              ? "dialog.directory.invalidFolderName"
-              : "dialog.directory.createFolderError",
-        ),
-      )
-    } finally {
-      if (!disposed) setFolder("busy", false)
-    }
-  }
 
   const action = {
     file: language.t("dialog.directory.action.selectFile"),
@@ -435,8 +394,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
 
   // A root the mode does not allow (a file picker's parent outside its base) keeps the input as it was.
   function navigate(path: string) {
-    if (folder.busy) return
-    setFolder({ open: false, name: "", error: "" })
     const previous = untrack(machines).tree
     dispatchTree({ type: "navigate", ...navigation(path) })
 
@@ -444,7 +401,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
   }
 
   function resolve() {
-    if (folder.busy) return
     const path = treeView().result
 
     if (!path) return
@@ -633,7 +589,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
       <DialogBody class="directory-picker-body">
         <div class="directory-picker-path" ref={pathArea}>
           <TextInput
-            disabled={folder.busy}
             value={comboboxView().input}
             placeholder={language.t("dialog.directory.search.placeholder")}
             autofocus
@@ -663,16 +618,10 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
             }}
           />
           <div class="directory-picker-actions">
-            <Button
-              disabled={folder.busy}
-              size="normal"
-              variant="ghost"
-              onClick={() => navigate(home() || treeView().root)}
-            >
+            <Button size="normal" variant="ghost" onClick={() => navigate(home() || treeView().root)}>
               ~
             </Button>
             <Button
-              disabled={folder.busy}
               size="normal"
               variant="ghost"
               onClick={() => navigate(pickerRoot(treeView().root) || treeView().root)}
@@ -680,7 +629,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
               {language.t("dialog.directory.root")}
             </Button>
             <Button
-              disabled={folder.busy}
               size="normal"
               variant="ghost"
               onClick={() => navigate(pickerParent(treeView().selected || treeView().root))}
@@ -722,7 +670,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
                   return (
                     <Tooltip placement="top" value={<bdi dir="ltr">{fullPath()}</bdi>}>
                       <Button
-                        disabled={folder.busy}
                         size="normal"
                         variant="neutral"
                         class="directory-picker-recent-item"
@@ -751,47 +698,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
             </div>
           </div>
         </Show>
-        <Show when={!policy.includeFiles && folder.open}>
-          <form
-            class="directory-picker-create"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void createFolder()
-            }}
-          >
-            <TextInput
-              ref={(element) => queueMicrotask(() => element.focus())}
-              class="directory-picker-name"
-              aria-label={language.t("dialog.directory.folderName")}
-              placeholder={language.t("dialog.directory.folderName")}
-              aria-describedby={folder.error ? "directory-picker-create-error" : undefined}
-              invalid={!!folder.error}
-              value={folder.name}
-              disabled={folder.busy}
-              autocomplete="off"
-              onInput={(event) => setFolder({ name: event.currentTarget.value, error: "" })}
-            />
-            <Button
-              size="small"
-              variant="neutral"
-              type="button"
-              disabled={folder.busy}
-              onClick={() => setFolder({ open: false, name: "", error: "" })}
-            >
-              {language.t("dialog.directory.cancelNewFolder")}
-            </Button>
-            <Button size="small" variant="contrast" type="submit" disabled={folder.busy || !folder.name.trim()}>
-              {language.t(folder.busy ? "dialog.directory.creatingFolder" : "dialog.directory.createFolder")}
-            </Button>
-            <Show when={folder.error}>
-              <div id="directory-picker-create-error" role="alert" class="directory-picker-create-error">
-                {folder.error}
-              </div>
-            </Show>
-          </form>
-        </Show>
         <div
-          inert={folder.busy}
           class="directory-picker-browser"
           ref={container}
           // The modal's scroll lock sees only the shadow host, not the tree's inner scroller. Stopping the event here
@@ -808,17 +715,6 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
         </div>
       </DialogBody>
       <DialogFooter>
-        <Show when={!policy.includeFiles}>
-          <Button
-            class="directory-picker-new-folder"
-            variant="neutral"
-            disabled={folder.open || folder.busy || treeMachine().status !== "ready"}
-            onClick={() => setFolder("open", true)}
-          >
-            {language.t("dialog.directory.newFolder")}
-          </Button>
-        </Show>
-
         <Tooltip
           placement="top"
           disabled={!fullSelectionPath() || fullSelectionPath() === shortSelectionPath()}
@@ -832,7 +728,7 @@ export function DirectoryPickerDialog(props: DirectoryPickerDialogProps) {
         <Button variant="neutral" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
-        <Button variant="contrast" disabled={folder.busy || !treeView().result} onClick={resolve}>
+        <Button variant="contrast" disabled={!treeView().result} onClick={resolve}>
           {action[policy.action]}
         </Button>
       </DialogFooter>

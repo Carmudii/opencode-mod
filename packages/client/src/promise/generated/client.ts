@@ -2685,6 +2685,7 @@ export function make(options: ClientOptions) {
               path: input["path"],
               context: input["context"],
               untracked: input["untracked"],
+              "experimental.folder": input["experimental.folder"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],

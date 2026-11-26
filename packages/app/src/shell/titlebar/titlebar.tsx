@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, createSignal, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useLocation } from "@solidjs/router"
 import { uuid } from "@opencode/util/uuid"
@@ -7,7 +7,6 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { Menu } from "@opencode/ui/menu"
 
 import { useLayout } from "@/shell/state/layout"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -26,19 +25,15 @@ import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shel
 import { useGlobal } from "@/runtime/server/runtime"
 import { ServerConnection } from "@/runtime/server/registry"
 import { tabKey, useTabs } from "@/shell/tabs/tabs"
-import { tabComposerModel, type ComposerState } from "@/composer/persistence"
+import type { ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
-import { TitlebarRightMount, TitlebarSessionMount } from "@/shell/titlebar/right-slot"
 import { MobileDrawer, MobileDrawerContent, MobileDrawerLabel, MobileDrawerTrigger } from "@/shell/mobile-drawer"
 import { sessionTabTitle } from "./tab-title"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
-import { TemporaryWindowControl } from "./temporary-window"
-import { NavigationToggle } from "@/shell/navigation"
 import { useSettingsDialog } from "@/settings/command"
-import { workspaceDefaultSelection } from "@/workspaces/paths"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
 import { createRouteTabSync } from "./route-sync"
 import {
@@ -69,6 +64,10 @@ const macTrafficLightsBaseWidth = 74
 
 const macTrafficLightsTopClearance = 28
 
+// iOS blurs page content just below the status bar in Home Screen web apps, so with a top safe area the phone
+// titlebar row stays 16px clear of it, as ChatGPT's phone header does. Without one, 8px matches the content gap below.
+const mobileTopClearance = "max(8px, min(16px, env(safe-area-inset-top, 0px) * 1000))"
+
 export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const platform = usePlatform()
   const command = useCommand()
@@ -79,11 +78,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const dialog = useDialog()
   const location = useLocation()
   const mobile = createMediaQuery("(max-width: 767px)")
-
-  const bottom = createMemo(
-    () => platform.platform === "desktop" && mobile() && settings.general.mobileTitlebarPosition() === "bottom",
-  )
-
+  const bottom = createMemo(() => mobile() && settings.general.mobileTitlebarPosition() === "bottom")
   const mobileTop = createMemo(() => platform.platform === "web" && mobile() && !bottom())
 
   const mac = createMemo(() => platform.platform === "desktop" && platform.os === "macos")
@@ -172,9 +167,23 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
         "order-last": bottom(),
       }}
       style={{
-        height: platform.platform === "web" ? "calc(52px + env(safe-area-inset-top, 0px))" : undefined,
-        "padding-top": bottom() ? "0px" : "env(safe-area-inset-top, 0px)",
-        "padding-bottom": bottom() ? "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))" : "0px",
+        height:
+          platform.platform === "web"
+            ? bottom()
+              ? "calc(28px + max(8px, var(--shell-safe-area-bottom, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))))"
+              : mobileTop()
+                ? `calc(28px + ${mobileTopClearance} + env(safe-area-inset-top, 0px))`
+                : "calc(28px + max(8px, env(safe-area-inset-top, 0px)))"
+            : undefined,
+        "padding-top": bottom()
+          ? "0px"
+          : mobileTop()
+            ? `calc(${mobileTopClearance} + env(safe-area-inset-top, 0px))`
+            : "env(safe-area-inset-top, 0px)",
+        // A docked composer touch bar below takes over the safe area.
+        "padding-bottom": bottom()
+          ? "var(--shell-safe-area-bottom, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))"
+          : "0px",
         "min-height": minHeight(),
         // Keep native macOS traffic lights clear even when the desktop window is narrow.
         "padding-left": macTrafficLights() ? `${macTrafficLightsBaseWidth / zoom()}px` : 0,
@@ -296,50 +305,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
             const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
 
-            const temporaryTarget = () => {
-              const current = currentTab()
-              const selection = layout.home.selection()
-              const key = current?.server ?? selection.server
-
-              const connection =
-                global.servers.list().find((item) => ServerConnection.key(item) === key) ?? global.servers.list()[0]
-
-              const pending =
-                current?.type === "session" ? tabs.pendingSession(current.server, current.sessionId) : undefined
-
-              const directory =
-                current?.type === "draft"
-                  ? current.directory
-                  : (pending?.draft.directory ?? session()?.location.directory ?? selection.directory)
-
-              const context = connection ? global.serverCtx(ServerConnection.key(connection)) : undefined
-              const project = directory ? context?.data.location.info({ directory })?.project : undefined
-              const draft = current?.type === "draft" ? current : pending?.draft
-              const model = draft ? tabComposerModel(tabs, draft)[0]() : undefined
-              const selected = model?.current()
-
-              return {
-                connection: context?.sdk.http,
-                directory,
-                projectDirectory: project?.canonical ?? directory,
-                worktree:
-                  draft?.worktree ??
-                  workspaceDefaultSelection(
-                    settings.workspaces.defaultDestination(),
-                    context && project ? settings.workspaces.lastUsed(context.sdk.scope, project.id) : undefined,
-                  ),
-                branch: draft?.branch,
-                model: selected
-                  ? {
-                      providerID: selected.provider.id,
-                      modelID: selected.id,
-                      variant: model?.variant.current() ?? null,
-                    }
-                  : draft
-                    ? tabs.stateValue<ComposerState>(draft, "prompt")?.model.current()
-                    : undefined,
-              }
-            }
             const verticalTabStrip = (highlightActive?: () => boolean, onNavigate?: () => void) => (
               <TitlebarTabStrip
                 orientation="vertical"
@@ -458,12 +423,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 keybind: windows() ? "alt+home" : "mod+b",
                 hidden: true,
                 onSelect: () => {
-                  if (platform.platform === "web" && !platform.temporary) {
-                    layout.home.searchFocus.request()
-
-                    return
-                  }
-
                   if (layout.route().type !== "home") layout.home.searchFocus.request()
                   toggleHome()
                 },
@@ -591,159 +550,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               on(mobile, (value) => dispatchMobileTabs({ type: "viewport.changed", mobile: value }), { defer: true }),
             )
             onCleanup(() => dispatchMobileTabs({ type: "disposed" }))
-
-            if (platform.platform === "web") {
-              const drawer = createMediaQuery("(max-width: 1279px)")
-
-              const activeSessionTab = createMemo(() => {
-                const tab = currentTab()
-
-                return tab?.type === "session" ? tab : undefined
-              })
-
-              const title = () => {
-                const route = layout.route()
-
-                if (route.type === "settings") return language.t("sidebar.settings")
-
-                if (route.type !== "session") return language.t("sidebar.newChat")
-                const tab = currentTab()
-
-                return sessionTabTitle(
-                  session()?.title ?? (tab ? tabs.info[tabKey(tab)]?.title : undefined),
-                  language.t("session.tab.session"),
-                )
-              }
-
-              return (
-                <>
-                  <div class="web-titlebar-content">
-                    <NavigationToggle />
-                    <Show when={activeSessionTab()}>
-                      {(tab) => {
-                        const progress = useSessionTabAvatarState(
-                          () => tab().server,
-                          () => tab().sessionId,
-                          () => true,
-                        )
-
-                        return (
-                          <Show when={preparing() || progress.loading()}>
-                            <ActivityRing />
-                          </Show>
-                        )
-                      }}
-                    </Show>
-                    <TitlebarSessionMount>
-                      <span data-slot="web-route-title" class="web-route-title" dir="auto" title={title()}>
-                        {title()}
-                      </span>
-                    </TitlebarSessionMount>
-                    <div class="web-titlebar-actions">
-                      <Show when={platform.temporary && (drawer() || platform.parentNavigation)}>
-                        <Menu modal={false} placement="bottom-end" gutter={6}>
-                          <Menu.Trigger
-                            as={IconButton}
-                            variant="ghost-muted"
-                            size="large"
-                            icon={<Icon name="clock" />}
-                            aria-label={language.t("temporary.conversations")}
-                          />
-                          <Menu.Portal>
-                            <Menu.Content
-                              class="max-h-[60dvh] w-72 max-w-[calc(100vw-16px)] overflow-y-auto"
-                              aria-label={language.t("temporary.conversations")}
-                              dir={language.direction()}
-                            >
-                              <For each={tabsStore}>
-                                {(tab, index) => {
-                                  const label = () => {
-                                    if (tab.type === "session")
-                                      return sessionTabTitle(
-                                        tabs.info[tabKey(tab)]?.title,
-                                        language.t("session.tab.session"),
-                                      )
-                                    const composer = tabs.stateValue<ComposerState>(tab, "prompt")
-
-                                    const text = composer?.ready()
-                                      ? composer
-                                          .current()
-                                          .flatMap((part) => (part.type === "text" ? [part.content] : []))
-                                          .join("")
-                                          .trim()
-                                      : ""
-
-                                    return text.slice(0, 80) || language.t("sidebar.draft", { number: index() + 1 })
-                                  }
-
-                                  const selected = () => {
-                                    const current = currentTab()
-
-                                    return !!current && tabKey(current) === tabKey(tab)
-                                  }
-
-                                  return (
-                                    <Menu.Item
-                                      onSelect={() => tabs.select(tab)}
-                                      aria-current={selected() ? "page" : undefined}
-                                    >
-                                      <span class="flex min-w-0 flex-1 items-center gap-2">
-                                        <span class="min-w-0 flex-1 truncate" dir="auto">
-                                          {label()}
-                                        </span>
-                                        <Show when={selected()}>
-                                          <Icon name="check" />
-                                        </Show>
-                                      </span>
-                                    </Menu.Item>
-                                  )
-                                }}
-                              </For>
-                            </Menu.Content>
-                          </Menu.Portal>
-                        </Menu>
-                      </Show>
-                      <TemporaryWindowControl
-                        newConversation={layout.route().type === "draft"}
-                        {...temporaryTarget()}
-                      />
-                      <Show
-                        when={
-                          (drawer() || platform.parentNavigation) &&
-                          !(platform.parentNavigation?.opened() ?? layout.mobileSidebar.opened())
-                        }
-                      >
-                        <IconButton
-                          variant="ghost-muted"
-                          size="large"
-                          icon={<Icon name="edit" />}
-                          aria-label={language.t("command.session.new")}
-                          onClick={openNewTab}
-                          disabled={!temporaryTarget().directory}
-                        />
-                      </Show>
-                      <TitlebarItems items={titlebarItems} />
-                      <TitlebarRightMount />
-                    </div>
-                  </div>
-                  {/* The tab entries own metadata, inactive attention, composer state, and keyboard commands. */}
-                  <div hidden inert aria-hidden="true">
-                    <TitlebarTabStrip
-                      tabs={tabsStore}
-                      currentTab={currentTab()}
-                      onNavigate={(tab) => tabs.select(tab)}
-                      onClose={(tab) => {
-                        const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
-
-                        if (index !== -1) tabs.closeTab(index)
-                      }}
-                      onCloseTabs={(items, keep) => tabs.closeTabs(items.map(tabKey), keep)}
-                      onReorder={(keys) => tabs.reorder(keys)}
-                    />
-                  </div>
-                </>
-              )
-            }
 
             return (
               <div
@@ -972,10 +778,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 <SidebarToggle handoff="out" />
                               </div>
                             </Show>
-                            <TemporaryWindowControl
-                              newConversation={layout.route().type === "draft"}
-                              {...temporaryTarget()}
-                            />
                             <div class="flex w-full shrink-0 flex-col gap-[3px]">
                               <Show when={!homeInSidebarHeader()}>{homeButton(true)}</Show>
                               {searchButton(true)}
@@ -1015,12 +817,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 <Show when={!mobile()}>
                   <div class="flex-1" />
                 </Show>
-                <Show when={props.verticalTabs && mobile()}>
-                  <TemporaryWindowControl newConversation={layout.route().type === "draft"} {...temporaryTarget()} />
-                </Show>
                 <Show when={!props.verticalTabs}>
                   <div class="relative z-20 flex shrink-0 items-center justify-end gap-0 overflow-visible">
-                    <TemporaryWindowControl newConversation={layout.route().type === "draft"} {...temporaryTarget()} />
                     <TitlebarItems items={titlebarItems} />
                   </div>
                 </Show>

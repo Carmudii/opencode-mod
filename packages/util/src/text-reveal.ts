@@ -1,4 +1,4 @@
-/** One frame reveals at most one grapheme, regardless of the provider's chunk sizes. */
+/** Reveal whole graphemes using the client's frame budget; the default advances one at a time. */
 export type PacedTextState =
   | { readonly status: "synced"; readonly shown: string; readonly attempts: number; readonly live: boolean }
   | {
@@ -14,7 +14,7 @@ export type PacedTextState =
 
 export type PacedTextEvent =
   | { readonly type: "sync"; readonly text: string; readonly live: boolean }
-  | { readonly type: "tick"; readonly attempt: number }
+  | { readonly type: "tick"; readonly attempt: number; readonly count?: number }
   | { readonly type: "disposed" }
 
 export const DISPOSED_PACED_TEXT_EVENT: PacedTextEvent = Object.freeze({ type: "disposed" })
@@ -38,10 +38,12 @@ export function transitionPacedText(state: PacedTextState, event: PacedTextEvent
 
   if (event.type === "tick") {
     if (state.status !== "pacing" || event.attempt !== state.attempt || !canRevealPacedText(state)) return state
-    const end = state.boundaries[state.next]!
+    const next = Math.min(state.boundaries.length - Number(state.live), state.next + (event.count ?? 1))
+    if (next <= state.next) return state
+    const end = state.boundaries[next - 1]!
     if (end === state.target.length)
       return { status: "synced", shown: state.target, attempts: state.attempt, live: state.live }
-    return { ...state, shown: state.target.slice(0, end), next: state.next + 1, attempt: state.attempt + 1 }
+    return { ...state, shown: state.target.slice(0, end), next, attempt: state.attempt + 1 }
   }
 
   const text = event.text

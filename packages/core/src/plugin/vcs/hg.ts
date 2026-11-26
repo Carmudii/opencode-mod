@@ -55,7 +55,11 @@ export const Plugin = define({
         info: () => adapter.info(),
         branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
         status: () => adapter.status(),
-        diff: (input) => adapter.diff(input.mode, { context: input.context, base: input.base, path: input.path }),
+        diff: (input) =>
+          (input.directory === location.directory
+            ? adapter
+            : make(processes, fs, { directory: input.directory, worktree: location.project.directory })
+          ).diff(input.mode, { context: input.context, base: input.base, path: input.path }),
       })
     })
   }),

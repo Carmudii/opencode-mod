@@ -62,7 +62,7 @@ import {
   type ReasoningMode,
 } from "./projection"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "./turn-phase-machine"
-import { TextRevealContext } from "../message/paced-markdown"
+import { createTextRevealScheduler, TextRevealContext, TextRevealSchedulerContext } from "../message/paced-markdown"
 import {
   DISPOSED_STEER_ARRIVAL_EVENT,
   INITIAL_STEER_ARRIVAL_STATE,
@@ -94,6 +94,7 @@ export type SessionUserPresentation = {
 
 export function createSessionTimelineRowRenderer(input: {
   sessionID: Accessor<string>
+  active?: Accessor<boolean>
   status: Accessor<SessionStatus>
   projection: Projection
   presentation: (message: SessionMessageUser) => SessionUserPresentation | undefined
@@ -117,6 +118,7 @@ export function createSessionTimelineRowRenderer(input: {
   const i18n = useI18n()
   const data = useData()
   const sourcesHost = useSources()
+  const textRevealScheduler = createTextRevealScheduler(input.active)
   let history: Map<string, string> | undefined
   let historySession: string | undefined
   const revealed = new Set<string>()
@@ -131,6 +133,13 @@ export function createSessionTimelineRowRenderer(input: {
       revealed.clear()
       liveMessages.clear()
       liveParts.clear()
+    }
+    if (!textRevealScheduler.visible()) {
+      // New rows and text-only updates received offscreen belong to the next history baseline.
+      history = undefined
+      liveMessages.clear()
+      liveParts.clear()
+      return
     }
     // Retain observed liveness when the first text and completion share one update.
     // Track structure and completion here, never the changing text of every part.
@@ -164,14 +173,14 @@ export function createSessionTimelineRowRenderer(input: {
   })
   const initialText = (key: string, text: string) => {
     // Virtualization and disclosure remounts show the current text without replaying it.
-    if (revealed.has(key)) return { text, live: false }
+    if (revealed.has(key) || !textRevealScheduler.visible()) return { text, live: false }
     revealed.add(key)
     // A new row can mount before the structural observer records its first part.
     // Resolve it against the already observed live message even if that update also completed it.
     const live =
       liveParts.has(key) ||
       [...liveMessages].some((id) => Timeline.resolveContent(input.projection.messageByID().get(id), key) !== undefined)
-    return { text: history?.get(key) ?? "", live }
+    return { text: live ? (history?.get(key) ?? "") : text, live }
   }
   // Cached timelines retain file-change subgroup identities alongside their disclosure choices.
   const patchGroupKeys = input.disclosure.patchGroupKeys ?? new Map<string, string>()
@@ -1480,9 +1489,20 @@ export function createSessionTimelineRowRenderer(input: {
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
     return (
       <TextRevealContext.Provider value={initialText}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
+        <TextRevealSchedulerContext.Provider value={textRevealScheduler}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(key) => {
+              // A retiring branch can update before Show disposes it. Keep its accessor on the same row key.
+              const row = createMemo((previous: TimelineRow.TimelineRow) => {
+                const current = props.row()
+
+                return TimelineRow.key(current) === key ? current : previous
+              }, untrack(props.row))
+
+              return render(row, props.onSizeChange)
+            }}
+          </Show>
+        </TextRevealSchedulerContext.Provider>
       </TextRevealContext.Provider>
     )
   }

@@ -36,6 +36,7 @@ const Query = Schema.Struct({
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
   path: Schema.optional(Schema.String),
+  "experimental.folder": Schema.optional(Schema.String),
   query: Schema.optional(Schema.String),
   type: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),

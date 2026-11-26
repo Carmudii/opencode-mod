@@ -1,10 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { seed, sessionHref, type SeedInput } from "../utils/app"
-import { installDesktopApp } from "../utils/desktop-app"
 import { browseFiles, openFileLauncher } from "../utils/side-panel"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
-import { openChatNavigation, selectSession } from "../utils/session-navigation"
-import { expectSessionTitle } from "../utils/waits"
 import { fileNode } from "../utils/workspace"
 
 // The source and target sessions; the child session is not a home row.
@@ -19,7 +16,7 @@ async function openStress(page: Page, extra: SeedInput = {}) {
 }
 
 for (const position of ["top", "bottom"] as const) {
-  test(`mobile session views and sidebar navigation keep the terminal cached with ${position} navigation`, async ({
+  test(`mobile session tabs switch views and work with ${position} navigation`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -28,7 +25,6 @@ for (const position of ["top", "bottom"] as const) {
       settings: { general: { mobileTitlebarPosition: position } },
     })
     await page.goto(sessionHref(fixture.targetID))
-    await expectSessionTitle(page, fixture.expected.targetTitle)
 
     const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
     const navigation = page.locator('[data-slot="session-mobile-view-navigation"]')
@@ -49,19 +45,11 @@ for (const position of ["top", "bottom"] as const) {
     await expect(tabs).toHaveCSS("padding-left", "0px")
     await expect(tabs).toHaveCSS("padding-right", "0px")
 
-    // A portaled title must retain the mobile timeline's 16px inset used by scroll navigation.
-    await expect
-      .poll(() =>
-        page.locator('[data-slot="session-timeline-scroll"]').evaluate((element) => {
-          const viewport = element.querySelector(".scroll-view__viewport")!
-          const content = element.querySelector("[data-timeline-virtual-content]")!
-
-          return Math.abs(
-            content.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop - 16,
-          )
-        }),
-      )
-      .toBeLessThanOrEqual(1)
+    if (position === "top") {
+      const titlebar = page.locator('[data-slot="titlebar-v2"]')
+      await expect(titlebar).toHaveCSS("padding-top", "8px")
+      await expect(titlebar).toHaveCSS("height", "36px")
+    }
 
     await expect
       .poll(async () => {
@@ -85,19 +73,19 @@ for (const position of ["top", "bottom"] as const) {
         return Math.abs(bar.y - panel.y) <= 1 && bar.y + bar.height <= input.y
       })
       .toBe(true)
-    await expect(page.getByRole("banner").locator("[data-session-title]")).toHaveCount(1)
-    await expect(page.locator('[data-slot="session-timeline-scroll"] [data-session-title]')).toHaveCount(0)
-    const sidebar = await openChatNavigation(page)
-    const drawer = page.getByRole("dialog", { name: "Chat navigation", exact: true })
-    await expect(sidebar.getByRole("button", { name: "Settings", exact: true })).toBeInViewport()
-    await sidebar.getByRole("button", { name: "Settings", exact: true }).click()
+    await expect(page.locator("[data-session-title]")).toHaveCount(0)
+    await expect(page.locator('[data-slot="mobile-tabs-trigger"]')).toContainText(fixture.expected.targetTitle)
+    await page.getByRole("button", { name: "Tabs", exact: true }).click()
+    const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+    await expect(drawer).toHaveAttribute("data-open", "")
+    await expect(drawer).not.toHaveAttribute("data-transitioning")
+    await expect(drawer.getByRole("button", { name: "Settings", exact: true })).toBeInViewport()
+    await drawer.getByRole("button", { name: "Settings", exact: true }).click()
     await expect(page.getByTestId("settings-screen")).toBeVisible()
-    await expect(drawer).toBeHidden()
     await page.getByRole("button", { name: "Back to app", exact: true }).click()
-    await expect(page).toHaveURL(sessionHref(fixture.targetID))
-    await expectSessionTitle(page, fixture.expected.targetTitle)
-    await openChatNavigation(page)
-    await expect(sidebar.getByRole("button", { name: "Settings", exact: true })).toBeInViewport()
+    await page.getByRole("button", { name: "Tabs", exact: true }).click()
+    await expect(drawer).not.toHaveAttribute("data-transitioning")
+    await expect(drawer.getByRole("button", { name: "Settings", exact: true })).toBeInViewport()
     await page.keyboard.press("Escape")
     await expect(drawer).toBeHidden()
 
@@ -174,35 +162,41 @@ for (const position of ["top", "bottom"] as const) {
     await tabs.getByRole("tab", { name: "Session", exact: true }).click()
     await expect(message).toBeVisible()
 
-    // The view resets to Session whenever the routed session changes, including through New chat.
-    const openChat = async (id: string, title: string) => {
-      await selectSession(page, { id, title })
+    // The view resets to Session whenever the routed session changes, including through Home.
+    const trigger = page.locator('[data-slot="mobile-tabs-trigger"]')
+
+    const openTabs = async () => {
+      await trigger.click()
+      await expect(drawer).not.toHaveAttribute("data-transitioning")
+    }
+
+    const openTab = async (title: string) => {
+      await openTabs()
+      await drawer.locator('[data-slot="tab-link"]').filter({ hasText: title }).click()
       await expect(drawer).toBeHidden()
-      await expectSessionTitle(page, title)
+      await expect(trigger).toContainText(title)
     }
 
     await more.click()
     await views.getByRole("button", { name: "Usage", exact: true }).click()
     await expect(page.getByText("Total Cost", { exact: true })).toBeVisible()
-    await openChat(fixture.sourceID, fixture.expected.sourceTitle)
+    await openTab(fixture.expected.sourceTitle)
     await expect(picker).toHaveText("Session")
     await more.click()
     await views.getByRole("button", { name: "Files", exact: true }).click()
     await expect(picker).toHaveText("More...")
-    await openChat(fixture.targetID, fixture.expected.targetTitle)
+    await openTab(fixture.expected.targetTitle)
     await expect(picker).toHaveText("Session")
-    await openChat(fixture.sourceID, fixture.expected.sourceTitle)
+    await openTab(fixture.expected.sourceTitle)
     await expect(picker).toHaveText("Session")
     await more.click()
     await views.getByRole("button", { name: "Files", exact: true }).click()
     await expect(picker).toHaveText("More...")
-    await openChatNavigation(page)
-    await sidebar.getByRole("button", { name: "New chat", exact: true }).click()
-    await expect(page).toHaveURL(/\/new-session\?draftId=/)
-    await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+    await openTabs()
+    await drawer.getByRole("button", { name: "Home", exact: true }).click()
+    await expect(page).toHaveURL("/")
     await expect(drawer).toBeHidden()
-    await expect(page.getByRole("banner").locator('[data-slot="web-route-title"]')).toHaveText("New chat")
-    await openChat(fixture.sourceID, fixture.expected.sourceTitle)
+    await openTab(fixture.expected.sourceTitle)
     await expect(picker).toHaveText("Session")
 
     await page.setViewportSize({ width: 1280, height: 900 })
@@ -303,54 +297,51 @@ test("a narrow-screen palette pick keeps the view, and the side region shows the
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test("mobile project selection and sidebar navigation preserve session identity", async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     await mockStressTimeline(page)
     await openStress(page)
     await page.goto("/")
-    await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+    await expect(page.locator('[data-component="home-session-row"]')).toHaveCount(rows)
+  })
 
-    const sidebar = await openChatNavigation(page)
-    const trigger = page.getByRole("button", { name: "Open sidebar", exact: true, includeHidden: true })
-    const drawer = page.getByRole("dialog", { name: "Chat navigation", exact: true })
+  test("mobile project selection and drawer navigation preserve session identity", async ({ page }) => {
+    const projects = page.getByRole("button", { name: "Projects", exact: true })
+    await projects.click()
+    const picker = page.getByRole("dialog", { name: "Projects", exact: true })
+    await expect(picker.getByRole("button", { name: "All projects", exact: true })).toBeVisible()
+    await picker.getByRole("button", { name: new RegExp(` ${fixture.project.name}$`) }).click()
+    await expect(picker).toBeHidden()
+    await expect(projects).toContainText(fixture.project.name)
+
+    const trigger = page.locator('[data-slot="mobile-tabs-trigger"]')
+    const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+    await trigger.click()
     await expect(trigger).toHaveAttribute("aria-expanded", "true")
-    await expect(sidebar.locator('[data-component="home-session-row"]')).toHaveCount(rows)
+    await expect(drawer.locator('[data-slot="tab-project"]')).toHaveCount(0)
+    const settings = drawer.getByRole("button", { name: "Settings", exact: true })
+    const help = drawer.getByRole("button", { name: "Help", exact: true })
+    await expect(settings).toBeVisible()
+    await expect(help).toBeVisible()
+    expect((await settings.boundingBox())?.width).toBeGreaterThan((await help.boundingBox())?.width ?? 0)
 
-    const project = sidebar
-      .locator('[data-component="home-project-row"]')
-      .filter({ has: page.getByText(fixture.project.name, { exact: true }) })
-
-    await project.click()
-    await expect(project).toHaveAttribute("aria-current", "page")
-    await project.click()
-    await expect(project).not.toHaveAttribute("aria-current", "page")
-    await expect(sidebar.locator('[data-component="home-session-row"]')).toHaveCount(rows)
-    await project.click()
-    await expect(project).toHaveAttribute("aria-current", "page")
-    await expect(sidebar.getByRole("button", { name: "Settings", exact: true })).toBeVisible()
-    await expect(sidebar.getByRole("button", { name: "Help", exact: true })).toBeVisible()
-
-    await selectSession(page, { id: fixture.sourceID, title: fixture.expected.sourceTitle })
+    await drawer.locator('[data-slot="tab-link"]').filter({ hasText: fixture.expected.sourceTitle }).click()
+    await expect(page).toHaveURL(new RegExp(`/session/${fixture.sourceID}$`))
     await expect(drawer).toBeHidden()
-    await expectSessionTitle(page, fixture.expected.sourceTitle)
-    await openChatNavigation(page)
-    await sidebar.getByRole("button", { name: "New chat", exact: true }).click()
-    await expect(page).toHaveURL(/\/new-session\?draftId=/)
-    await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+    await expect(trigger).toContainText(fixture.expected.sourceTitle)
+    await expect(trigger).toBeFocused()
+    await trigger.click()
+    await drawer.getByRole("button", { name: "Home", exact: true }).click()
+    await expect(page).toHaveURL("/")
     await expect(drawer).toBeHidden()
-    await expect(page.getByRole("banner").locator('[data-slot="web-route-title"]')).toHaveText("New chat")
-    await openChatNavigation(page)
-    await expect(project).toHaveAttribute("aria-current", "page")
-    await expect(sidebar.locator('[data-component="home-session-row"]')).toHaveCount(rows)
+    await expect(page.locator('[data-component="home-session-row"]')).toHaveCount(rows)
   })
 
   test("mobile settings section menu stays above a full-width panel", async ({ page }) => {
-    await mockStressTimeline(page)
-    await openStress(page)
-    await page.goto("/")
-    await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-    const draft = page.url()
-    const sidebar = await openChatNavigation(page)
-    await sidebar.getByRole("button", { name: "Settings", exact: true }).click()
+    await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+    await page
+      .locator('[data-slot="mobile-tabs-drawer"]')
+      .getByRole("button", { name: "Settings", exact: true })
+      .click()
     const settings = page.getByTestId("settings-screen")
     const menu = settings.getByRole("button", { name: "Preferences", exact: true })
     const panel = settings.getByRole("tabpanel")
@@ -377,20 +368,13 @@ test.describe("touch", () => {
       .toBe(true)
     await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(350)
     await settings.getByRole("button", { name: "Back to app", exact: true }).click()
-    await expect(page).toHaveURL(draft)
+    await expect(page).toHaveURL("/")
     await expect(settings).toBeHidden()
-    await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-    await openChatNavigation(page)
-    await expect(sidebar.locator('[data-component="home-session-row"]')).toHaveCount(rows)
+    await expect(page.locator('[data-component="home-session-row"]')).toHaveCount(rows)
   })
 
-  test.describe("native tab drawer", () => {
+  test.describe("tab drawer", () => {
     test.beforeEach(async ({ page }) => {
-      await installDesktopApp(page)
-      await mockStressTimeline(page)
-      await openStress(page)
-      await page.goto("/")
-      await expect(page.locator('[data-component="home-session-row"]')).toHaveCount(rows)
       await page.locator('[data-slot="mobile-tabs-trigger"]').click()
       await expect(page.locator('[data-slot="mobile-tabs-drawer"]')).toBeVisible()
       const drawer = page.locator('[data-slot="mobile-drawer-content"]')
@@ -420,12 +404,6 @@ test.describe("touch", () => {
 
     test("dismisses a touch context menu by tapping outside", async ({ page }) => {
       const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
-      await expect(drawer.locator('[data-slot="tab-project"]')).toHaveCount(0)
-      const settings = drawer.getByRole("button", { name: "Settings", exact: true })
-      const help = drawer.getByRole("button", { name: "Help", exact: true })
-      await expect(settings).toBeVisible()
-      await expect(help).toBeVisible()
-      expect((await settings.boundingBox())?.width).toBeGreaterThan((await help.boundingBox())?.width ?? 0)
       const tab = drawer.locator('[data-slot="tab-link"]').filter({ hasText: fixture.expected.sourceTitle })
       const homeBox = await drawer.getByRole("button", { name: "Home", exact: true }).boundingBox()
       const box = await tab.boundingBox()

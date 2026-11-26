@@ -5,7 +5,6 @@ import { expected, messages } from "../utils/markdown-sessions"
 import { expectPath, holdRoute, seed, sessionHref, type SeedInput } from "../utils/app"
 import type { MockServerConfig } from "../utils/mock-server"
 import { fixture, installTimelineSettings, mockStressTimeline } from "../utils/session-fixture"
-import { selectSession } from "../utils/session-navigation"
 import { mockWorkspace } from "../utils/workspace"
 
 test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" })
@@ -82,17 +81,17 @@ test("paints cold and warm session tabs at the latest message", async ({ page })
 
   // Cold: the first painted frame of the destination is already at its tail.
   const cold = await sampleTabPaint(page, fixture.targetID)
-  await switchSession(page, fixture.targetID)
+  await tab(page, fixture.targetID).click()
   const coldPaint = await cold.firstPaint()
   expect(coldPaint.last).toBe(true)
   expect(Math.abs(coldPaint.bottomError ?? Infinity)).toBeLessThanOrEqual(1)
   await expectAtTail(page, fixture.expected.targetMessageIDs.at(-1)!)
 
   // Warm: the cached view paints at its tail without replacing a node it painted first.
-  await switchSession(page, fixture.sourceID)
+  await tab(page, fixture.sourceID).click()
   await expectAtTail(page, fixture.expected.sourceMessageIDs.at(-1)!)
   const warm = await sampleTabPaint(page, fixture.targetID)
-  await switchSession(page, fixture.targetID)
+  await tab(page, fixture.targetID).click()
   const warmPaint = await warm.firstPaint()
   expect(warmPaint.last).toBe(true)
   expect(Math.abs(warmPaint.bottomError ?? Infinity)).toBeLessThanOrEqual(1)
@@ -315,9 +314,9 @@ test("recovers from a failed cold history load when another session is selected"
   )
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
-  await switchSession(page, fixture.targetID)
+  await tab(page, fixture.targetID).click()
   await expect(page.getByRole("heading", { name: "Something went wrong", exact: true })).toBeVisible()
-  await switchSession(page, fixture.sourceID)
+  await tab(page, fixture.sourceID).click()
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
   await expect(page.getByRole("heading", { name: "Something went wrong", exact: true })).toHaveCount(0)
 })
@@ -326,16 +325,16 @@ test("focuses Find in the selected cached timeline", async ({ page }) => {
   await openTabs(page, { pageMessages: placeholderHistory })
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
-  await switchSession(page, fixture.targetID)
+  await tab(page, fixture.targetID).click()
   await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
-  await switchSession(page, fixture.sourceID)
+  await tab(page, fixture.sourceID).click()
   await expect(page.getByText(`History for ${fixture.sourceID}`, { exact: true })).toBeVisible()
   await page.keyboard.press("ControlOrMeta+f")
   const search = page.locator('[data-component="timeline-search-bar"] input')
   await expect(search).toBeFocused()
   await page.keyboard.type("History")
   await expect(search).toHaveValue("History")
-  await switchSession(page, fixture.targetID)
+  await tab(page, fixture.targetID).click()
   await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
   await page.keyboard.press("ControlOrMeta+f")
   await expect(search).toBeFocused()
@@ -412,11 +411,11 @@ test("keeps the old workspace's shell on its own Location while destination hist
   const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
 
   try {
-    await switchSession(page, fixture.targetID)
+    await tab(page, fixture.targetID).click()
     await requested.promise
-    await expect(page.locator('header [data-slot="web-route-title"]')).toHaveText(fixture.expected.targetTitle)
+    await expect(page.locator("[data-session-title] h1")).toHaveText(fixture.expected.targetTitle)
     output.text += "Output after returning\n"
-    await switchSession(page, fixture.sourceID)
+    await tab(page, fixture.sourceID).click()
     await expect(shell.locator('[data-slot="bash-result"]')).toContainText("Output after returning")
     expect(await original!.evaluate((element) => element.isConnected)).toBe(true)
     expect(reads.length).toBeGreaterThan(1)
@@ -470,7 +469,7 @@ test("waits for the requested session's history before constructing its cold tim
   await expectAtTail(page, fixture.expected.sourceMessageIDs.at(-1)!)
 
   try {
-    await switchSession(page, fixture.targetID)
+    await tab(page, fixture.targetID).click()
     await requested.promise
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(0)
     release.resolve()
@@ -478,6 +477,138 @@ test("waits for the requested session's history before constructing its cold tim
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(1)
   } finally {
     release.resolve()
+  }
+})
+
+test("shows a new answer completed in an inactive cached tab without replaying its text", async ({ page }) => {
+  const assistantID = "msg_cached_live_answer"
+  const prefix = "This answer was observed while it was still live."
+  const completed =
+    "This answer finished while another session was selected. All of this completed text should be present when its tab is reopened, including this ending sentence, without any delayed character-by-character replay."
+  // The virtualizer retains the last row even while detached. Put the target beyond its old range and before
+  // the retained tail, so this also covers a part whose PacedMarkdown has never mounted before returning.
+  const targetOrdinal = 20
+  const parts = Array.from({ length: 24 }, (_, index) =>
+    index + 1 === targetOrdinal ? completed : `Background answer section ${index + 1}.`,
+  )
+  const assistant = {
+    id: assistantID,
+    type: "assistant" as const,
+    agent: "build",
+    model: { id: "claude-opus-4-6", providerID: "opencode" },
+    time: { created: 2 },
+    content: [{ type: "text" as const, text: prefix }],
+  }
+  const history: Record<string, SessionMessageInfo[]> = {
+    [fixture.sourceID]: [...placeholderHistory(fixture.sourceID).items, assistant],
+    [fixture.targetID]: placeholderHistory(fixture.targetID).items,
+  }
+  const mock = await openTabs(page, { pageMessages: (id) => ({ items: history[id] ?? [] }) })
+  await page.goto(sessionHref(fixture.sourceID))
+  await expect(page.getByText(prefix, { exact: true })).toBeVisible()
+  const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
+  await tab(page, fixture.targetID).click()
+  await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
+  expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
+
+  history[fixture.sourceID] = [
+    ...placeholderHistory(fixture.sourceID).items,
+    {
+      ...assistant,
+      time: { created: 2, completed: 100 },
+      content: [...assistant.content, ...parts.map((text) => ({ type: "text" as const, text }))],
+    },
+  ]
+  const event = (seq: number) => ({
+    id: `evt_cached_completion_${seq}`,
+    created: seq + 3,
+    location: { directory: fixture.directory },
+    durable: { aggregateID: fixture.sourceID, seq, version: 1 as const },
+  })
+  const events: OpenCodeEvent[] = parts.flatMap((text, index) => [
+    {
+      ...event(index * 2),
+      type: "session.text.started",
+      data: { sessionID: fixture.sourceID, assistantMessageID: assistantID, ordinal: index + 1 },
+    },
+    {
+      ...event(index * 2 + 1),
+      type: "session.text.ended",
+      data: { sessionID: fixture.sourceID, assistantMessageID: assistantID, ordinal: index + 1, text },
+    },
+  ])
+  await mock.push([
+    ...events,
+    {
+      ...event(48),
+      type: "session.step.ended",
+      data: {
+        sessionID: fixture.sourceID,
+        assistantMessageID: assistantID,
+        finish: "stop",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    },
+    {
+      ...event(49),
+      type: "session.renamed",
+      data: { sessionID: fixture.sourceID, title: "Completed while inactive" },
+    },
+  ])
+  // The title is an observable acknowledgement after completion in the same ordered event batch.
+  await expect(tab(page, fixture.sourceID)).toContainText("Completed while inactive")
+  const partID = `${assistantID}:text:${targetOrdinal}`
+  expect(
+    await original!.evaluate((element, id) => !!element.querySelector(`[data-timeline-part-id="${id}"]`), partID),
+  ).toBe(false)
+
+  const paint = await page.evaluateHandle((id) => {
+    let frame: number | undefined
+    const state = {
+      text: undefined as string | undefined,
+      stop() {
+        observer.disconnect()
+        if (frame !== undefined) cancelAnimationFrame(frame)
+      },
+    }
+    const observer = new MutationObserver(() => {
+      if (frame !== undefined || state.text !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        const part = document.querySelector(`[data-timeline-part-id="${id}"]`)
+        const markdown = part?.querySelector<HTMLElement>("[data-component=markdown][data-markdown-ready]")
+        const row = part?.closest<HTMLElement>("[data-timeline-key]")
+        const viewport = row?.closest<HTMLElement>(".scroll-view__viewport")
+        if (!markdown || !row || !viewport || !row.checkVisibility({ checkVisibilityCSS: true })) return
+        const box = row.getBoundingClientRect()
+        const view = viewport.getBoundingClientRect()
+        if (
+          box.bottom <= view.top ||
+          box.top >= view.bottom - parseFloat(getComputedStyle(viewport).scrollPaddingBottom)
+        )
+          return
+        state.text = markdown.textContent?.trim() ?? ""
+        state.stop()
+      })
+    })
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    })
+    return state
+  }, partID)
+  try {
+    await tab(page, fixture.sourceID).click()
+    await expect.poll(() => paint.evaluate((state) => state.text)).toBeDefined()
+    expect(await paint.evaluate((state) => state.text)).toBe(completed)
+    expect(await original!.evaluate((element) => element.isConnected)).toBe(true)
+    await expect(page.locator(`[data-timeline-part-id="${partID}"]`)).toContainText(completed)
+  } finally {
+    await paint.evaluate((state) => state.stop())
+    await paint.dispose()
   }
 })
 
@@ -546,7 +677,7 @@ for (const grouped of [true, false]) {
     await expect(shell.locator('[data-slot="bash-result"]')).toHaveText(`Output for ${fixture.sourceID}`)
     const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
 
-    await switchSession(page, fixture.targetID)
+    await tab(page, fixture.targetID).click()
     await expect(page.getByText(`Answer for ${fixture.targetID}`, { exact: true })).toBeVisible()
     await expect(shell).toHaveCount(0)
     expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
@@ -574,7 +705,7 @@ for (const grouped of [true, false]) {
     await expectPath(page, sessionHref(fixture.targetID))
     await expect(page.getByText(`Answer for ${fixture.targetID}`, { exact: true })).toBeVisible()
     await page.setViewportSize({ width: 900, height: 650 })
-    await switchSession(page, fixture.sourceID)
+    await tab(page, fixture.sourceID).click()
     await expect(page.getByText("Updated while inactive", { exact: true })).toBeVisible()
     await expect(trigger).toHaveAttribute("aria-expanded", "true")
     await expect(shell.locator('[data-slot="bash-result"]')).toHaveText(`Output for ${fixture.sourceID}`)
@@ -603,13 +734,6 @@ function placeholderHistory(id: string) {
   }
 }
 
-function switchSession(page: Page, sessionID: string) {
-  return selectSession(page, {
-    id: sessionID,
-    title: sessionID === fixture.sourceID ? fixture.expected.sourceTitle : fixture.expected.targetTitle,
-  })
-}
-
 function part(page: Page, sessionID: string) {
   return page.locator(`[data-timeline-part-id="answer_${sessionID}:text:0"]`)
 }
@@ -629,7 +753,7 @@ function tab(page: Page, sessionID: string) {
   return page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`)
 }
 
-// Retain both sessions in the tab store and navigate through their sidebar history rows.
+// The source and target sessions open as titlebar tabs of one expanded project.
 async function openTabs(page: Page, input: Partial<MockServerConfig>, extra: SeedInput = {}) {
   const mock = await mockStressTimeline(page, input)
   await seed(page, {

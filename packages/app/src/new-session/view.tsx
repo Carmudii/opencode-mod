@@ -27,7 +27,6 @@ import {
 } from "@/new-session/project/selector"
 import type { useNewSessionLocationDialog } from "@/new-session/location/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
-import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useProviders } from "@/providers/catalog/providers"
 import { NEW_SESSION_CONTENT_WIDTH } from "@/new-session/layout"
@@ -63,9 +62,6 @@ export function NewSessionView(props: {
   workspace: NewSessionWorkspaceController
   location: ReturnType<typeof useNewSessionLocationDialog>
 }) {
-  const platform = usePlatform()
-  const language = useLanguage()
-
   const [onboarding, setOnboarding, , onboardingReady] = persisted(
     Persist.global("workspace-onboarding"),
     WorkspaceOnboardingSchema,
@@ -100,45 +96,22 @@ export function NewSessionView(props: {
       <div
         ref={panel}
         data-component="new-session"
-        class="relative isolate flex-1 min-h-0 overflow-hidden bg-v2-background-bg-base"
-        classList={{ "rounded-[10px] shadow-[var(--v2-elevation-raised)]": platform.platform === "desktop" }}
+        class="relative isolate flex-1 min-h-0 overflow-hidden rounded-[10px] bg-v2-background-bg-base shadow-[var(--v2-elevation-raised)]"
       >
         <ComposerDropzone
           active={props.composer.state.drag === "active"}
           input={props.composer.model.selection.current()?.capabilities.input}
         />
-        <div
-          class={
-            platform.platform === "web"
-              ? "web-new-session-layout"
-              : "absolute inset-x-0 top-[25.375%] flex justify-center px-6"
-          }
-        >
-          <div class={platform.platform === "web" ? "web-new-session-content" : NEW_SESSION_CONTENT_WIDTH}>
-            <Show
-              when={platform.platform === "web"}
-              fallback={
-                <NewSessionWordmark
-                  ref={setLogo}
-                  state={wordmark}
-                  onEvent={dispatchWordmark}
-                  play
-                  sound={settings.sounds.interfaceEnabled}
-                />
-              }
-            >
-              <div class="web-welcome">
-                <div class="web-welcome-copy" classList={{ "web-welcome-temporary": platform.temporary }}>
-                  <h1 class="web-welcome-heading">
-                    {language.t(platform.temporary ? "temporary.chat" : "sidebar.welcome")}
-                  </h1>
-                  <Show when={platform.temporary}>
-                    <p class="web-welcome-description">{language.t("temporary.historyNotice")}</p>
-                  </Show>
-                </div>
-              </div>
-            </Show>
-            <div class={platform.platform === "web" ? "web-new-session-composer" : "mt-8 flex flex-col gap-8"}>
+        <div class="absolute inset-x-0 top-[25.375%] flex justify-center px-6">
+          <div class={NEW_SESSION_CONTENT_WIDTH}>
+            <NewSessionWordmark
+              ref={setLogo}
+              state={wordmark}
+              onEvent={dispatchWordmark}
+              play
+              sound={settings.sounds.interfaceEnabled}
+            />
+            <div class="mt-8 flex flex-col gap-3">
               <div data-slot="new-session-composer" class="flex flex-col gap-1">
                 <div class="relative z-10">
                   <Composer model={props.composer} />

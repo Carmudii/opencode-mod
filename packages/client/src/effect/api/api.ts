@@ -2704,6 +2704,7 @@ export type VcsDiffInput = {
   readonly path?: string | undefined
   readonly context?: number | undefined
   readonly untracked?: Vcs.Untracked | undefined
+  readonly "experimental.folder"?: string | undefined
 }
 export type VcsDiffOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<FileDiff.Info> }
 export type VcsDiffOperation<E = never> = (input: VcsDiffInput) => Effect.Effect<VcsDiffOutput, E>

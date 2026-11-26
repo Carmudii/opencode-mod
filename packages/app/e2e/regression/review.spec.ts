@@ -30,11 +30,120 @@ test("review recovers a selected file omitted from an oversized Git diff", async
   })
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
   const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
   await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("CashDiaryListResponse.swift")
   await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toHaveCount(17)
   await expect(panel.locator("diffs-container")).toContainText("let value16 = 16")
   expect(requests).toContain(file)
 })
+
+test("review follows workspace edits through exact diffs and newly created files", async ({ page }) => {
+  const root = "C:/OpenCode/ReviewFileEdits"
+  const file = "docs/[notes]#%.md"
+  const added = "docs/new.md"
+  const current = { text: "# First draft", created: false }
+  const requests: { path: string; text: string }[] = []
+
+  const workspace = await openSession(page, {
+    name: "ReviewFileEdits",
+    directory: `${root}/docs`,
+    project: { directory: root },
+    locationProject: () => ({ directory: root, canonical: root }),
+    vcsDiff: ({ path }) => {
+      if (path) requests.push({ path, text: current.text })
+
+      return [
+        {
+          ...fileDiff(file),
+          // Equal counts and summary rows must still invalidate the selected file's cached patch.
+          patch:
+            path === file
+              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-# Original\n+${current.text}\n`
+              : "",
+        },
+        ...(current.created ? [fileDiff(added, { status: "added" })] : []),
+      ]
+    },
+    fileContent: () => ({ content: current.text }),
+  })
+
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  const panel = page.locator("#review-panel")
+  const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
+
+  await openReviewLauncher(panel)
+  await expect(code).toHaveText("# First draft")
+
+  current.text = "# Second draft"
+  await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+  await expect(code).toHaveText("# Second draft")
+  // Opening the side panel also refreshes; count only requests serving the edited content.
+  expect(requests.filter((request) => request.text === current.text)).toEqual([{ path: file, text: current.text }])
+
+  current.text = "# Third draft"
+  await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+  await expect(code).toHaveText("# Third draft")
+
+  // New, unselected files must appear without relying on an explicit file-tab watch or a reload.
+  current.created = true
+  await workspace.push([filesystemEvent(root, `${root}/${added}`, "add")])
+  await expect(panel.getByRole("treeitem", { name: "new.md", exact: true })).toBeVisible()
+  await expect(code).toHaveText("# Third draft")
+})
+
+for (const source of ["listed", "loaded"] as const) {
+  test(`review keeps the comment caret while workspace changes refresh its diff (${source})`, async ({ page }) => {
+    const root = "C:/OpenCode/ReviewCommentFocus"
+    const file = "src/example.ts"
+    const current = { text: "export const value = 'first'" }
+    const workspace = await openSession(page, {
+      name: "ReviewCommentFocus",
+      seed: {
+        panes: { ses_reviewcommentfocus: { review: true } },
+        storage: reviewTabs(root, "ses_reviewcommentfocus"),
+      },
+      vcsDiff: ({ path }) => [
+        {
+          ...fileDiff(file),
+          patch:
+            source === "listed" || path === file
+              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const value = 'before'\n+${current.text}\n`
+              : "",
+        },
+      ],
+    })
+    const panel = page.locator("#review-panel")
+    const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
+    await expect(code).toHaveText(current.text)
+    await code.hover()
+    await panel.getByRole("button", { name: "Comment", exact: true }).click()
+    const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+    const comment = editor.getByRole("textbox")
+    await expect(comment).toBeFocused()
+    await page.keyboard.type("Please check")
+    await expect(comment).toHaveValue("Please check")
+    await page.keyboard.press("ArrowLeft")
+
+    current.text = "export const value = 'second'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(comment).toBeFocused()
+    await page.keyboard.type(" this")
+    await expect(comment).toHaveValue("Please chec thisk")
+    await expect(workspace.editor).toHaveText("")
+    await page.screenshot({ path: test.info().outputPath("review-comment-focus.png"), animations: "disabled" })
+
+    // A later refresh must not take focus back when the user chooses the chat composer.
+    await workspace.editor.fill("Chat draft")
+    current.text = "export const value = 'third'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(workspace.editor).toBeFocused()
+    await page.keyboard.type(" stays here")
+    await expect(workspace.editor).toHaveText("Chat draft stays here")
+    await expect(comment).toHaveValue("Please chec thisk")
+  })
+}
 
 test("review keeps the file header while loading and retries an unavailable diff", async ({ page }) => {
   const file = "src/[cash]#%.swift"
@@ -58,8 +167,9 @@ test("review keeps the file header while loading and retries an unavailable diff
     },
   })
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  await arrived.promise
   const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
+  await arrived.promise
 
   try {
     await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("[cash]#%.swift")
@@ -71,7 +181,7 @@ test("review keeps the file header while loading and retries an unavailable diff
   await expect(panel.getByText("This diff could not be loaded.", { exact: true })).toBeVisible()
   const before = requests.length
   available = true
-  await panel.getByRole("button", { name: "Retry", exact: true }).click()
+  await panel.getByRole("alert").getByRole("button", { name: "Try again", exact: true }).click()
   await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
     "export const value = 'after'",
   )
@@ -92,12 +202,13 @@ test("review shares bounded last-turn diffs across selected files", async ({ pag
     },
   })
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
   await page.getByRole("button", { name: "Git changes", exact: true }).click()
   await page.getByRole("option", { name: "Last turn changes", exact: true }).click()
-  const panel = page.locator("#review-panel")
 
   for (const name of ["alpha.ts", "beta.ts"]) {
-    await panel.getByRole("button", { name, exact: true }).click()
+    await panel.getByRole("treeitem", { name, exact: true }).click()
     await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(name)
     await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
       "export const value = 'after'",
@@ -2093,12 +2204,195 @@ test("a failed file search offers a retry instead of no results", async ({ page 
   await expect(failure).toHaveCount(0)
 })
 
+test("nested folders and submodules reuse the root location and reveal files while open", async ({ page }) => {
+  const arrived = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const moduleFile = "library/src/value.ts"
+  const current = { text: "export const value = 'changed'" }
+  const requests: { directory: string | null; folder: string | null; path: string | null }[] = []
+
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+
+    if (request.method() !== "GET" || url.pathname !== "/api/vcs/diff") return
+
+    requests.push({
+      directory: url.searchParams.get("location[directory]"),
+      folder: url.searchParams.get("experimental.folder"),
+      path: url.searchParams.get("path"),
+    })
+  })
+
+  const workspace = await openSession(page, {
+    name: "ReviewFolderLocation",
+    vcsDiff: async ({ directory, folder, path }) => {
+      if (path === moduleFile)
+        return [
+          {
+            ...fileDiff(moduleFile),
+            patch: `diff --git a/${moduleFile} b/${moduleFile}\n--- a/${moduleFile}\n+++ b/${moduleFile}\n@@ -1 +1 @@\n-export const value = 'base'\n+${current.text}\n`,
+          },
+        ]
+      if (folder === "library") return [{ ...fileDiff(moduleFile), patch: "" }]
+      // Answer both request shapes so the assertions below expose a changed location, not missing fixture data.
+      if (folder === "untracked/workflows" || directory.endsWith("/untracked/workflows")) {
+        arrived.resolve()
+        await release.promise
+
+        return [
+          fileDiff("untracked/workflows/ci.yaml", { status: "added", deletions: 0 }),
+          fileDiff("untracked/workflows/release.yaml", { status: "added", deletions: 0 }),
+        ]
+      }
+
+      if (folder === "untracked" || directory.endsWith("/untracked")) {
+        return [
+          fileDiff("untracked/README.md", { status: "added" }),
+          fileDiff("untracked/workflows/", { status: "added" }),
+        ]
+      }
+
+      return [
+        fileDiff("src/alpha.ts"),
+        fileDiff("untracked/", { status: "added" }),
+        { file: "library/", status: "modified", patch: "", additions: 0, deletions: 0 },
+      ]
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const folder = panel.getByRole("treeitem", { name: "untracked", exact: true })
+  const nested = panel.getByRole("treeitem", { name: "workflows", exact: true })
+  const children = panel.getByRole("treeitem", { name: /^(ci|release)\.yaml$/ })
+
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await openReviewLauncher(panel)
+  await expect(panel.getByRole("treeitem", { name: "alpha.ts", exact: true })).toBeVisible()
+  await folder.click()
+  await expect(folder).toHaveAttribute("aria-expanded", "true")
+  await expect(nested).toBeVisible()
+
+  try {
+    await nested.click()
+    await arrived.promise
+    await expect(nested).toHaveAttribute("aria-expanded", "true")
+    await expect(children).toHaveCount(0)
+  } finally {
+    release.resolve()
+  }
+
+  await expect(children).toHaveCount(2)
+  await expect(panel.getByRole("treeitem", { name: "ci.yaml", exact: true })).toBeVisible()
+  await expect(panel.getByRole("treeitem", { name: "release.yaml", exact: true })).toBeVisible()
+  await expect(folder).toHaveAttribute("aria-expanded", "true")
+  await expect(nested).toHaveAttribute("aria-expanded", "true")
+  expect(requests.filter((request) => request.folder !== null || request.directory !== workspace.directory)).toEqual([
+    { directory: workspace.directory, folder: "untracked", path: null },
+    { directory: workspace.directory, folder: "untracked/workflows", path: null },
+  ])
+  expect([...new Set(requests.map((request) => request.directory))]).toEqual([workspace.directory])
+
+  await panel.getByRole("treeitem", { name: "library", exact: true }).click()
+  await panel.getByRole("treeitem", { name: "value.ts", exact: true }).click()
+  const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
+  await expect(code).toHaveText(current.text)
+  expect(requests).toContainEqual({ directory: workspace.directory, folder: null, path: moduleFile })
+  current.text = "export const value = 'refreshed'"
+  await workspace.push([filesystemEvent(workspace.directory, `${workspace.directory}/${moduleFile}`, "change")])
+  await expect(code).toHaveText(current.text)
+  await page.screenshot({ path: test.info().outputPath("review-submodule.png"), animations: "disabled" })
+})
+
+test("a nested untracked folder shows loading, reveals its files, and reopens without fetching again", async ({
+  page,
+}) => {
+  const names = Array.from({ length: 10 }, (_, index) => `job-${String(index + 1).padStart(2, "0")}.yaml`)
+  const arrived = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const requests: { directory: string; folder: string }[] = []
+
+  const workspace = await openSession(page, {
+    name: "ReviewFolderLoading",
+    vcsDiff: async ({ directory, folder }) => {
+      if (folder === "untracked/workflows") {
+        requests.push({ directory, folder })
+        arrived.resolve()
+        await release.promise
+
+        return names.map((name) => fileDiff(`untracked/workflows/${name}`, { status: "added", deletions: 0 }))
+      }
+
+      if (folder === "untracked") {
+        requests.push({ directory, folder })
+
+        return [
+          fileDiff("untracked/README.md", { status: "added" }),
+          fileDiff("untracked/workflows/", { status: "added" }),
+        ]
+      }
+
+      return [fileDiff("src/alpha.ts"), fileDiff("untracked/", { status: "added" })]
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const folder = panel.getByRole("treeitem", { name: "untracked" })
+  const nested = panel.getByRole("treeitem", { name: "workflows" })
+  const children = panel.getByRole("treeitem", { name: /^job-\d{2}\.yaml$/ })
+  const loading = nested.getByText("Loading", { exact: true })
+
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await openReviewLauncher(panel)
+  await expect(panel.getByRole("treeitem", { name: "alpha.ts" })).toBeVisible()
+  await folder.click()
+  await expect(folder).toHaveAttribute("aria-expanded", "true")
+  await expect(nested).toBeVisible()
+
+  try {
+    await nested.click()
+    await arrived.promise
+    await expect(nested).toHaveAttribute("aria-expanded", "true")
+    await expect(children).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath("nested-folder-loading-held.png"), animations: "disabled" })
+    await expect(loading).toBeVisible()
+  } finally {
+    release.resolve()
+  }
+
+  await expect(loading).toHaveCount(0)
+  await expect(children).toHaveCount(10)
+
+  for (const name of names) {
+    await expect(panel.getByRole("treeitem", { name, exact: true })).toBeVisible()
+  }
+
+  await expect(nested.getByText("10", { exact: true })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath("nested-folder-loading-ready.png"), animations: "disabled" })
+
+  await nested.click()
+  await expect(nested).toHaveAttribute("aria-expanded", "false")
+  await expect(children).toHaveCount(0)
+  await nested.click()
+  await expect(nested).toHaveAttribute("aria-expanded", "true")
+  await expect(children).toHaveCount(10)
+
+  for (const name of names) {
+    await expect(panel.getByRole("treeitem", { name, exact: true })).toBeVisible()
+  }
+
+  await expect(loading).toHaveCount(0)
+  expect(requests).toEqual([
+    { directory: workspace.directory, folder: "untracked" },
+    { directory: workspace.directory, folder: "untracked/workflows" },
+  ])
+})
+
 // An untracked folder whose listing failed used to look empty, and opening it again never asked the server again.
 test("an untracked folder that cannot load says so, and loads once it is opened again", async ({ page }) => {
   const workspace = await openSession(page, {
     name: "ReviewFolderFailure",
     vcsDiff: (input) =>
-      input.directory.endsWith("/untracked")
+      input.folder === "untracked"
         ? [fileDiff("untracked/notes.ts", { status: "added" })]
         : [fileDiff("src/alpha.ts"), fileDiff("untracked/", { status: "added" })],
   })
@@ -2106,9 +2400,14 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   const listing = { failing: true, failures: 0 }
 
   await page.route(/\/api\/vcs\/diff\?/, (route) => {
-    const directory = new URL(route.request().url()).searchParams.get("location[directory]")
+    const query = new URL(route.request().url()).searchParams
 
-    if (!listing.failing || directory !== `${workspace.directory}/untracked`) return route.fallback()
+    if (
+      !listing.failing ||
+      query.get("location[directory]") !== workspace.directory ||
+      query.get("experimental.folder") !== "untracked"
+    )
+      return route.fallback()
     listing.failures += 1
 
     return route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, json: {} })

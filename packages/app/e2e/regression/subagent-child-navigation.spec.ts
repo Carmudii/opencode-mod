@@ -53,7 +53,7 @@ test("web header keeps root progress while viewing an idle child", async ({ page
     header.locator('[data-component="session-progress-indicator-v2"]').filter({ visible: true }),
   ).toHaveCount(1)
   await expect(
-    header.locator("[data-session-title]").getByRole("heading", { name: childTitle, exact: true }),
+    page.locator("[data-session-title]").getByRole("heading", { name: childTitle, exact: true }),
   ).toBeVisible()
   await expect(page).toHaveURL(sessionHref(childID))
 })
@@ -312,9 +312,7 @@ test("keeps the parent tab selected while a loaded child session resolves", asyn
   ]).finally(() => release.resolve())
   await expectChildSession(page)
 
-  const navigation = await openChatNavigation(page)
-  await navigation.getByRole("button", { name: "New chat", exact: true }).click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await openChatNavigation(page)
   const childTab = page.locator(`[data-slot="titlebar-tabs"] a[href="${sessionHref(childID)}"]`)
   await expect(childTab).toHaveCount(1)
   await selectSession(page, { id: parentID, title: parentTitle }, { routeSessionID: childID })

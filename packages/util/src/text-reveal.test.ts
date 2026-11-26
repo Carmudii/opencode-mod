@@ -57,6 +57,23 @@ describe("character reveal", () => {
     expect(shown(state)).toBe(text)
   })
 
+  test("a larger frame budget preserves graphemes and the live tail", () => {
+    const text = "A👩‍💻éZ"
+    let state = transitionPacedText(createPacedTextState(""), { type: "sync", text, live: true })
+    if (state.status !== "pacing") throw new Error("Missing live reveal")
+    const attempt = state.attempt
+    state = transitionPacedText(state, { type: "tick", attempt, count: 2 })
+    expect(shown(state)).toBe("A👩‍💻")
+    expect(transitionPacedText(state, { type: "tick", attempt, count: 100 })).toBe(state)
+    if (state.status !== "pacing") throw new Error("Missing pending tail")
+    state = transitionPacedText(state, { type: "tick", attempt: state.attempt, count: 100 })
+    expect(shown(state)).toBe("A👩‍💻é")
+    state = transitionPacedText(state, { type: "sync", text, live: false })
+    if (state.status !== "pacing") throw new Error("Missing final character")
+    state = transitionPacedText(state, { type: "tick", attempt: state.attempt, count: 100 })
+    expect(shown(state)).toBe(text)
+  })
+
   test("paces a final delta delivered in the same update as completion", () => {
     const live = transitionPacedText(createPacedTextState(""), { type: "sync", text: "", live: true })
     const completed = transitionPacedText(live, { type: "sync", text: "Final packet", live: false })

@@ -1818,41 +1818,67 @@ export function createData(config: CreateDataInput) {
           return position === undefined ? undefined : messages?.[position]
         },
         sync(sessionID: string) {
-          return sync.run(`session.message:${sessionID}`, async () => {
+          return sync.run(`session.message:${sessionID}`, () => {
             const started = deletionEpoch
-            const response = await api()
-              .message.list({
-                sessionID,
-                limit: config.initialMessageLimit?.() ?? messagePageLimit,
-                order: "desc",
+            const pending = messageLoads.get(sessionID)
+            const request = (async () => {
+              // Pagination and refresh share the window and cursor; publish them serially.
+              if (pending) await pending.catch(() => undefined)
+              if (disposed || (deletedAt.get(sessionID) ?? 0) > started) return
+              const oldest = (store.session.message[sessionID] ?? []).find(
+                (item) =>
+                  !outbox.has(item.id) &&
+                  !(store.session.pending[sessionID] ?? []).some((pending) => pending.id === item.id),
+              )?.id
+              const fetched: SessionMessageInfo[] = []
+              const ids = new Set<string>()
+              let next: string | undefined
+              // Revalidate the loaded window, not just the newest page. If its oldest row was
+              // deleted, reaching the end is the only authoritative boundary the API exposes.
+              do {
+                const response = await api()
+                  .message.list({
+                    sessionID,
+                    ...(next
+                      ? { cursor: next, limit: 200 }
+                      : { order: "desc", limit: config.initialMessageLimit?.() ?? messagePageLimit }),
+                  })
+                  .catch(evictMissing)
+                if (disposed || (deletedAt.get(sessionID) ?? 0) > started) return
+                response.data.forEach((item) => {
+                  if (ids.has(item.id)) return
+                  ids.add(item.id)
+                  fetched.push(stored(item))
+                })
+                next = response.cursor.next ?? undefined
+              } while (next && oldest && !ids.has(oldest))
+              fetched.reverse()
+              // Same protection as the pending sync: a re-fetch racing an
+              // admission must not wipe its local transcript row.
+              const admitted = new Set(
+                (store.session.pending[sessionID] ?? []).flatMap((item) =>
+                  item.type === "user" || item.type === "synthetic" ? [item.id] : [],
+                ),
+              )
+              const local = (store.session.message[sessionID] ?? []).filter(
+                (item) => !ids.has(item.id) && (outbox.has(item.id) || admitted.has(item.id)),
+              )
+              const messages = local.length === 0 ? fetched : [...fetched, ...local]
+              // The transcript only holds delivered input, so a pending row it contains missed its
+              // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
+              const delivered = [...admitted].filter((id) => ids.has(id))
+              batch(() => {
+                delivered.forEach((id) => {
+                  outbox.delete(id)
+                  removePending(sessionID, id)
+                })
+                messageIndex.set(sessionID, new Map(messages.map((message, index) => [message.id, index])))
+                setStore("session", "message", sessionID, reconcile(messages))
+                setStore("session", "messageCursor", sessionID, next)
               })
-              .catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            const fetched = response.data.toReversed().map(stored)
-            // Same protection as the pending sync: a re-fetch racing an
-            // admission must not wipe its local transcript row.
-            const ids = new Set(fetched.map((item) => item.id))
-            const admitted = new Set(
-              (store.session.pending[sessionID] ?? []).flatMap((item) =>
-                item.type === "user" || item.type === "synthetic" ? [item.id] : [],
-              ),
-            )
-            const local = (store.session.message[sessionID] ?? []).filter(
-              (item) => !ids.has(item.id) && (outbox.has(item.id) || admitted.has(item.id)),
-            )
-            const messages = local.length === 0 ? fetched : [...fetched, ...local]
-            // The transcript only holds delivered input, so a pending row it contains missed its
-            // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
-            const delivered = [...admitted].filter((id) => ids.has(id))
-            batch(() => {
-              delivered.forEach((id) => {
-                outbox.delete(id)
-                removePending(sessionID, id)
-              })
-              messageIndex.set(sessionID, new Map(messages.map((message, index) => [message.id, index])))
-              setStore("session", "message", sessionID, reconcile(messages))
-              setStore("session", "messageCursor", sessionID, response.cursor.next ?? undefined)
-            })
+            })()
+            track(messageLoads, sessionID, request)
+            return request
           })
         },
         more(sessionID: string) {

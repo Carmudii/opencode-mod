@@ -14,6 +14,34 @@ type MarkdownNode =
   | { key: string; type: "text"; text: string }
   | { key: string; type: "word"; text: string; animate?: true }
 
+/** Slice parsed text, retaining its enclosing elements instead of reparsing a Markdown prefix. */
+export function createMarkdownTextReveal(html: string) {
+  const source = document.createElement("div")
+  source.innerHTML = html
+  return {
+    text: source.textContent ?? "",
+    slice(length: number) {
+      // SAFETY: cloneNode preserves the element type of the div created above.
+      const fragment = source.cloneNode(true) as HTMLDivElement
+      const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT)
+      let remaining = length
+      let node: Node | null
+      while ((node = walker.nextNode())) {
+        if (remaining >= node.textContent!.length) {
+          remaining -= node.textContent!.length
+          continue
+        }
+        const range = document.createRange()
+        range.setStart(node, remaining)
+        range.setEnd(fragment, fragment.childNodes.length)
+        range.deleteContents()
+        break
+      }
+      return fragment.innerHTML
+    },
+  }
+}
+
 export function createMarkdownRenderer(root: HTMLDivElement, source: ParentNode, words: boolean) {
   const [nodes, setNodes] = createStore(parseMarkdownNodes(source, words))
   let ready = false

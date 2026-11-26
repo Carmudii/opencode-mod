@@ -146,8 +146,7 @@ export function createTimelineVirtualizer(input: Input) {
   const platform = usePlatform()
   const active = () => input.active?.() !== false
   const isDesktop = createMediaQuery("(min-width: 768px)")
-  const inlineHeader = () => platform.platform !== "web" && input.showHeader()
-  const topOffset = () => (inlineHeader() ? 64 : isDesktop() ? 0 : 16)
+  const topOffset = () => (input.showHeader() ? 64 : isDesktop() ? 0 : 16)
   // Reserved below the last row: a 36px lane for the live status row and its background hint, a 14px gap, then the
   // activity pill and its 10px composer gap. Without hover the pill grows from 32px to its 44px touch size
   // (composer-lane.css), and the tail grows with it. Both come and go inside it, so neither moves the rows above.
@@ -1009,21 +1008,42 @@ export function createTimelineVirtualizer(input: Input) {
     input.follow.dispatch(CONTACT_LOST_EVENT)
   }
 
-  const loseHiddenContact = () => {
-    if (document.visibilityState === "hidden") loseContact()
+  const refreshVisibleMeasurements = () => {
+    if (!active() || document.visibilityState !== "visible" || !virtualContent?.isConnected || coldHidden()) return
+    let changed = false
+    virtualContent.querySelectorAll<HTMLDivElement>("[data-index]").forEach((element) => {
+      const index = virtualizer.indexFromElement(element)
+      const row = rows()[index]
+
+      if (!row) return
+      const size = element.offsetHeight
+
+      if ((virtualizer.itemSizeCache.get(TimelineRow.key(row)) ?? fallbackItemSize) === size) return
+      changed = true
+      virtualizer.resizeItem(index, size)
+    })
+
+    // Background content can outgrow its cached box while layout callbacks are suspended. The size batch can
+    // admit another range, so measure that range too before paint, using the existing reader/end anchoring.
+    if (changed) queueMicrotask(refreshVisibleMeasurements)
+  }
+
+  const handleVisibility = () => {
+    if (document.visibilityState === "hidden") return loseContact()
+    refreshVisibleMeasurements()
   }
 
   onMount(() => {
     window.addEventListener("pointerup", releasePointer)
     window.addEventListener("pointercancel", releasePointer)
     window.addEventListener("blur", loseContact)
-    document.addEventListener("visibilitychange", loseHiddenContact)
+    document.addEventListener("visibilitychange", handleVisibility)
   })
   onCleanup(() => {
     window.removeEventListener("pointerup", releasePointer)
     window.removeEventListener("pointercancel", releasePointer)
     window.removeEventListener("blur", loseContact)
-    document.removeEventListener("visibilitychange", loseHiddenContact)
+    document.removeEventListener("visibilitychange", handleVisibility)
   })
 
   const handleListKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
@@ -1173,10 +1193,10 @@ export function createTimelineVirtualizer(input: Input) {
             if (window.getSelection()?.toString()) input.follow.dispatch({ type: "detach" })
           }}
           class="relative min-w-0 w-full h-full"
-          style={{ "--sticky-accordion-top": inlineHeader() ? "var(--session-header-height, 48px)" : "0px" }}
+          style={{ "--sticky-accordion-top": input.showHeader() ? "var(--session-header-height, 48px)" : "0px" }}
         >
           <Show when={input.showHeader()}>{props.header}</Show>
-          <Show when={!inlineHeader()}>
+          <Show when={!input.showHeader()}>
             <div aria-hidden="true" class="h-4 md:hidden" />
           </Show>
           <div

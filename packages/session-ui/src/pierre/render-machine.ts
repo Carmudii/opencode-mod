@@ -42,7 +42,7 @@ export type ViewerRenderRequest = {
 
 export type MountedViewer = {
   readonly spec: ViewerInstanceSpec
-  /** Whether the instance currently holds line annotations; each draw renders without them. */
+  /** Whether annotations have been synchronized since the last draw. */
   readonly annotated: boolean
 }
 
@@ -187,7 +187,7 @@ export function transitionViewerRender(state: ViewerRenderState, event: ViewerRe
   if (event.type === "annotations.synced") {
     const mounted = selectMounted(state)
 
-    // Each draw renders without annotations, so there is nothing to clear when none were applied since.
+    // Draws receive the current annotations; a repeated empty sync has nothing left to clear.
     if (!mounted || (event.count === 0 && !mounted.annotated)) return { state, effects: NO_RENDER_EFFECTS }
     const annotated = event.count > 0
 

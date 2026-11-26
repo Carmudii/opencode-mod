@@ -19,7 +19,6 @@ import type { BackgroundTask, MountedSession, SessionScreen } from "@opencode/pl
 import { MessageTimeline } from "@/session/timeline/message-timeline"
 import { ComposerDropzone } from "@/composer/dropzone"
 import { useSettings } from "@/settings/model"
-import { TitlebarRight } from "@/shell/titlebar/right-slot"
 import type { SessionModel } from "@/session/model"
 import { SESSION_PANEL_WIDTH_MIN } from "@/session/session-panel-width"
 import { useLayout } from "@/shell/state/layout"
@@ -81,7 +80,6 @@ function SessionScreenContent(props: {
   const language = useLanguage()
   const attachment = usePluginAttachment()
   const settings = useSettings()
-  const platform = usePlatform()
   const server = useServer()
   const isDesktop = session.isDesktop
   const bottomMobileTabs = () => settings.general.mobileTitlebarPosition() === "bottom"
@@ -266,6 +264,7 @@ function SessionScreenContent(props: {
     return <SessionErrorFallback error={cause} sessionID={session.identity.params.id} />
   }
 
+  const platform = usePlatform()
   const [headerGap, setHeaderGap] = createSignal<HTMLElement>()
 
   const registerHeaderGap = (gap: HTMLElement) => {
@@ -294,9 +293,7 @@ function SessionScreenContent(props: {
         <PluginLinks session={own()} active={active()}>
           <MessageTimeline
             active={active()}
-            hideHeader={
-              platform.platform === "web" ? source.identity.sessionID() !== session.identity.sessionID() : !isDesktop()
-            }
+            hideHeader={!isDesktop()}
             registerHeaderGap={registerHeaderGap}
             session={source}
             view={own()}
@@ -423,7 +420,7 @@ function SessionScreenContent(props: {
             )}
           </Match>
           <Match when={session.identity.params.id}>
-            <Show when={(platform.platform === "web" || isDesktop()) && !messagesReady()}>
+            <Show when={isDesktop() && !messagesReady()}>
               <SessionIdentityHeader sessionID={session.identity.params.id ?? ""} session={session.data.info()} />
             </Show>
             <Show when={messagesReady() && session.identity.params.id}>{timelineView()}</Show>
@@ -458,41 +455,20 @@ function SessionScreenContent(props: {
         <div ref={screen.panel.ref} data-pane-row class="relative flex-1 min-h-0 flex flex-col md:flex-row gap-2">
           {/* Keep the control outside panel animations. */}
           <Show when={isDesktop() && messagesReady() && session.identity.params.id}>
-            <Show
-              when={platform.platform === "web"}
-              fallback={
-                <div
-                  class="absolute end-3 top-0 z-30 h-12 flex items-center"
-                  data-slot="session-review-toggle"
-                  onPointerDown={hideTimelineScrollbar}
-                  onClick={hideTimelineScrollbar}
-                >
-                  <SessionReviewToggle
-                    onToggle={region.toggle}
-                    glyph={(fill) => {
-                      sideGlyph = fill
-                      paintSideGlyph(sideMotion.closed())
-                    }}
-                  />
-                </div>
-              }
+            <div
+              class="absolute end-[var(--session-header-inset-end,12px)] top-0 z-30 h-12 flex items-center"
+              data-slot="session-review-toggle"
+              onPointerDown={hideTimelineScrollbar}
+              onClick={hideTimelineScrollbar}
             >
-              <TitlebarRight>
-                <div
-                  data-slot="session-review-toggle"
-                  onPointerDown={hideTimelineScrollbar}
-                  onClick={hideTimelineScrollbar}
-                >
-                  <SessionReviewToggle
-                    onToggle={region.toggle}
-                    glyph={(fill) => {
-                      sideGlyph = fill
-                      paintSideGlyph(sideMotion.closed())
-                    }}
-                  />
-                </div>
-              </TitlebarRight>
-            </Show>
+              <SessionReviewToggle
+                onToggle={region.toggle}
+                glyph={(fill) => {
+                  sideGlyph = fill
+                  paintSideGlyph(sideMotion.closed())
+                }}
+              />
+            </div>
           </Show>
           <div
             ref={chat}

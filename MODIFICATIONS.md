@@ -3,7 +3,7 @@
 This fork is based on upstream OpenCode `v2.2.6`
 (`dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06`), retaining its MIT license and
 history. Install and update from the `master` branch to get the native
-customizations and web workspace described below.
+bug fixes and terminal customizations described below.
 
 ## Included changes
 
@@ -27,31 +27,51 @@ customizations and web workspace described below.
   Markdown. Rendered inline text and styles use the same parsed representation
   before and after asynchronous highlighting, preventing completed prefixes from
   flickering as new characters arrive. Code fences retain language highlighting.
-- Web and terminal clients reveal new text one grapheme per rendered frame,
-  independently of incoming token chunks. Completion drains the remaining text
-  at the same cadence; resuming a paused frame does not dump a catch-up batch.
-  Existing history appears immediately. The terminal behavior also works with
-  `--standalone`, without a character-splitting HTTP proxy.
+- Web and terminal clients parse the received Markdown before revealing its
+  visible characters, preserving formatting throughout the animation. Adjacent
+  response parts share a reveal queue. The web follows the observed stream rate
+  with a short display buffer and a frame budget that preserves whole graphemes;
+  the terminal advances one grapheme per rendered frame. While viewing a response,
+  completion drains the remaining text at the same cadence. Returning to a hidden browser
+  tab or another chat shows text received while away immediately, without
+  replaying its animation. Existing history appears immediately. The terminal
+  behavior also works with `--standalone`, without a character-splitting HTTP proxy.
+- Terminal reveal reuses unchanged text and table cells between frames, avoiding
+  repeated buffer allocation while preserving source, theme and link updates.
+- Swift highlighting uses an immutable query matching its 0.7.1 grammar,
+  preventing failed parser reloads from repeatedly allocating worker memory.
 - Session tabs have a distinct background. Chat, Shell, Write and Patch cards
   share consistent gutters, including narrow layouts.
-- Global Settings can enable automatic backgrounding and adjust its delay from
-  1 to 3,600 seconds (default 5 seconds). The web defaults to enabled; each client
-  retains its own global preference, and the terminal's existing setting is preserved.
-- The web workspace uses a full-height chat sidebar, a compact header and a
-  centered, rounded composer. Conversations and drafts are reached from the
-  sidebar; the browser no longer shows the desktop session-tab strip.
-  Sidebar and drawer transitions adapt to the viewport and reduced-motion
-  preferences. The native desktop keeps its existing tab layout.
-- The web titlebar offers Temporary with isolated server history and browser
-  drafts in memory. Its namespace ends on close, reload or expiry.
-  Initial model preferences and catalogs finish loading before the private draft
-  mounts. Cancelling startup cannot create a late draft, and editor autofocus
-  respects an active search in the ordinary sidebar.
-- Review retains its selection, inline comments and split/unified modes, with
-  GitHub-style file headers and borders. An additional Git workspace handles
-  local and remote operations without replacing the existing review flow.
-- Activity shows nested agents, foreground/background shells and persistent CLI
-  terminals. Terminals open as observers until the user explicitly takes control.
+- Terminal Settings retain automatic backgrounding with an adjustable delay
+  from 1 to 3,600 seconds (default 5 seconds). The added web Activity settings
+  and scheduler are no longer registered with the restored upstream interface.
+- The web workspace uses the upstream 2.2.6 dashboard, session tabs, headers and
+  composer. The former ChatGPT-style shell and its composer CSS overrides are
+  removed. Native appearance settings control the tab layout and sidebar.
+- Returning to a backgrounded web tab remeasures visible message rows before
+  painting, preserving the reading position or end-follow behavior. Reconnecting
+  revalidates the loaded history window instead of replacing it with only the
+  newest page; deleted messages stay deleted, and a failed refresh keeps the
+  previous window available.
+- Timeline row components retain their own identity during replacement, preventing
+  a finishing Thinking row from reading its successor before it is unmounted.
+- The web uses the official Review layout, inline comments and split/unified
+  modes. Added Git workspace, Activity, Temporary and saved-chat controls are
+  removed from the interface; the existing history and privacy storage remain intact.
+- Review keeps comment inputs mounted through asynchronous highlighting and
+  same-file diff refreshes, preserving focus, caret and unsent comments. A refresh
+  does not move focus back if the user has selected the chat composer.
+- Review expands initialized Git submodules into their changed files, including
+  nested modules and untracked files. Comparisons use the parent-recorded commits;
+  unavailable modules retain their gitlink summary.
+- Untracked Git folders show their loading state during the first listing,
+  with loaded entries retained when folders are closed and opened again.
+  Expansion reuses the current project's VCS service with a scoped folder query,
+  avoiding another Location/plugin startup for each directory. A repository whose
+  provider is not ready returns a retryable error rather than a cached empty list.
+  Repeated root listings reuse Git's untracked cache in a private index copy,
+  refreshed when the real index changes and removed with the location. The cache
+  does not write to the project's index; the first scan still warms the cache.
 - Optional [Harness² integration](integrations/harness2/README.md) runs the pinned
   Google Research algorithm and original plugin runtime in private experiments,
   with a local-project adapter and `/harness` command for the V2 terminal.
@@ -64,15 +84,34 @@ The 2.2.6 sync adopts upstream whole-conversation compaction, measured prompt
 sizing, provider activation, Markdown block updates and native persistent-terminal
 support. The superseded provider waits, terminal protocol wrappers and four
 OpenTUI table-refresh patch sections were removed. The remaining OpenTUI patch
-targets 0.8.1; the diff hover correction targets Pierre 1.6.1.
+targets 0.8.1; the diff hover and annotation-host corrections target Pierre 1.6.1.
 
 Character reveal follows each client's frame scheduler and waits for Markdown or
-syntax highlighting to paint before advancing. It preserves Unicode graphemes,
+syntax highlighting to paint before advancing. It reveals formatted text instead
+of repeatedly parsing artificially truncated Markdown. The terminal's display
+projection retains the complete styled chunks; advancing the visible prefix does
+not restart syntax highlighting. It preserves Unicode graphemes,
 including emoji split across incoming chunks. Browser reduced-motion preferences
 and the terminal's `animations: false` setting bypass the animation. A producer
-faster than the display can leave text waiting to be shown; completion does not
-flush that queue into one sudden burst. This is presentation timing, not a change
-to model requests, prompts, stored history or token delivery.
+faster than the display can leave text waiting to be shown. The web adapts its
+character budget to the received text rate and backlog instead of imposing a
+one-character-per-frame speed limit. A delayed frame cannot spend the full paused
+interval at once, and completion does not flush the remaining queue into one burst.
+When a live reasoning row becomes a completed message, its pending reveal moves
+with it so the visible prefix continues from the same position.
+The web client discards the remaining animation when its document or chat becomes
+hidden, establishes the latest formatted text as history on return, and animates
+subsequent live text normally. This is presentation timing, not a change to model
+requests, prompts, stored history or token delivery.
+
+In rendered terminal Markdown, click a link label or HTTP(S) URL to open the
+default browser; dragging still selects text. This also works in Thinking and
+tables, without requiring native terminal hyperlink support when mouse input is
+enabled. Reference links use document-wide definitions, including definitions
+received later in a stream; their destination updates without changing the
+original message. Task lists retain their checked state, and nested blockquotes
+retain their structure and inline formatting. Source mode keeps the Markdown
+spelling available.
 
 Upstream 2.1.2 includes the [native fetch idle-timeout correction](https://github.com/anomalyco/opencode/pull/55007)
 and [shared retry policy for buffered generation](https://github.com/anomalyco/opencode/pull/56497).
@@ -117,104 +156,40 @@ closed the connection.
 
 ## Web workspace
 
-Use the sidebar to open projects, search history, return to drafts, and start
-a new chat. On wide screens it collapses to an icon rail; on narrow screens it
-opens as a drawer. Switching conversations and toggling the sidebar retain the
-current document and draft state. Review, Git workspace, Activity and terminal
-panels remain available within the conversation.
+The web interface follows upstream OpenCode 2.2.6: Home, native session tabs,
+headers, composer, Review, file viewers and Terminal. Appearance settings choose
+its tab layout and sidebar. This remains a fork carrying bug fixes, rather than
+an unmodified official binary. The custom Git workspace and Activity panels,
+GitHub-style Review cards, Review Code/Preview switch and extra titlebar controls
+are no longer registered. Their stored data is not deleted.
 
-Use the trash button beside a session to delete it after confirmation. A successful
-deletion removes it from the sidebar immediately, including while the session list
-refreshes. Failed deletions leave the session available to retry.
-In **Open project**, use **New folder** to create a folder inside the directory
-currently being browsed, then select it without reopening the picker. Existing
-files and folders are not overwritten.
+Use Home to open projects, search sessions and start new sessions. The native
+session context menu handles deletion; successful deletions disappear immediately
+while failed requests preserve the session. Native tabs retain unsent drafts and
+close through their regular controls. Existing history and model-request/cache
+preservation fixes are unchanged by this UI restoration.
 
-Use **Drafts and recent chats** to resume an unsent draft. Empty, untouched chats
-are omitted; drafts with text, attachments or comments remain available. Its trash
-action deletes that draft and its saved input; deleting another draft keeps the
-current conversation in place. The menu stays open for deleting additional drafts.
-A session has one editable title with its existing context menu and details.
-Model and reasoning controls adapt to the chat pane width, including when Review is open.
+Review retains inline comments, range selection, copying, file navigation and
+split/unified modes. A diff refresh preserves the mounted comment editor and its
+caret, including while asynchronous syntax highlighting finishes. Refreshing a
+large file keeps its previous diff visible until the new patch arrives; failures
+remain visible and retryable. This does not force focus away from another input.
 
-Start a **New chat**, then click the dashed speech-bubble **Temporary** icon in the web titlebar. It opens
-in the current document without an iframe or page reload, retaining the ordinary sidebar's
-projects, history, search and scroll position alongside the private conversation. It keeps the
-selected project/workspace, model and reasoning level, with separate chat history, tabs
-and drafts. The active icon includes a checkmark; the welcome area shows **Temporary chat**
-and its history notice while the composer keeps its position. The current screen stays
-visible while its private scope starts.
-Click **Temporary** again before sending, or choose
-**End temporary chat** in an active temporary conversation, to discard it and
-return to the untouched regular draft. Existing regular conversations have no
-Temporary control and cannot be converted. The current view stays visible until the private
-composer, model controls and required agent/project/workspace data are ready. Toggling
-does not navigate, reload the document or replay the composer's page-entry animation.
-Provider and agent endpoints wait for plugin activation, like the model endpoint, so
-a cold private scope cannot report an empty catalog while its plugins are still starting.
-Reloading also ends Temporary.
-Use **New session** and **Temporary conversations** in the header to start or return to
-another draft or conversation in the same private scope; these entries stay out of regular history.
-The sidebar continues to browse ordinary projects and chats. Opening an ordinary chat,
-draft, Settings or project dialog ends Temporary and opens the requested destination.
-Turning Temporary off returns immediately while the server releases its resources. The
-normal draft and attachments remain mounted and are restored. Automatic error
-telemetry stays disabled for the rest of a document that hosted Temporary, so
-late private errors cannot be reported after it closes.
-If the browser disappears without sending its close request, the server expires
-the namespace after 30 minutes without a heartbeat.
+Large change sets retain their file list when the combined patch reaches its
+size limit. Selecting an omitted file requests its patch separately. Folder
+expansion uses the root VCS service and shows loading feedback instead of an
+apparently empty folder. Git's private untracked cache never writes the real index.
 
-Temporary mode is not a filesystem sandbox or a provider privacy setting. Tools
-still change project files and can contact external services. Tool artifacts use
-a private temporary directory removed when the namespace ends; a forcibly killed
-server can leave those artifacts. History and draft content are not written to
-the normal session database, localStorage or IndexedDB. Appearance changes can
-affect the normal browser UI; theme preferences use shared browser storage.
+Initialized submodules expand into changed files in the normal Review tree,
+including nested modules and new files. Working/branch/committed comparisons use
+the gitlink commits recorded by the parent repository. Uninitialized, unavailable
+or deleted modules retain their ordinary gitlink summary; Review does not clone
+or initialize them automatically. File requests stay relative to the parent
+workspace, and browsing does not stage or commit changes.
 
-Saved API-key and external credentials remain available. Saved OAuth accounts
-are excluded from temporary windows because their rotating refresh tokens must
-remain owned by the normal server. Use a normal session for OAuth-only providers.
-
-Open **Git workspace** from Review for index/worktree status, stage/unstage,
-commit, branch creation/switching, remote management, fetch, fast-forward pull,
-push, commit history/diffs, and stash creation/listing/applying. Commits use the current index.
-Pull requires a clean worktree; rejected operations show the error and refresh
-status. Conflict files remain available for editing and staging. Existing Git
-credential helpers handle remote authentication; the UI does not collect a
-second copy of credentials. GitHub PRs, issues and hosted review are outside this
-feature's scope.
-
-Stash Apply preserves the saved stash. Automatic Pop/Drop are unavailable: Git's
-deletion command identifies a mutable reflog position, so a concurrent terminal
-operation could shift that position and remove a different stash. The backend
-rejects those requests without applying or deleting anything. Use the terminal
-to remove a stash after checking its current position.
-
-In the desktop Review diff, click **+** to comment on one line, or drag **+** to
-another line to comment on a range. Selecting code remains ordinary text
-selection for copying; it does not open a comment. Unified and split views keep
-their existing review actions.
-
-Large Git change sets retain the file list when the combined patch reaches its
-size limit. Selecting an omitted file loads that file separately, so a large
-neighbor cannot leave a small diff blank. The header stays visible while loading;
-if the file still cannot be loaded, **Retry** requests it again.
-
-Use **Code / Preview** in Review to switch between the diff and a file's rendered
-contents. Preview uses the current workspace file and the existing file viewers
-for supported images, video, audio and document formats. It is not a historical
-commit snapshot; unsupported or unavailable content shows an explicit fallback.
-In **Git workspace > Changes**, the **Preview** button beside each available file
-opens the same viewer. **Code** returns to its diff, and **Back to changes** returns
-to the file list.
-
-Open the **Activity** side-panel tab to inspect agents, shells and terminals.
-The command palette's **Open Activity** command also opens it when the panel is
-closed; narrow layouts keep it under **More...**. Viewing a terminal
-does not send keyboard input or resize the existing CLI terminal. **Take control**
-enables input and resize; **Return to observing** releases control. The web's
-Auto-background settings allow enabling the feature and choosing a 1–3600 second
-delay. Shell output is bounded to recent output for large jobs.
+Use the native file viewer for supported image, video, audio and document previews,
+and the native Terminal panel for interactive commands. Git mutations remain
+available through ordinary terminal commands.
 
 ## Requirements
 
@@ -375,7 +350,25 @@ upstream API changes still need review.
 Run the repository check with `bun run check`. Run package tests from their
 package directories; the repository intentionally rejects tests from its root.
 
-The 2.2.6 sync passed the 32-task repository check, official app/session-UI and
+The November 23 UI restoration passed the 32-task repository check, official
+TypeScript checks, 50 native VCS tests, seven HTTP cases (one unrelated skip),
+18 comment component cases and 20 repeated Review focus cases. Thirty-four
+production-browser workflow cases passed, including native deletion, draft
+persistence, folder selection and submodule refresh. The additional desktop
+storage case passed with its dedicated test-fixture build; those fixture pages
+are intentionally absent from the production artifact. The wider browser run also exposed
+macOS-only shortcut assumptions and a 0.031-pixel diagram-fit assertion; these
+are not claimed as fixed by this change.
+
+The compiled runtime checks verified authentication, embedded web assets,
+submodule folder/exact-file reads and freshness, unchanged parent/child indexes,
+and the saved Review attachment fallback without executing a model. The
+annotation patch also applied in a fresh isolated dependency install. These
+checks do not establish zero bugs on every platform or measure production cache
+hit rate. Installation keeps a rollback binary and activation waits for active
+sessions and ordinary shell commands to finish.
+
+The original 2.2.6 sync (before the later UI restoration) passed the 32-task repository check, official app/session-UI and
 E2E TypeScript checks, five production-component browser pacing cases, 32 focused
 web workflow cases and 32 Review browser cases on macOS Apple Silicon. The web
 workflow cases cover Temporary startup, cancellation, failure recovery, isolation,

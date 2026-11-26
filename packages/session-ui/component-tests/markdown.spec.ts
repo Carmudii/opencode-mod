@@ -9,6 +9,181 @@ const png = Buffer.from(
 const fixture = sourceURL(new URL("./markdown.fixture.tsx", import.meta.url))
 const pacedFixture = sourceURL(new URL("./paced-markdown.fixture.tsx", import.meta.url))
 
+const timedStory = story.extend({
+  page: async ({ page }, use) => {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") })
+    await use(page)
+  },
+})
+
+function expectProgressiveReveal(visible: string[], text: string) {
+  const prefixes = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) =>
+    text.slice(0, part.index + part.segment.length),
+  )
+  expect(visible.at(-1)).toBe(text)
+  expect(visible.length).toBeGreaterThan(1)
+  let previous = 0
+  for (const value of visible) {
+    const length = prefixes.indexOf(value) + 1
+    expect(length, `rendered grapheme prefix: ${JSON.stringify(value)}`).toBeGreaterThan(previous)
+    // A buffered chunk may advance several graphemes per frame, but must remain visibly progressive.
+    expect(length - previous).toBeLessThanOrEqual(Math.ceil(prefixes.length / 2))
+    previous = length
+  }
+}
+
+async function projectPacedText(page: Page, harness: Locator, text: string) {
+  const worker = await page.evaluateHandle(
+    async ({ fixture, text }) => (await import(fixture)).delayMarkdownProjection(text),
+    { fixture: pacedFixture, text },
+  )
+  await harness.getByLabel("Incoming text").fill(text)
+  await worker.evaluate((worker) => worker.requested)
+  await worker.evaluate((worker) => {
+    worker.release()
+    return worker.rendered
+  })
+  await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+}
+
+timedStory("keeps the visible reasoning prefix when completion replaces its timeline row", async ({ page }, info) => {
+  await page.evaluate(
+    async (fixture) => (await import(fixture)).mountPacedMarkdown("", true, { reasoning: true }),
+    pacedFixture,
+  )
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const suffix = "abcdefghijklmnopqrstuvwxyz ".repeat(20).trimEnd()
+  const expected = `Reasoning ${suffix}`
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"))
+  await projectPacedText(page, harness, `**Reasoning** ${suffix}`)
+  const markdown = harness.locator('[data-component="markdown"]')
+  await page.clock.runFor(16)
+
+  const transition = await harness.evaluate(
+    (host) =>
+      new Promise<{ before: string; first: string; hidden: boolean }>((resolve) => {
+        const previous = host.querySelector('[data-component="markdown"]')!
+        const before = previous.textContent!.trimEnd()
+        const observer = new MutationObserver(() => {
+          const current = host.querySelector('[data-component="markdown"]')
+          if (!current || current === previous || !current.hasAttribute("data-markdown-ready")) return
+          const first = current.textContent!.trimEnd()
+          if (!first) return
+          observer.disconnect()
+          resolve({ before, first, hidden: document.hidden })
+        })
+        observer.observe(host.querySelector('[data-testid="typed-output"]')!, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+        })
+        Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+          .find((button) => button.textContent === "Finish response")!
+          .click()
+      }),
+  )
+  await info.attach("reasoning-completion", { body: JSON.stringify(transition), contentType: "application/json" })
+  expect(transition.hidden).toBe(false)
+  expect(transition.before.length).toBeGreaterThan(0)
+  expect(transition.before.length).toBeLessThan(expected.length / 2)
+  expect(transition.first.startsWith(transition.before)).toBe(true)
+  expect(transition.first.length).toBeLessThan(expected.length)
+  await page.clock.runFor(1000)
+  await expect(markdown).toHaveText(expected)
+  await expect(markdown.locator("strong")).toHaveText("Reasoning")
+})
+
+timedStory("keeps fast incoming text within two chunks without dumping completion", async ({ page }, info) => {
+  await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const output = harness.getByTestId("typed-output")
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"))
+  const samples: { received: number; shown: number }[] = []
+  for (let chunk = 1; chunk <= 10; chunk++) {
+    const text = "abcdefghijklmnopqrst".repeat(chunk)
+    await projectPacedText(page, harness, text)
+    // Advance the actual frame callbacks for a provider delivering twenty characters every 100 ms.
+    await page.clock.runFor(100)
+    const visible = (await output.innerText()).trimEnd()
+    expect(text.startsWith(visible)).toBe(true)
+    samples.push({ received: text.length, shown: visible.length })
+  }
+  await info.attach("stream-cadence", { body: JSON.stringify(samples), contentType: "application/json" })
+  expect(samples.at(-1)!.shown).toBeGreaterThanOrEqual(160)
+  expect(samples.at(-1)!.shown).toBeLessThan(200)
+  await harness.getByRole("button", { name: "Finish response" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click()
+  })
+  expect((await output.innerText()).trimEnd().length).toBe(samples.at(-1)!.shown)
+  await page.clock.runFor(1000)
+  await expect(output).toHaveText("abcdefghijklmnopqrst".repeat(10))
+})
+
+timedStory(
+  "preserves pending reveal when a late Markdown reference changes the visible prefix",
+  async ({ page }, info) => {
+    await page.evaluate(
+      async (fixture) => (await import(fixture)).mountPacedMarkdown("Before [docs][ref]"),
+      pacedFixture,
+    )
+    const harness = page.getByTestId("paced-markdown-fixture")
+    const output = harness.getByTestId("typed-output")
+    await expect(output).toHaveText("Before [docs][ref]")
+    await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"))
+    const suffix = "abcdefghijklmnopqrstuvwxyz ".repeat(20).trimEnd()
+    const source = `Before [docs][ref] ${suffix}`
+    const expected = `Before docs ${suffix}`
+    await projectPacedText(page, harness, source)
+    await page.clock.runFor(16)
+    const before = (await output.innerText()).trimEnd()
+    expect(before.length).toBeGreaterThan("Before [docs][ref]".length)
+    expect(before.length).toBeLessThan(source.length / 2)
+
+    await projectPacedText(page, harness, `${source}\n\n[ref]: https://example.com`)
+    await expect(output.getByRole("link", { name: "docs", exact: true })).toHaveAttribute("href", "https://example.com")
+    const projected = (await output.innerText()).trimEnd()
+    await info.attach("reference-projection", {
+      body: JSON.stringify({ before, projected }),
+      contentType: "application/json",
+    })
+    expect(expected.startsWith(projected)).toBe(true)
+    expect(projected.startsWith(before.replace("[docs][ref]", "docs"))).toBe(true)
+    expect(projected.length).toBeLessThan(expected.length)
+    await harness.getByRole("button", { name: "Finish response" }).evaluate((button) => {
+      if (button instanceof HTMLButtonElement) button.click()
+    })
+    await page.clock.runFor(1000)
+    await expect(output).toHaveText(expected)
+  },
+)
+
+timedStory("finishes Markdown when a reference projection consumes the remaining reveal", async ({ page }, info) => {
+  await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"))
+  await projectPacedText(page, harness, "[label][r]")
+  await page.clock.runFor(96)
+  const before = (await markdown.innerText()).trimEnd()
+  expect(before.length).toBeGreaterThan("label".length)
+  expect(before.length).toBeLessThan("[label][r]".length)
+
+  await projectPacedText(page, harness, "[label][r]\n\n[r]: https://example.com")
+  await expect(markdown.getByRole("link", { name: "label", exact: true })).toHaveAttribute(
+    "href",
+    "https://example.com",
+  )
+  await expect(markdown).toHaveText("label")
+  await harness.getByRole("button", { name: "Finish response" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click()
+  })
+  await page.clock.runFor(1000)
+  await info.attach("consumed-reference-reveal", { body: JSON.stringify({ before }), contentType: "application/json" })
+  await expect(markdown).toHaveText("label")
+  await expect(markdown).not.toHaveAttribute("data-streaming", "")
+})
+
 story("paces the first incoming chunk when the real timeline mounts its text row", async ({ page }) => {
   await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown("", true), pacedFixture)
   const harness = page.getByTestId("paced-markdown-fixture")
@@ -18,7 +193,7 @@ story("paces the first incoming chunk when the real timeline mounts its text row
   await expect(harness.locator('[data-slot="text-part-body"]')).toHaveText("abcdefghijklmnopqrst")
   const frames = JSON.parse((await harness.getByTestId("typed-frames").textContent()) ?? "[]") as string[]
   const visible = frames.map((text) => text.trimEnd()).filter((text, index, all) => text && text !== all[index - 1])
-  expect(visible).toEqual(Array.from({ length: 20 }, (_, index) => "abcdefghijklmnopqrst".slice(0, index + 1)))
+  expectProgressiveReveal(visible, "abcdefghijklmnopqrst")
 })
 
 story("paces a first chunk that arrives together with completion", async ({ page }) => {
@@ -28,7 +203,7 @@ story("paces a first chunk that arrives together with completion", async ({ page
   await expect(harness.locator('[data-slot="text-part-body"]')).toHaveText("abcdefghijklmnopqrst")
   const frames = JSON.parse((await harness.getByTestId("typed-frames").textContent()) ?? "[]") as string[]
   const visible = frames.map((text) => text.trimEnd()).filter((text, index, all) => text && text !== all[index - 1])
-  expect(visible).toEqual(Array.from({ length: 20 }, (_, index) => "abcdefghijklmnopqrst".slice(0, index + 1)))
+  expectProgressiveReveal(visible, "abcdefghijklmnopqrst")
 })
 
 story("shows loaded live history immediately and only paces its new suffix", async ({ page }) => {
@@ -47,7 +222,85 @@ story("shows loaded live history immediately and only paces its new suffix", asy
   expect(visible).toEqual(["abcdefghijklmnopqrst", "abcdefghijklmnopqrstu", "abcdefghijklmnopqrstuv"])
 })
 
-story("types incoming bursts one character at a time through the real Markdown worker", async ({ page }) => {
+story("shows completed timeline history fully on its first rendered frame", async ({ page }) => {
+  await page.evaluate(
+    async (fixture) =>
+      (await import(fixture)).mountPacedMarkdown("Already **finished** [answer](https://example.com).", true, {
+        completed: true,
+      }),
+    pacedFixture,
+  )
+  const harness = page.getByTestId("paced-markdown-fixture")
+  await expect(harness.locator('[data-slot="text-part-body"]')).toHaveText("Already finished answer.")
+  await expect(harness.locator("strong")).toHaveText("finished")
+  await expect(harness.getByRole("link", { name: "answer" })).toHaveAttribute("href", "https://example.com")
+  const frames = JSON.parse((await harness.getByTestId("typed-frames").textContent()) ?? "[]") as string[]
+  const visible = frames.map((text) => text.trimEnd()).filter((text, index, all) => text && text !== all[index - 1])
+  expect(visible).toEqual(["Already finished answer."])
+})
+
+story("resumes a mounted completed answer without replaying its reveal", async ({ page }, info) => {
+  const controls = await page.evaluateHandle(
+    async (fixture) => (await import(fixture)).mountPacedMarkdown(),
+    pacedFixture,
+  )
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const output = harness.getByTestId("typed-output")
+  const suffix = "abcdefghijklmnopqrstuvwxy".repeat(8)
+  const expected = `Finished answer ${suffix} details.`
+  await harness
+    .getByLabel("Incoming text")
+    .fill(`**Finished** answer ${suffix} [details](https://example.com/completed).`)
+  await expect(output).toContainText("F")
+  const partial = (await output.innerText()).trimEnd()
+  expect(partial.length).toBeLessThan(expected.length)
+  await expect(output.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+
+  // Keep the same component mounted while the owning view is inactive and the response completes.
+  await controls.evaluate((controls) => controls.setActive(false))
+  await expect(output).toBeHidden()
+  await harness.getByRole("button", { name: "Finish response" }).click()
+  const first = await controls.evaluate(
+    (controls) =>
+      new Promise<{ text: string; bold: string | null; href: string | null }>((resolve) => {
+        controls.setActive(true)
+        requestAnimationFrame(() => {
+          const output = document.querySelector('[data-testid="paced-markdown-fixture"] [data-testid="typed-output"]')!
+          resolve({
+            text: output.textContent!.trimEnd(),
+            bold: output.querySelector("strong")?.textContent ?? null,
+            href: output.querySelector("a")?.getAttribute("href") ?? null,
+          })
+        })
+      }),
+  )
+  await info.attach("resumed-completed-frame", {
+    body: JSON.stringify({ partial, expected, first }),
+    contentType: "application/json",
+  })
+  expect(first).toEqual({ text: expected, bold: "Finished", href: "https://example.com/completed" })
+})
+
+story("paces new live text after an empty inactive view returns", async ({ page }) => {
+  const controls = await page.evaluateHandle(
+    async (fixture) => (await import(fixture)).mountPacedMarkdown(),
+    pacedFixture,
+  )
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const output = harness.getByTestId("typed-output")
+  await controls.evaluate((controls) => controls.setActive(false))
+  await expect(output).toBeEmpty()
+  await controls.evaluate((controls) => controls.setActive(true))
+  await harness.getByLabel("Incoming text").fill("abcdefghijklmnopqrst")
+  await expect(output).toHaveText("abcdefghijklmnopqrs")
+  await harness.getByRole("button", { name: "Finish response" }).click()
+  await expect(output).toHaveText("abcdefghijklmnopqrst")
+  const frames = JSON.parse((await harness.getByTestId("typed-frames").textContent()) ?? "[]") as string[]
+  const visible = frames.map((text) => text.trimEnd()).filter((text, index, all) => text && text !== all[index - 1])
+  expectProgressiveReveal(visible, "abcdefghijklmnopqrst")
+})
+
+story("paces incoming bursts progressively through the real Markdown worker", async ({ page }) => {
   await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
   const harness = page.getByTestId("paced-markdown-fixture")
   const incoming = harness.getByLabel("Incoming text")
@@ -59,7 +312,7 @@ story("types incoming bursts one character at a time through the real Markdown w
   const frames = JSON.parse((await harness.getByTestId("typed-frames").textContent()) ?? "[]") as string[]
   // Markdown's completed paragraph adds an HTML formatting newline, not a typed character.
   const visible = frames.map((text) => text.trimEnd()).filter((text, index, all) => text && text !== all[index - 1])
-  expect(visible).toEqual(Array.from({ length: 25 }, (_, index) => "abcdefghijklmnopqrstuvwxy".slice(0, index + 1)))
+  expectProgressiveReveal(visible, "abcdefghijklmnopqrstuvwxy")
 })
 
 story("keeps formatted typing and its wrapping stable when the response finishes", async ({ page }) => {
@@ -67,22 +320,176 @@ story("keeps formatted typing and its wrapping stable when the response finishes
   const harness = page.getByTestId("paced-markdown-fixture")
   await harness
     .getByLabel("Incoming text")
-    .fill("**Hello** from a natural typing response that wraps across several lines.\n\n")
+    .fill("**Hello** from a natural typing response that wraps across several lines.\n")
   await expect(harness.locator("strong")).toHaveText("Hello")
   await expect(harness.getByTestId("typed-output")).toContainText("several lines.")
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   const relativeBounds = (element: HTMLElement) => {
     const container = element.getBoundingClientRect()
-    const rect = element.querySelector("strong")!.getBoundingClientRect()
-    return { x: rect.x - container.x, y: rect.y - container.y, width: rect.width, height: rect.height }
+    const range = document.createRange()
+    range.selectNodeContents(element.querySelector("p")!)
+    return Array.from(range.getClientRects(), (rect) => ({
+      x: rect.x - container.x,
+      y: rect.y - container.y,
+      width: rect.width,
+      height: rect.height,
+    }))
   }
   const before = await harness.getByTestId("typed-output").evaluate(relativeBounds)
-  await harness.getByRole("button", { name: "Finish response" }).click()
+  await harness.locator("strong").evaluate((element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="paced-markdown-fixture"] button'))
+      .find((button) => button.textContent === "Finish response")!
+      .click()
+  })
   await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
   expect(await harness.getByTestId("typed-output").evaluate(relativeBounds)).toEqual(before)
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("Hello")
   await expect(harness.getByTestId("typed-output")).toHaveText(
     "Hello from a natural typing response that wraps across several lines.",
   )
+})
+
+story("paces adjacent completed parts in timeline order across visible frames", async ({ page }, info) => {
+  const recording = await page.evaluateHandle(async (fixture) => {
+    const { mountPacedMarkdown, delayMarkdownProjection } = await import(fixture)
+    const controls = mountPacedMarkdown("", true)
+    const worker = delayMarkdownProjection("abcdefghijklmnopqrst")
+    const host = document.querySelector('[data-testid="paced-markdown-fixture"]')!
+    const frames: { time: number; parts: string[] }[] = []
+    let frame: number
+    const sample = (time: number) => {
+      frames.push({
+        time,
+        parts: Array.from(host.querySelectorAll<HTMLElement>('[data-slot="text-part-body"]'), (part) =>
+          part.innerText.trimEnd(),
+        ),
+      })
+      frame = requestAnimationFrame(sample)
+    }
+    frame = requestAnimationFrame(sample)
+    controls.finishParts(["abcdefghijklmnopqrst", "ABCDEFGHIJKLMNOPQRST"], false)
+    return {
+      worker,
+      complete: () => controls.finishParts(["abcdefghijklmnopqrst", "ABCDEFGHIJKLMNOPQRST"]),
+      current: () => frames.at(-1)?.parts.join(""),
+      stop: () => {
+        cancelAnimationFrame(frame)
+        return frames
+      },
+    }
+  }, pacedFixture)
+  const parts = page.getByTestId("paced-markdown-fixture").locator('[data-slot="text-part-body"]')
+  await recording.evaluate((recording) => recording.worker.requested)
+  await expect(parts.nth(1).locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+  await expect(parts).toHaveText(["", ""])
+  await recording.evaluate((recording) => {
+    recording.worker.release()
+    recording.complete()
+  })
+  await expect(parts).toHaveText(["abcdefghijklmnopqrst", "ABCDEFGHIJKLMNOPQRST"])
+  await expect
+    .poll(() => recording.evaluate((recording) => recording.current()))
+    .toBe("abcdefghijklmnopqrstABCDEFGHIJKLMNOPQRST")
+  const frames = await recording.evaluate((recording) => recording.stop())
+  await info.attach("visible-frames", { body: JSON.stringify(frames), contentType: "application/json" })
+  const visible = frames
+    .map((frame) => frame.parts.join(""))
+    .filter((text, index, all) => text && text !== all[index - 1])
+  const text = "abcdefghijklmnopqrstABCDEFGHIJKLMNOPQRST"
+  expectProgressiveReveal(visible, text)
+})
+
+story("keeps split Markdown markers pending until their rendered text is available", async ({ page }) => {
+  await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  const incoming = harness.getByLabel("Incoming text")
+  await incoming.fill("**")
+  await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+  expect(await harness.getByTestId("typed-output").innerText()).toBe("")
+  await incoming.fill("**He")
+  await expect(harness.locator("strong")).toHaveText("H")
+  await incoming.fill("**Hello** [wor")
+  await expect(harness.locator("strong")).toHaveText("Hello")
+  await incoming.fill("**Hello** [world](https://example.com)\n\n```ts\nconst value = 42\n```")
+  await harness.getByRole("button", { name: "Finish response" }).click()
+  await expect(harness.getByRole("link", { name: "world" })).toHaveAttribute("href", "https://example.com")
+  await expect(harness.locator("pre code")).toHaveText("const value = 42")
+})
+
+story("releases an unclosed prose marker as literal text on completion", async ({ page }) => {
+  await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  await harness.getByLabel("Incoming text").fill("**")
+  await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+  expect(await harness.getByTestId("typed-output").innerText()).toBe("")
+  await harness.getByRole("button", { name: "Finish response" }).click()
+  await expect(harness.getByTestId("typed-output")).toHaveText("**")
+})
+
+story("treats marker characters inside an open code fence as literal text", async ({ page }) => {
+  await page.evaluate(async (fixture) => (await import(fixture)).mountPacedMarkdown(), pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  await harness.getByLabel("Incoming text").fill("```txt\n**")
+  await expect(harness.locator("pre code")).toHaveText("*")
+  await harness.getByRole("button", { name: "Finish response" }).click()
+  await expect(harness.locator("pre code")).toHaveText("**")
+})
+
+story("reveals rendered formatting without typing the known Markdown delimiters", async ({ page }, info) => {
+  const recording = await page.evaluateHandle(async (fixture) => {
+    const { mountPacedMarkdown } = await import(fixture)
+    mountPacedMarkdown()
+    const host = document.querySelector<HTMLElement>(
+      '[data-testid="paced-markdown-fixture"] [data-testid="typed-output"]',
+    )!
+    const frames: string[] = []
+    let frame: number
+    const sample = () => {
+      frames.push(host.innerText.trimEnd())
+      frame = requestAnimationFrame(sample)
+    }
+    frame = requestAnimationFrame(sample)
+    return {
+      current: () => frames.at(-1)?.replace(/\s/g, ""),
+      stop: () => {
+        cancelAnimationFrame(frame)
+        return frames
+      },
+    }
+  }, pacedFixture)
+  const harness = page.getByTestId("paced-markdown-fixture")
+  await harness
+    .getByLabel("Incoming text")
+    .fill("**Hello** [world](https://example.com)\n\n```ts\nconst value = 42\n```\n")
+  await expect(harness.locator("strong")).toHaveText("Hello")
+  await harness.locator("strong").evaluate((element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="paced-markdown-fixture"] button'))
+      .find((button) => button.textContent === "Finish response")!
+      .click()
+  })
+  await expect(harness.getByRole("link", { name: "world" })).toHaveAttribute("href", "https://example.com")
+  await expect(harness.locator("pre code")).toHaveText("const value = 42")
+  await expect.poll(() => recording.evaluate((recording) => recording.current())).toBe("Helloworldconstvalue=42")
+  const frames = await recording.evaluate((recording) => recording.stop())
+  await info.attach("formatted-frames", { body: JSON.stringify(frames), contentType: "application/json" })
+  expect(frames.some((text) => /[*`\[\]]/.test(text))).toBe(false)
+  const visible = frames
+    .map((text) => text.replace(/\s/g, ""))
+    .filter((text, index, all) => text && text !== all[index - 1])
+  const text = "Helloworldconstvalue=42"
+  expectProgressiveReveal(visible, text)
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("Hello")
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+  await harness.getByRole("button", { name: "Copy", exact: true }).click()
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n")).toBe("const value = 42")
 })
 
 story.beforeEach(async ({ mount }) => {

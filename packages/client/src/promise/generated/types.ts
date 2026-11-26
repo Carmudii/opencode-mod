@@ -4912,6 +4912,7 @@ export type VcsDiffInput = {
   readonly path?: string | undefined
   readonly context?: number | undefined
   readonly untracked?: ("files" | "folders") | undefined
+  readonly "experimental.folder"?: string | undefined
 }
 
 export type VcsDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }

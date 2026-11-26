@@ -854,17 +854,6 @@ function HomeSessionRow(
             />
           </div>
         </button>
-        <Tooltip class="flex shrink-0 items-center" placement="bottom" value={props.language.t("common.delete")}>
-          <IconButton
-            type="button"
-            variant="ghost-muted"
-            size="large"
-            class="size-9 shrink-0"
-            icon={<Icon name="trash" />}
-            aria-label={props.language.t("home.sessions.delete.label", { title: title() })}
-            onClick={() => props.onDeleteSession(props.server, props.record.session)}
-          />
-        </Tooltip>
       </Show>
       <Menu
         modal={false}
@@ -904,7 +893,12 @@ function HomeSessionRow(
               {props.language.t("common.export")}…
             </Menu.Item>
             <Menu.Separator />
-            <Menu.Item onSelect={() => props.onDeleteSession(props.server, props.record.session)}>
+            <Menu.Item
+              // Selection opens the dialog on pointer-up. Suppress the touch's compatibility click so it cannot
+              // land on the new backdrop and immediately dismiss that dialog.
+              on:touchstart={(event: TouchEvent) => event.preventDefault()}
+              onSelect={() => props.onDeleteSession(props.server, props.record.session)}
+            >
               {props.language.t("common.delete")}…
             </Menu.Item>
           </Menu.Content>

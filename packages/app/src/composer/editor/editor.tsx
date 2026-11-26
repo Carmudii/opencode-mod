@@ -115,7 +115,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
   // The shell's slot at the bottom of the screen; without one (a story), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
 
-  onMount(() => setDock(document.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined))
+  onMount(() =>
+    setDock(
+      composer
+        ?.closest('[data-component="app-shell"]')
+        ?.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined,
+    ),
+  )
 
   createEffect(() => {
     const preview = historyHeight() !== undefined

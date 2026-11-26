@@ -81,7 +81,6 @@ export type PickerTreeEvent =
   | ({ readonly type: "navigate" } & PickerNavigation)
   | ({ readonly type: "directory.chosen"; readonly fromInput: boolean } & PickerNavigation)
   | { readonly type: "file.chosen"; readonly absolute: string; readonly home: string }
-  | { readonly type: "directory.created"; readonly root: string; readonly name: string }
   | { readonly type: "selection.cleared" }
   | { readonly type: "tree.selected"; readonly path: string | undefined }
   | { readonly type: "dir.expanded"; readonly dir: string }
@@ -160,19 +159,6 @@ export function transitionPickerTree(
   }
 
   if (state.status !== "ready") return unchanged(state)
-
-  if (event.type === "directory.created") {
-    if (state.root !== event.root || !event.name || /[/\\]/.test(event.name)) return unchanged(state)
-    const entry = `${event.name}/`
-    const selected = policy.selection(state.root, entry) ?? ""
-    return {
-      state: { ...state, selected, reveal: undefined, entries: { ...state.entries, [entry]: true } },
-      effects: [
-        { type: "tree.add", paths: [entry] },
-        { type: "tree.select", entry },
-      ],
-    }
-  }
 
   if (event.type === "dir.expanded") {
     const dir = event.dir.replace(/\/+$/, "")

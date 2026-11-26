@@ -254,15 +254,3 @@ test("disposing drops queued work and ignores later results", () => {
   expect(disposed.effects).toEqual([{ type: "queue.reset" }])
   expect(run([{ type: "dir.loaded", dir: "", attempt: 1, nodes: [] }], disposed.state).state).toBe(disposed.state)
 })
-
-test("a created folder is immediately selectable and a late result cannot change a different root", () => {
-  const state = ready(HOME, [folder("existing")])
-  const created = run([{ type: "directory.created", root: HOME, name: "new project" }], state)
-  expect(pickerTreeView(created.state, policy).result).toBe(`${HOME}/new project`)
-  expect(created.effects).toContainEqual({ type: "tree.select", entry: "new project/" })
-
-  const moved = ready(`${HOME}/other`, [])
-  const late = run([{ type: "directory.created", root: HOME, name: "new project" }], moved)
-  expect(late.state).toBe(moved)
-  expect(late.effects).toEqual([])
-})

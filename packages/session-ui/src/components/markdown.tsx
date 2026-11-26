@@ -57,7 +57,7 @@ import {
   type MarkdownPhaseEvent,
 } from "./markdown-phase-machine"
 import { renderMermaidSvg } from "./markdown-mermaid"
-import { createMarkdownRenderer } from "./markdown-solid"
+import { createMarkdownRenderer, createMarkdownTextReveal } from "./markdown-solid"
 import {
   useMarkdown,
   type MarkdownCodeBlock,
@@ -676,6 +676,7 @@ function initialResult(
   projection: Projection,
   owner: string,
   deferUntilReady: boolean | undefined,
+  revealing: boolean,
 ): RenderResult {
   if (!text) return { text, blocks: [], ready: true }
   const base = key ?? checksum(text)
@@ -690,7 +691,13 @@ function initialResult(
 
       if (block.mode !== "full") touchCachedMarkdown(cacheKey, cached)
 
-      return [{ key: `${owner}:${cacheKey}`, mode: block.mode, ...cached }]
+      return [
+        {
+          key: revealing ? markdownBlockKey(owner, key, index, "text") : `${owner}:${cacheKey}`,
+          mode: block.mode,
+          ...cached,
+        },
+      ]
     })
 
     if (blocks.length === projection.blocks.length) return { text, blocks, ready: true }
@@ -723,7 +730,9 @@ export function Markdown(
     cacheKey?: string
     streaming?: boolean
     deferUntilReady?: boolean
-    onRendered?: (text: string) => void
+    /** Visible text budget; parsing and highlighting always use the complete received source. */
+    reveal?: number
+    onRendered?: (text: string, renderedText: string) => void
     class?: string
     classList?: Record<string, boolean>
   },
@@ -733,6 +742,7 @@ export function Markdown(
     "cacheKey",
     "streaming",
     "deferUntilReady",
+    "reveal",
     "onRendered",
     "class",
     "classList",
@@ -746,6 +756,51 @@ export function Markdown(
   const activeCodeKeys = new Set<string>()
   const completedCode = new Map<string, Extract<RenderedBlock, { mode: "code" }>>()
   const settledMarkdown = new Map<string, Exclude<RenderedBlock, { mode: "code" }>>()
+  const revealSources = new WeakMap<RenderedBlock, { text: string; slice: (length: number) => RenderedBlock }>()
+  const reveal = (blocks: RenderedBlock[], length = Infinity) => {
+    let remaining = length
+    let text = ""
+    const visible = blocks.flatMap((block) => {
+      let source = revealSources.get(block)
+      if (!source) {
+        if (block.mode === "code") {
+          const tokens = [...block.stable, ...block.unstable]
+          source = {
+            text: tokens.map((token) => token[0]).join(""),
+            slice(length) {
+              let remaining = length
+              const unstable = tokens.flatMap((token): MarkdownToken[] => {
+                if (remaining <= 0) return []
+                const text = token[0].slice(0, remaining)
+                remaining -= token[0].length
+                return [[text, token[1]]]
+              })
+              return { ...block, stable: [], unstable, complete: false }
+            },
+          }
+        } else {
+          const dom = createMarkdownTextReveal(block.html)
+          source = {
+            text: dom.text,
+            slice: (length) => ({
+              ...block,
+              mode: "live",
+              html: dom.slice(length),
+              hash: `${block.hash}:reveal:${length}`,
+            }),
+          }
+        }
+        revealSources.set(block, source)
+      }
+      text += source.text
+      const length = Math.max(0, remaining)
+      remaining -= source.text.length
+      if (length >= source.text.length) return [block]
+      if (!length) return []
+      return [source.slice(length)]
+    })
+    return { blocks: visible, text }
+  }
   let renderedBlocks: RenderedBlock[] = []
   let lastRender: { base: string | undefined; blocks: Block[]; rendered: RenderedBlock[] } | undefined
   let appliedLabels: CopyLabels | undefined
@@ -836,6 +891,7 @@ export function Markdown(
       local.streaming ? pendingProjection(local.text) : completedProjection(local.text),
       owner,
       local.deferUntilReady,
+      local.reveal !== undefined,
     ),
     live: !!local.streaming,
   }
@@ -890,7 +946,12 @@ export function Markdown(
 
       const render = async (block: Block, index: number): Promise<RenderedBlock> => {
         const key = base ? `${base}:${index}:${block.mode}` : undefined
-        const blockKey = markdownBlockKey(owner, src.key, index, block.mode)
+        const blockKey = markdownBlockKey(
+          owner,
+          src.key,
+          index,
+          local.reveal !== undefined && block.mode !== "code" ? "text" : block.mode,
+        )
 
         if (block.mode === "code") {
           const cached = completedCode.get(blockKey)
@@ -1003,7 +1064,12 @@ export function Markdown(
     const container = root()
     const result = html.latest ?? html()
     const projected = currentProjection()
-    const content = local.text ? pendingBlocks(result, projected, local.cacheKey, owner, local.deferUntilReady) : []
+    const blocks = local.text
+      ? pendingBlocks(result, projected, local.cacheKey, owner, local.deferUntilReady, local.reveal !== undefined)
+      : []
+    const visible =
+      !isServer && (local.onRendered || local.reveal !== undefined) ? reveal(blocks, local.reveal) : undefined
+    const content = visible?.blocks ?? blocks
 
     if (!container) return
 
@@ -1036,7 +1102,7 @@ export function Markdown(
       images?.update(container)
       renderedEvent.pendingChecks = 0
       dispatchPhase(renderedEvent)
-      if (renderedEvent.rendered) untrack(() => local.onRendered?.(local.text))
+      if (renderedEvent.rendered) untrack(() => local.onRendered?.(local.text, visible?.text ?? ""))
 
       return
     }
@@ -1120,7 +1186,7 @@ export function Markdown(
     // path classification so the first visible frame uses the final blue-link styling and padding.
     renderedEvent.pendingChecks = pending.length
     dispatchPhase(renderedEvent, pending)
-    if (renderedEvent.rendered) untrack(() => local.onRendered?.(local.text))
+    if (renderedEvent.rendered) untrack(() => local.onRendered?.(local.text, visible?.text ?? ""))
   })
 
   onCleanup(() => {
@@ -1169,6 +1235,7 @@ function pendingBlocks(
   cacheKey: string | undefined,
   owner: string,
   deferUntilReady: boolean | undefined,
+  revealing: boolean,
 ) {
   if (!result) return []
 
@@ -1181,7 +1248,7 @@ function pendingBlocks(
     const current = initial ? undefined : result.blocks[index]
 
     if (current && canReusePendingBlock(current, block)) return current
-    const key = markdownBlockKey(owner, cacheKey, index, block.mode)
+    const key = markdownBlockKey(owner, cacheKey, index, revealing && block.mode !== "code" ? "text" : block.mode)
 
     if (block.mode !== "code")
       return { key, mode: block.mode, raw: block.raw, hash: String(block.raw.length), html: fallback(block.src) }
@@ -1260,7 +1327,9 @@ function updateBlock(
   markExternalLinkFavicons(source)
 
   if (rendered) {
-    rendered.renderer.update(source, block.mode === "live", rendered.raw !== block.raw)
+    const changed = rendered.raw !== block.raw
+    // A reveal reaching the end of an already parsed block must retain its word spans and selection.
+    rendered.renderer.update(source, block.mode === "live" || !changed, changed)
     rendered.raw = block.raw
 
     return pending

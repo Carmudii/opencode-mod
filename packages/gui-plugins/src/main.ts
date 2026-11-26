@@ -5,7 +5,6 @@ import debug from "./debug"
 import terminal from "./terminal"
 import file from "./file"
 import review from "./review"
-import activity from "./activity"
 import details from "./details"
 import browser from "./browser"
 import pairing from "./pairing"
@@ -24,7 +23,6 @@ export const builtins = compose({
   terminal,
   file,
   review,
-  activity,
   details,
   browser: { ...browser, mainEntry: () => import("./browser/main") },
   pairing: { ...pairing, mainEntry: () => import("./pairing/main") },

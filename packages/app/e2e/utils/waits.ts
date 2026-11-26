@@ -8,26 +8,15 @@ export async function expectAppVisible(locator: Locator) {
 }
 
 export async function expectSessionTitle(page: Page, title: string) {
-  const web = page
-    .locator('[data-slot="titlebar-v2"] [data-session-title]')
-    .getByRole("heading", { name: title, exact: true })
+  if ((page.viewportSize()?.width ?? 1280) < 768) {
+    const trigger = page.locator('[data-slot="mobile-tabs-trigger"]')
+    await expectAppVisible(trigger)
+    await expect(trigger.locator('span[dir="auto"]')).toHaveText(title, { timeout: APP_READY_TIMEOUT })
 
-  const desktop =
-    (page.viewportSize()?.width ?? 1280) < 768
-      ? page.locator('[data-slot="mobile-tabs-trigger"] span[dir="auto"]')
-      : page.locator("[data-session-title]").getByRole("heading", { name: title, exact: true })
+    return
+  }
 
-  await expect
-    .poll(
-      async () =>
-        ((await page.locator(".web-titlebar-content").count()) > 0 ? web : desktop)
-          .filter({ visible: true })
-          .evaluateAll((elements) =>
-            elements.map((element) => element.getAttribute("aria-label") ?? element.textContent),
-          ),
-      { timeout: APP_READY_TIMEOUT },
-    )
-    .toEqual([title])
+  await expectAppVisible(page.getByRole("heading", { name: title }))
 }
 
 export async function expectSessionReady(page: Page, input: { server: string; sessionID: string; title: string }) {

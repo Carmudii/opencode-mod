@@ -58,6 +58,8 @@ export type ReviewDetailState =
       /** Failed bounded requests so far. */
       readonly failures: number
       readonly attempt: number
+      /** Keep this file's last patch mounted while a newer revision loads. */
+      readonly previous?: FileDiffInfo
     }
   /** `diff` is undefined when the server answered but even the bounded patch had no hunks. */
   | {
@@ -154,6 +156,10 @@ export function transitionReviewDetail(state: ReviewDetailState, event: ReviewDe
 
 /** What the preview of `target` shows; any other target's state still loads it. */
 export function reviewDetailView(state: ReviewDetailState, target: ReviewDetailTarget): ReviewDetailView {
+  const previous = previousDiff(state, target)
+
+  if (previous) return { status: "ready", diff: previous }
+
   if (!("target" in state) || !sameReviewDetailTarget(state.target, target)) return LOADING
 
   if (state.status === "offline") return OFFLINE
@@ -166,14 +172,11 @@ export function reviewDetailView(state: ReviewDetailState, target: ReviewDetailT
 }
 
 export function sameReviewDetailTarget(a: ReviewDetailTarget, b: ReviewDetailTarget) {
-  if (
-    a.serverID !== b.serverID ||
-    a.file !== b.file ||
-    a.additions !== b.additions ||
-    a.deletions !== b.deletions ||
-    a.version !== b.version
-  )
-    return false
+  return a.additions === b.additions && a.deletions === b.deletions && a.version === b.version && sameReviewFile(a, b)
+}
+
+function sameReviewFile(a: ReviewDetailTarget, b: ReviewDetailTarget) {
+  if (a.serverID !== b.serverID || a.file !== b.file) return false
 
   if (a.kind === "turn") return b.kind === "turn" && a.sessionID === b.sessionID
 
@@ -185,6 +188,12 @@ export function sameReviewDetailTarget(a: ReviewDetailTarget, b: ReviewDetailTar
     a.root === b.root &&
     a.scoped === b.scoped
   )
+}
+
+function previousDiff(state: ReviewDetailState, target: ReviewDetailTarget) {
+  if ((state.status !== "ready" && state.status !== "loading") || !sameReviewFile(state.target, target)) return
+
+  return state.status === "ready" ? state.diff : state.previous
 }
 
 function contextChanged(state: Exclude<ReviewDetailState, { status: "disposed" }>, context: ReviewDetailContext) {
@@ -216,7 +225,7 @@ function start(state: ReviewDetailState, target: ReviewDetailTarget): ReviewDeta
   const begin: ReviewDetailEffect = { type: "fetch", target, stage, attempt, delayMs: 0 }
 
   return {
-    state: { status: "loading", target, stage, failures: 0, attempt },
+    state: { status: "loading", target, stage, failures: 0, attempt, previous: previousDiff(state, target) },
     effects: state.status === "loading" ? [{ type: "abort", attempt: state.attempt }, begin] : [begin],
   }
 }
@@ -230,7 +239,7 @@ function request(
   const attempt = state.attempt + 1
 
   return {
-    state: { status: "loading", target: state.target, stage, failures, attempt },
+    state: { status: "loading", target: state.target, stage, failures, attempt, previous: state.previous },
     effects: [{ type: "fetch", target: state.target, stage, attempt, delayMs }],
   }
 }

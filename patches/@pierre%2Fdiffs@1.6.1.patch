@@ -1,7 +1,62 @@
+diff --git a/dist/components/File.js b/dist/components/File.js
+index 2ac57c54403465ffba3f825dd7bd353018ce69e7..127c9b7f6a43f9797e2bf2c77162f3b2bac359d7 100644
+--- a/dist/components/File.js
++++ b/dist/components/File.js
+@@ -792,9 +792,20 @@ var File = class {
+ 				const id = `${index}-${name}`;
+ 				let cache = this.annotationCache.get(id);
+ 				if (cache == null || cache.file !== file || !areLineAnnotationsEqual(annotation, cache.annotation)) {
+-					cache?.element.remove();
+ 					const content = renderAnnotation(annotation, file);
+-					if (content == null) continue;
++					// A framework can update a stable host in place. Keep its wrapper connected so
++					// asynchronous highlighting does not blur an active comment or reset its caret.
++					if (content != null && cache != null && cache.element.firstChild === content && cache.element.childNodes.length === 1) {
++						cache.annotation = annotation;
++						cache.file = file;
++						staleAnnotations.delete(id);
++						continue;
++					}
++					cache?.element.remove();
++					if (content == null) {
++						this.annotationCache.delete(id);
++						continue;
++					}
+ 					cache = {
+ 						element: createAnnotationWrapperNode(name),
+ 						annotation,
+diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
+index 12f4f8949f3a1907ac9877f83937b53a966c9411..3767e7d3c21918122bc1b4f59fb1164296db58fa 100644
+--- a/dist/components/FileDiff.js
++++ b/dist/components/FileDiff.js
+@@ -1358,9 +1358,20 @@ var FileDiff = class {
+ 				const id = `${index}-${name}`;
+ 				let cache = this.annotationCache.get(id);
+ 				if (cache == null || cache.fileDiff !== fileDiff || !areDiffLineAnnotationsEqual(annotation, cache.annotation)) {
+-					cache?.element.remove();
+ 					const content = renderAnnotation(annotation, fileDiff);
+-					if (content == null) continue;
++					// A framework can update a stable host in place. Keep its wrapper connected so
++					// asynchronous highlighting does not blur an active comment or reset its caret.
++					if (content != null && cache != null && cache.element.firstChild === content && cache.element.childNodes.length === 1) {
++						cache.annotation = annotation;
++						cache.fileDiff = fileDiff;
++						staleAnnotations.delete(id);
++						continue;
++					}
++					cache?.element.remove();
++					if (content == null) {
++						this.annotationCache.delete(id);
++						continue;
++					}
+ 					cache = {
+ 						element: createAnnotationWrapperNode(name),
+ 						annotation,
 diff --git a/dist/managers/InteractionManager.js b/dist/managers/InteractionManager.js
+index fbfc10efafa50a07a1b339f6e82baad84c4b70ee..c266e57ff3f9a3c2668533482ba95d4ebfee090d 100644
 --- a/dist/managers/InteractionManager.js
 +++ b/dist/managers/InteractionManager.js
-@@ -81,6 +81,17 @@
+@@ -81,6 +81,17 @@ var InteractionManager = class {
  		}
  		this.syncPointerListeners(pre);
  		this.updateInteractiveLineAttributes();

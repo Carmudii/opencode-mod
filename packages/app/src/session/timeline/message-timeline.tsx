@@ -13,7 +13,6 @@ import { TextShimmer } from "@opencode/ui/text-shimmer"
 import type { BackgroundTask, MountedSession, SessionScreen } from "@opencode/plugin/gui"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { useLanguage } from "@/runtime/i18n/language"
-import { usePlatform } from "@/runtime/platform/platform"
 import { useSettings } from "@/settings/model"
 import { useServer } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -131,7 +130,6 @@ function MessageTimelineView(
   },
 ) {
   const language = useLanguage()
-  const platform = usePlatform()
   const command = useCommand()
   const pluginScoped = usePluginScoped()
   const server = useServer()
@@ -141,13 +139,7 @@ function MessageTimelineView(
   const sessionStatus = props.data.status
   const parentID = props.data.parentID
   const parentTitle = props.data.parentTitle
-
-  const childTitle = () => {
-    const title = props.data.childTitle()
-
-    return platform.platform === "web" ? title || language.t("session.tab.session") : title
-  }
-
+  const childTitle = props.data.childTitle
   const projection = props.data.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
 
@@ -291,6 +283,7 @@ function MessageTimelineView(
   const rowRenderer = createSessionTimelineRowRenderer({
     foldUserMessages: settings.general.foldUserMessages,
     sessionID: () => sessionID()!,
+    active: () => props.active !== false,
     status: sessionStatus,
     projection,
     presentation: (message) => {

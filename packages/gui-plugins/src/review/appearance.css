@@ -1,148 +1,16 @@
-.review-surface {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-
 /* Focusing a wide comment must not scroll the shared toolbar and preview behind the file tree. */
-.review-surface [data-slot="session-review-v2-preview"] {
+[data-component="session-review-v2"] [data-slot="session-review-v2-preview"] {
   overflow: clip;
 }
 
-.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-toolbar"] {
-  height: auto;
-  min-height: 48px;
-  flex-wrap: wrap;
-  padding-block: 8px;
-}
-
-.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-toolbar-group"] {
-  max-width: 100%;
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-
-.review-surface [data-slot="session-review-v2-file-header"] {
-  min-height: 36px;
-  margin: 8px 8px 0;
-  padding: 6px 12px;
-  border: 1px solid var(--v2-border-border-base);
-  border-radius: 6px 6px 0 0;
-  background: var(--v2-background-bg-layer-01);
-}
-
-.review-surface [data-slot="session-review-v2-file-title"] {
+/* Keep the native basename first and shrink the directory before it obscures the filename or change count. */
+[data-component="session-review-v2"] [data-slot="session-review-v2-file-title"] {
   overflow: hidden;
-  font-family: var(--font-family-mono);
 }
 
-.review-surface [data-slot="session-review-v2-file-name"] {
-  order: 2;
-}
-
-.review-surface [data-component="session-review-v2"] [data-slot="session-review-v2-file-path"] {
-  order: 1;
+[data-component="session-review-v2"] [data-slot="session-review-v2-file-path"] {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.review-surface [data-slot="session-review-v2-file-diff"],
-.review-surface [data-slot="session-review-v2-file-diff"]::after {
-  background: var(--v2-background-bg-layer-01);
-}
-
-.review-surface [data-slot="session-review-v2-file-diff"]::before {
-  background: linear-gradient(90deg, transparent, var(--v2-background-bg-layer-01));
-}
-
-.review-surface [data-slot="session-review-v2-diff-scroll"] {
-  margin: 0 8px 8px;
-  border: 1px solid var(--v2-border-border-base);
-  border-top: 0;
-  border-radius: 0 0 6px 6px;
-}
-
-.review-surface [data-slot="session-review-v2-sidebar-filter"] [data-component="text-input-v2"] {
-  background: var(--v2-background-bg-layer-01);
-  border: 1px solid var(--v2-border-border-base);
-  border-radius: 6px;
-}
-
-.review-surface [data-slot="file-tree-v2-row"] {
-  border-radius: 4px;
-  font-size: 13px;
-  line-height: var(--line-height-compact);
-}
-
-.review-mobile-tools {
-  display: flex;
-  justify-content: flex-end;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--v2-border-border-base);
-}
-
-.review-mobile-tools:empty {
-  display: none;
-}
-
-.review-git-trigger {
-  margin-inline: 6px;
-  flex-shrink: 0;
-}
-
-.review-empty-with-tools {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.review-empty-tools {
-  display: flex;
-  justify-content: flex-end;
-  padding: 10px 12px;
-}
-
-.review-empty-tools:empty {
-  display: none;
-}
-
-.review-file-view,
-.review-code-view,
-.review-workspace-preview {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-
-.review-code-view[hidden] {
-  display: none;
-}
-
-.review-file-view-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  flex-shrink: 0;
-}
-
-.review-file-view-toolbar [data-slot="segmented-control-v2"] {
-  width: auto;
-}
-
-.review-file-view-toolbar [data-slot="segmented-control-v2-item"] {
-  flex: 0 0 auto;
-  padding: 0 14px;
 }

@@ -38,7 +38,6 @@ import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory, workspaceDirectories } from "@/workspaces/paths"
 import { sessionHref } from "@/shell/routes/session"
 import { useToast } from "@/shell/notifications/toast"
-import { TitlebarSession } from "@/shell/titlebar/right-slot"
 import { sessionTitle } from "./title"
 import { SessionHeaderSeparator } from "./header/separator"
 import { createSessionHeaderFit } from "./header/fit"
@@ -49,17 +48,6 @@ import "./session-identity-header.css"
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
 export function SessionTitleHeader(props: ParentProps) {
-  const platform = usePlatform()
-
-  if (platform.platform === "web")
-    return (
-      <TitlebarSession>
-        <div data-session-title class="web-session-header relative min-w-0 w-full">
-          {props.children}
-        </div>
-      </TitlebarSession>
-    )
-
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}

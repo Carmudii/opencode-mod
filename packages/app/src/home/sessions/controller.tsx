@@ -627,7 +627,18 @@ export function createHomeSessionsController(
         exporter.exporting({ server, sessionID: session.id }),
       showDelete: (server: ServerConnection.Key, session: SessionInfo) => {
         beforeNavigate?.()
-        return dialog.show(() => <DeleteDialog server={server} session={session} />)
+        return dialog.show(
+          () => <DeleteDialog server={server} session={session} />,
+          () => {
+            // The menu item that opened the dialog is gone. Resolve the surviving row again because refreshes
+            // can replace it while the dialog is open; successful deletion leaves no row to focus.
+            document
+              .querySelector<HTMLButtonElement>(
+                `${HOME_ROW_SELECTOR}[data-session-id="${session.id}"] [data-component="home-session-row"]`,
+              )
+              ?.focus({ preventScroll: true })
+          },
+        )
       },
     },
     tab: {

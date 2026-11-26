@@ -1,9 +1,7 @@
 import { onCleanup, Show } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { SessionReview } from "@opencode/session-ui/session-review"
-import { createKeyed, Style, usePlugin, type MountedSession } from "@opencode/plugin/gui"
-import { GitWorkspaceButton } from "./git-toolbar"
-import appearance from "./appearance.css?inline"
+import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import type Review from "./index"
 import type { ReviewModel } from "./model"
 import { ReviewEmpty, ReviewTitle } from "./parts"
@@ -11,15 +9,11 @@ import { ReviewEmpty, ReviewTitle } from "./parts"
 /** The narrow-screen review: every changed file as one scrollable list. */
 export default function SessionMobileReview(props: { review: ReviewModel; session: MountedSession }) {
   const ctx = usePlugin<typeof Review>()
-  ctx.add(Style, appearance)
   const links = ctx.links
   const mobileDiff = ctx.stores.mobileDiff
 
   return (
-    <div class="review-surface review-mobile relative h-full overflow-hidden">
-      <div class="review-mobile-tools">
-        <GitWorkspaceButton review={props.review} />
-      </div>
+    <div class="relative h-full overflow-hidden">
       <Show when={props.review.mobileReady()}>
         <SessionReviewTab
           review={props.review}

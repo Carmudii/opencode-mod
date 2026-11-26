@@ -189,12 +189,12 @@ export function reviewExpandedDiffs(rows: readonly FileDiffInfo[], state: Review
 }
 
 /**
- * Each folder's tree label by normalized path: its entry count, `format.more` when its listing stopped early, or
- * `format.failed` when it could not load.
+ * Each folder's tree label by normalized path: its loading state, entry count, `format.more` when its listing stopped
+ * early, or `format.failed` when it could not load. A refresh keeps the loaded count and entries visible.
  */
 export function reviewFolderLabels(
   state: ReviewFolderState,
-  format: { readonly more: (count: number) => string; readonly failed: string },
+  format: { readonly more: (count: number) => string; readonly failed: string; readonly loading: string },
 ): Map<string, string> {
   if (state.status !== "active") return new Map()
 
@@ -202,7 +202,7 @@ export function reviewFolderLabels(
     [...state.folders].flatMap(([folder, item]) => {
       if (item.status === "error") return [[normalizePath(folder), format.failed] as const]
 
-      if (item.status === "loading") return []
+      if (item.status === "loading") return [[normalizePath(folder), format.loading] as const]
       const shown = item.entries.filter((entry) => !entry.more).length
       const label = item.entries.some((entry) => entry.more) ? format.more(shown) : `${shown}`
 

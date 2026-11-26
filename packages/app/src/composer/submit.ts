@@ -1,5 +1,6 @@
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionMessageUser } from "@opencode/client/promise"
+import { isInvalidRequestError } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
@@ -817,7 +818,25 @@ async function sendPrompt(
     prepare: staged ? undefined : () => (committed ??= commit()),
   }
 
-  await session.data.session.prompt(admission).catch(() => session.data.session.prompt(admission))
+  const fallbacks = new Set(request.files.filter((file) => file.fallback).map((file) => file.uri))
+  const send = async (): Promise<void> => {
+    try {
+      await session.data.session.prompt(admission)
+    } catch (error) {
+      // Attachment materialization fails before admission. Keep the same id and replace only the rejected URI.
+      const prefix = "Unable to read attachment: "
+      if (!isInvalidRequestError(error) || error.field !== "files" || !error.message.startsWith(prefix)) throw error
+      const uri = error.message.slice(prefix.length)
+      if (!fallbacks.delete(uri)) throw error
+
+      admission.files = admission.files.map((file, index) =>
+        file.uri === uri ? { ...file, ...request.files[index]?.fallback } : file,
+      )
+      return send()
+    }
+  }
+
+  await send().catch(send)
 }
 
 async function buildSubmissionRequest(session: ComposerSession, value: ComposerSubmission) {

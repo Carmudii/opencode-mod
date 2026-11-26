@@ -23,7 +23,11 @@ const git: ReviewFolderSource = {
   defaultBranch: "dev",
 }
 
-const format = { more: (count: number) => `${count} · more not shown`, failed: "Couldn't load changes" }
+const format = {
+  more: (count: number) => `${count} · more not shown`,
+  failed: "Couldn't load changes",
+  loading: "Loading",
+}
 
 function diff(file: string): FileDiffInfo {
   return { file, patch: "", additions: 0, deletions: 0, status: "added" }
@@ -179,7 +183,7 @@ describe("a folder that cannot load", () => {
       fetch("new-dir/", 3, git, 2000),
       fetch("new-dir/", 4, git, 4000),
     ])
-    expect(reviewFolderLabels(retried.state, format)).toEqual(new Map())
+    expect(reviewFolderLabels(retried.state, format)).toEqual(new Map([["new-dir", "Loading"]]))
 
     const failure = play(retried.state, failed("new-dir/", 4))
 

@@ -1,5 +1,4 @@
 import { Show } from "solid-js"
-import { createMediaQuery } from "@solid-primitives/media"
 import { createStore } from "solid-js/store"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -11,7 +10,6 @@ import type { ServerConnection } from "@/runtime/server/registry"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useCommand } from "@/shell/commands/command"
 import { useToast } from "@/shell/notifications/toast"
-import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
 import type { PromptModel } from "@/composer/state"
 import { TemporaryToggle } from "./temporary-toggle"
@@ -24,14 +22,13 @@ export function TemporaryWindowControl(props: {
   branch?: string
   model?: PromptModel
   newConversation: boolean
+  inactive?: boolean
 }) {
   const platform = usePlatform()
   const language = useLanguage()
   const command = useCommand()
   const showToast = useToast()
-  const layout = useLayout()
   const settings = useSettings()
-  const drawer = createMediaQuery("(max-width: 1279px)")
   const [state, setState] = createStore({ busy: false })
   let anchor: HTMLDivElement | undefined
 
@@ -44,9 +41,11 @@ export function TemporaryWindowControl(props: {
       worktree: props.worktree,
       branch: props.branch,
       model: props.model,
-      sidebarOpen: layout.sidebar.opened(),
-      navigation: { opened: () => drawer() && layout.mobileSidebar.opened(), open: layout.mobileSidebar.open },
       appearance: { ...settings.current.appearance },
+      general: {
+        mobileTitlebarPosition: settings.general.mobileTitlebarPosition(),
+        sidebarOrganize: settings.general.sidebarOrganize(),
+      },
       anchor,
       locale: language.locale(),
       failed: (kind, retry) => {
@@ -98,9 +97,7 @@ export function TemporaryWindowControl(props: {
               value={language.t(
                 state.busy ? "temporary.starting" : platform.temporary ? "temporary.turnOff" : "temporary.chat",
               )}
-              inactive={
-                platform.active?.() === false || (platform.parentNavigation?.opened() ?? layout.mobileSidebar.opened())
-              }
+              inactive={platform.active?.() === false || props.inactive}
             >
               <TemporaryToggle
                 label={language.t("temporary.label")}

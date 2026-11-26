@@ -1,4 +1,4 @@
-import { createMarkdownStream, type MarkdownBlock, type PatchmarkStream } from "@opencode/patchmark"
+import { createMarkdownStream, splitPendingMarker, type MarkdownBlock, type PatchmarkStream } from "@opencode/patchmark"
 import { completedProjection } from "./markdown-projection"
 
 export type Block = {
@@ -56,10 +56,13 @@ function toBlock(block: MarkdownBlock): Block {
   const mode = block.status === "settled" ? "full" : "live"
   const defs = block.defs ? `\n\n${block.defs}` : ""
   const base = mode === "live" ? (block.liveRaw ?? block.raw) : block.raw
+  // Holding before block parsing also hides literal marker lines inside open code fences. Apply the parser's
+  // pending-marker rule only to prose, after its structural interpretation is known.
+  const visible = mode === "live" && block.kind.type === "paragraph" ? splitPendingMarker(base).visible : base
 
   const item: Block = {
     raw: block.raw,
-    src: base + defs,
+    src: visible + defs,
     mode,
   }
 

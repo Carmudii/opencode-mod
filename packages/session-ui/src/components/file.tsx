@@ -1079,7 +1079,12 @@ function TextViewer<T>(props: TextFileProps<T>) {
     },
     draw: (instance, spec, forceRender) => {
       if (spec.target.kind !== "text") return
-      instance.render({ file: spec.target.file, forceRender, lineAnnotations: [], containerWrapper: viewer.container })
+      instance.render({
+        file: spec.target.file,
+        forceRender,
+        lineAnnotations: local.annotations ?? [],
+        containerWrapper: viewer.container,
+      })
     },
     isReady: (root) => {
       if (virtual()) return root.querySelector("[data-line]") != null
@@ -1253,7 +1258,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
         instance.render({
           fileDiff: spec.target.fileDiff,
           forceRender,
-          lineAnnotations: [],
+          lineAnnotations: local.annotations ?? [],
           containerWrapper: viewer.container,
         })
 
@@ -1266,7 +1271,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
         oldFile: spec.target.before,
         newFile: spec.target.after,
         forceRender,
-        lineAnnotations: [],
+        lineAnnotations: local.annotations ?? [],
         containerWrapper: viewer.container,
       })
     },

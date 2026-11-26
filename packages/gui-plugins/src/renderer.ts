@@ -10,9 +10,7 @@ import terminalRenderer from "./terminal/renderer"
 import file from "./file"
 import fileRenderer from "./file/renderer"
 import review from "./review"
-import activity from "./activity"
 import reviewRenderer from "./review/renderer"
-import activityRenderer from "./activity/renderer"
 import details from "./details"
 import detailsRenderer from "./details/renderer"
 import browser from "./browser"
@@ -45,7 +43,6 @@ export const builtins = compose({
   terminal: { ...terminal, windowEntry: eager(terminalRenderer) },
   file: { ...file, windowEntry: eager(fileRenderer) },
   review: { ...review, windowEntry: eager(reviewRenderer) },
-  activity: { ...activity, windowEntry: eager(activityRenderer) },
   details: { ...details, windowEntry: eager(detailsRenderer) },
   browser: { ...browser, windowEntry: eager(browserRenderer) },
   pairing: { ...pairing, windowEntry: eager(pairingRenderer) },

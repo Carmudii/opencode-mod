@@ -1,5 +1,5 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
-import { RGBA, TextAttributes, type MarkdownRenderable, type MouseEvent } from "@opentui/core"
+import { RGBA, TextAttributes, type MouseEvent } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type {
   SessionMessageAssistant,
@@ -15,7 +15,7 @@ import { Locale } from "../../util/locale"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
-import { createPacedText } from "../../util/paced-text"
+import { createPacedMarkdown } from "../../util/paced-markdown"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -63,13 +63,12 @@ export function ReasoningPart(props: {
     () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
   )
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
-  let markdown: MarkdownRenderable | undefined
-  const display = createPacedText({
+  const display = createPacedMarkdown({
     initial: props.initial,
     text: () => props.part.text.replace("[REDACTED]", ""),
     live: () => !isDone(),
     enabled: () => ctx.config.animations !== false && (!inMinimal() || expanded()),
-    renderable: () => markdown,
+    renderOptions: () => [thinkingSyntax(), ctx.markdownMode()],
   })
   const duration = createMemo(() => {
     const end = props.part.time?.completed ?? props.message.time.completed
@@ -110,7 +109,7 @@ export function ReasoningPart(props: {
               paddingLeft={inMinimal() ? 3 : 1}
             >
               <markdown
-                ref={(node) => (markdown = node)}
+                ref={display.ref}
                 syntaxStyle={thinkingSyntax()}
                 content={display.shown().trim()}
                 streaming={display.streaming()}
@@ -191,20 +190,19 @@ export function TextPart(props: {
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
-  let markdown: MarkdownRenderable | undefined
-  const display = createPacedText({
+  const display = createPacedMarkdown({
     initial: props.initial,
     text: () => props.part.text,
     live: () => props.message.time.completed === undefined,
     enabled: () => ctx.config.animations !== false,
-    renderable: () => markdown,
+    renderOptions: () => [syntax(), plugins.markdown(), ctx.markdownMode()],
   })
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} paddingRight={2} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
-          ref={(node) => (markdown = node)}
+          ref={display.ref}
           syntaxStyle={syntax()}
           renderNode={plugins.markdown()}
           content={display.shown().trim()}

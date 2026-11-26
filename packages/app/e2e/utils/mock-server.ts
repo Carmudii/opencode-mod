@@ -100,11 +100,17 @@ export interface MockServerConfig {
   branches?: (input: { directory: string; search?: string; limit?: number }) => string[] | Promise<string[]>
   // Initializes the mock project's VCS; without a handler this mutation answers 501.
   onVcsInit?: (input: { directory: string; provider?: string }) => void
-  // `directory` is the requested `location[directory]`, such as an untracked folder the review opened.
+  // `directory` is the requested `location[directory]`; `folder` scopes an untracked listing within it.
   /** `context` is the patch's lines of context, sent when the review asks for a large file's full patch. */
   vcsDiff?:
     | unknown[]
-    | ((input: { mode?: string; path?: string; context?: number; directory: string }) => unknown[] | Promise<unknown[]>)
+    | ((input: {
+        mode?: string
+        path?: string
+        folder?: string
+        context?: number
+        directory: string
+      }) => unknown[] | Promise<unknown[]>)
   sessionDiff?: (input: { sessionID: string; context?: number }) => unknown[]
   // Benchmark latency only. Tests hold message pages with `beforeMessagesResponse`.
   messageDelay?: number
@@ -1113,6 +1119,7 @@ function mockHandlers(
               ? await config.vcsDiff({
                   mode: ctx.query.mode,
                   path: ctx.query.path,
+                  folder: ctx.query["experimental.folder"],
                   context: ctx.query.context,
                   directory: requestDirectory(config, ctx.request),
                 })

@@ -31,8 +31,6 @@ import {
   type SessionScreen,
 } from "@opencode/plugin/gui"
 import { FileTree, OpenInApp } from "@opencode/plugin/gui/file"
-import { GitWorkspaceButton } from "./git-toolbar"
-import { ReviewFileView } from "./preview"
 import appearance from "./appearance.css?inline"
 import type Review from "./index"
 import {
@@ -73,7 +71,6 @@ type ReviewPanelProps = {
   /** The session screen, whose workspace the panel reads files from. */
   screen: SessionScreen
   title?: JSX.Element
-  actions?: JSX.Element
   empty?: JSX.Element
   /** Renderable diffs and their change kinds, computed once by the review model. */
   diffs: FileDiffInfo[]
@@ -84,8 +81,6 @@ type ReviewPanelProps = {
   diffVersion?: number
   /** Loads the full patch of a previewed file whose listed patch has no hunks. */
   detail: ReviewModel["detail"]
-  workspacePreview?: boolean
-  workspaceRoot?: string
   readFile: ReviewModel["readFile"]
   activeFile?: string
   onSelectFile: (path: string) => void
@@ -117,7 +112,6 @@ export default function ReviewPanelContent(props: {
       session={props.session}
       screen={props.review.screen}
       title={<ReviewTitle review={props.review} />}
-      actions={<GitWorkspaceButton review={props.review} />}
       empty={<ReviewPanelEmpty review={props.review} />}
       diffs={props.review.renderable()}
       kinds={props.review.kinds()}
@@ -125,8 +119,6 @@ export default function ReviewPanelContent(props: {
       status={props.review.diff().status}
       diffVersion={props.review.diffVersion()}
       detail={props.review.detail}
-      workspacePreview
-      workspaceRoot={props.review.workspaceRoot()}
       readFile={props.review.readFile}
       activeFile={props.review.activeFile()}
       onSelectFile={props.review.focusFile}
@@ -328,96 +320,71 @@ export function ReviewPanel(props: ReviewPanelProps) {
   }
 
   return (
-    <div class="review-surface">
-      <SessionReviewV2
-        title={props.title}
-        stats={<DiffChanges changes={diffs()} />}
-        empty={props.empty}
-        sidebarOpen={props.state.sidebar.opened()}
-        sidebarToggle={
-          <SessionReviewV2SidebarToggle opened={props.state.sidebar.opened()} onToggle={props.state.sidebar.toggle} />
-        }
-        toolbarAction={
-          <>
-            {props.actions}
-            {openInButton()}
-          </>
-        }
-        sidebar={
-          // Always mounted: the sidebar header hosts the changes-mode dropdown,
-          // which must stay reachable when the current mode has zero diffs.
-          <ReviewPanelSidebar
-            screen={props.screen}
-            session={props.session}
-            title={props.title}
-            state={props.state}
-            status={props.status}
-            onSelectFile={props.onSelectFile}
-            diffs={diffs()}
-            filteredFiles={filteredFiles()}
-            searching={searching()}
-            kinds={treeKinds()}
-            folderLabels={props.folderLabels}
-            activeDiff={activeDiff()}
-            // Without diffs, the preview has no header while the tree is open.
-            actions={
-              diffs().length === 0 ? (
-                <>
-                  {props.actions}
-                  {openInButton()}
-                </>
-              ) : undefined
-            }
-          />
-        }
-        activeFile={activeDiff()}
-        files={navigationFiles()}
-        onSelectFile={props.onSelectFile}
-        diffStyle={props.diffStyle}
-        onDiffStyleChange={props.onDiffStyleChange}
-        expandMode={props.state.expandMode()}
-        onExpandModeChange={props.state.setExpandMode}
-        hasDiffs={diffs().length > 0}
-        preview={
-          // Key on the file path, not the diff object identity, so refreshed diff data
-          // updates the mounted preview instead of remounting the whole viewer.
-          <Show when={activeDiff()} keyed>
-            {(file) => (
-              <Show when={activeItem()}>
-                {(diff) => (
-                  <ReviewFileView
-                    screen={props.screen}
-                    session={props.session}
-                    path={file}
-                    revision={props.diffVersion}
-                    workspace={props.workspacePreview}
-                    root={props.workspaceRoot}
-                    deleted={diff().status === "deleted"}
-                    focusedComment={props.focusedComment?.file === file ? props.focusedComment : undefined}
-                  >
-                    <SessionReviewFilePreviewV2
-                      file={file}
-                      diff={diff()}
-                      placeholder={placeholder()}
-                      diffStyle={props.diffStyle}
-                      expandMode={props.state.expandMode()}
-                      readFile={props.readFile}
-                      onLineComment={props.onLineComment}
-                      onLineCommentUpdate={props.onLineCommentUpdate}
-                      onLineCommentDelete={props.onLineCommentDelete}
-                      lineCommentActions={props.lineCommentActions}
-                      comments={props.comments}
-                      focusedComment={props.focusedComment}
-                      onFocusedCommentChange={props.onFocusedCommentChange}
-                    />
-                  </ReviewFileView>
-                )}
-              </Show>
-            )}
-          </Show>
-        }
-      />
-    </div>
+    <SessionReviewV2
+      title={props.title}
+      stats={<DiffChanges changes={diffs()} />}
+      empty={props.empty}
+      sidebarOpen={props.state.sidebar.opened()}
+      sidebarToggle={
+        <SessionReviewV2SidebarToggle opened={props.state.sidebar.opened()} onToggle={props.state.sidebar.toggle} />
+      }
+      toolbarAction={openInButton()}
+      sidebar={
+        // Always mounted: the sidebar header hosts the changes-mode dropdown,
+        // which must stay reachable when the current mode has zero diffs.
+        <ReviewPanelSidebar
+          screen={props.screen}
+          session={props.session}
+          title={props.title}
+          state={props.state}
+          status={props.status}
+          onSelectFile={props.onSelectFile}
+          diffs={diffs()}
+          filteredFiles={filteredFiles()}
+          searching={searching()}
+          kinds={treeKinds()}
+          folderLabels={props.folderLabels}
+          activeDiff={activeDiff()}
+          // Without diffs, the preview has no header while the tree is open.
+          actions={diffs().length === 0 ? openInButton() : undefined}
+        />
+      }
+      activeFile={activeDiff()}
+      files={navigationFiles()}
+      onSelectFile={props.onSelectFile}
+      diffStyle={props.diffStyle}
+      onDiffStyleChange={props.onDiffStyleChange}
+      expandMode={props.state.expandMode()}
+      onExpandModeChange={props.state.setExpandMode}
+      hasDiffs={diffs().length > 0}
+      preview={
+        // Key on the file path, not the diff object identity, so refreshed diff data
+        // updates the mounted preview instead of remounting the whole viewer.
+        <Show when={activeDiff()} keyed>
+          {(file) => (
+            <Show when={activeItem()}>
+              {(diff) => (
+                <SessionReviewFilePreviewV2
+                  file={file}
+                  diff={diff()}
+                  placeholder={placeholder()}
+                  diffStyle={props.diffStyle}
+                  expandMode={props.state.expandMode()}
+                  readFile={props.readFile}
+                  onLineComment={props.onLineComment}
+                  onLineCommentUpdate={props.onLineCommentUpdate}
+                  onLineCommentDelete={props.onLineCommentDelete}
+                  lineCommentActions={props.lineCommentActions}
+                  comments={props.comments}
+                  focusedComment={props.focusedComment}
+                  onFocusedCommentChange={props.onFocusedCommentChange}
+                />
+              )}
+            </Show>
+          )}
+        </Show>
+      }
+    />
   )
 }
 
