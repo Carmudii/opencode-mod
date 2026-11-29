@@ -16,12 +16,14 @@ import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCa
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { type CommentAnchor } from "./inspector-canvas"
+import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
+import { liveHierarchy } from "./live-hierarchy"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import { ReviewTarget } from "./review"
-import { elementLocator, matchingElement, type Component } from "./review-evidence"
+import { elementLocator, matchingElement, type Component, type ElementLocator } from "./review-evidence"
 import type { Detail, Mode, SimulatorResume } from "./resume"
 import System from "./system"
 import css from "./panel.css?inline"
@@ -65,6 +67,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     previous && index !== undefined ? { capture: previous, element: previous.shot.elements[index], index } : undefined,
   )
   const [hover, setHover] = createSignal<number>()
+  const [nativeSelection, selectNative] = createSignal(resume.layerSelection)
   const [anchor, setAnchor] = createSignal<CommentAnchor>()
   const [frozen, freeze] = createSignal<SceneCapture>()
   const [attached, setAttached] = createSignal(false)
@@ -105,6 +108,29 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return stored.udid ? devices().find((item) => item.udid === stored.udid) : devices()[0]
   })
   const deviceId = createMemo(() => device()?.udid)
+  let watchSeed: { capture: SceneCapture; index?: number; sessionID: string; scene: number } | undefined
+  const live = liveHierarchy(
+    () => {
+      const udid = deviceId()
+      if (watching() && panel.visible() && visible() && udid)
+        return { api: api(), sessionID: props.session.id, udid, scene: scene() }
+    },
+    (key) => {
+      const seed = watchSeed
+      watchSeed = undefined
+      if (seed?.capture.udid === key.udid && seed.sessionID === key.sessionID && seed.scene === key.scene) return seed
+    },
+  )
+  const liveElement = createMemo(() => {
+    const index = live.selected()
+    return index === undefined ? undefined : live.tree()?.elements[index]
+  })
+  const liveNotice = createMemo(() => {
+    if (!watching()) return
+    if (live.unavailable()) return ctx.t(live.tree() ? "liveTreeStale" : "liveTreeUnavailable")
+    if (live.checking()) return ctx.t("liveTreeUpdating")
+  })
+  let captureSelection: { udid: string; scene: number; locator: ElementLocator } | undefined
 
   const bundleId = createMemo(() => {
     const udid = deviceId()
@@ -233,12 +259,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   })
 
   createKeyed(
-    () =>
-      detail() === "quick" && panel.visible() && visible() && !frame.loading && !frame.error && !frozen() && current(),
-    (capture) => {
-      if (capture.detail === "quick" && capture.revision === revision() && isFlatApplication(capture.shot))
-        setDetail("full")
+    () => {
+      if (detail() !== "quick" || !panel.visible() || !visible() || frame.loading || frame.error || frozen()) return
+      const shot = current()
+      if (shot?.detail !== "quick" || shot.revision !== revision()) return
+      return isFlatApplication(shot.shot) || (view3D() && (!bundleId() || !!layers.error))
     },
+    () => setDetail("full"),
   )
 
   const rows = createMemo(() => {
@@ -246,17 +273,19 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     return view3D() && shot ? debuggerRows(shot) : []
   })
+  const nativeIndex = createMemo(() => {
+    const now = current()
+    const saved = nativeSelection()
+    if (now?.native && saved?.udid === now.udid && saved.scene === now.scene) return relocateLayer(saved.target, now)
+  })
   const selection = createMemo(() => {
     const now = current()
     const before = picked()
 
     if (now?.native && now !== before?.capture) {
-      const target = resume.layerSelection
-
-      if (!target || target.udid !== now.udid || target.scene !== now.scene) return
-      const index = relocateLayer(target.target, now)
-
-      return index === undefined ? undefined : { capture: now, index, element: now.shot.elements[index] }
+      const index = nativeIndex()
+      const element = index === undefined ? undefined : now.shot.elements[index]
+      return element && { capture: now, index, element }
     }
     if (!now || !before || now.udid !== before.capture.udid || now.scene !== before.capture.scene) return
     if (now === before.capture) return before
@@ -266,10 +295,50 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const index = matchingElement(now.shot, elementLocator(before.capture.shot, before.element))
     if (index !== undefined) return { capture: now, index, element: now.shot.elements[index] }
   })
+  const metadataRow = createMemo(() => {
+    const capture = current()
+    const index = nativeIndex()
+    if (!capture?.native || index === undefined || capture.shot.elements[index]) return
+    const layer = capture.native.layers[index]
+    const view = selectedLayer(capture, index)
+    if (view?.kind === "sdk") return { capture, index, layer, view }
+  })
+  const selectedIndex = () => selection()?.index ?? metadataRow()?.index
+  const properties = createMemo(() => {
+    const metadata = metadataRow()
+    if (metadata)
+      return {
+        capture: metadata.capture,
+        index: metadata.index,
+        title: metadata.layer.label || metadata.layer.identifier || metadata.layer.className,
+        identifier: metadata.layer.identifier ?? "",
+        target: { viewHierarchy: metadata.view },
+      }
+    const row = selection()
+    if (!row) return
+    return {
+      capture: row.capture,
+      index: row.index,
+      title: title(row),
+      identifier: row.element.identifier,
+      target: {
+        element: row.element,
+        viewHierarchy: view3D() && row.index !== undefined ? selectedLayer(row.capture, row.index) : undefined,
+      },
+    }
+  })
 
   createKeyed(
     () => !frame.loading && !frame.error && !frozen() && current(),
     (now) => {
+      if (captureSelection && !now.native) {
+        const request = captureSelection
+        captureSelection = undefined
+        if (now.udid === request.udid && now.scene === request.scene) {
+          const index = matchingElement(now.shot, request.locator)
+          if (index !== undefined) rememberSelection(now, index)
+        }
+      }
       const before = picked()
       if (before?.index === undefined || before.capture === now || before.capture.native || now.native) return
       const index = selection()?.index
@@ -286,8 +355,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   )
 
   function clearSelection() {
+    captureSelection = undefined
     resume.selection = undefined
     resume.layerSelection = undefined
+    selectNative(undefined)
     select(undefined)
     setHover(undefined)
     setLayout(undefined)
@@ -311,12 +382,20 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   function toggleLive() {
     if (frozen()) return
     const watch = !watching()
+    const tree = live.tree()
+    const element = liveElement()
+    const paired = watch ? current() : undefined
+    const index = selection()?.index
     batch(() => {
       clearSelection()
       setView3D(false)
       setDetail("quick")
       // A capture after watching needs a new screenshot and hierarchy from the same observation.
       changeScene((value) => value + 1)
+      watchSeed =
+        paired && !paired.native ? { capture: paired, index, scene: scene(), sessionID: props.session.id } : undefined
+      if (!watch && tree && element && !live.unavailable() && !live.checking())
+        captureSelection = { udid: tree.udid, scene: scene(), locator: elementLocator(tree, element) }
       livePreference().set({ enabled: watch })
     })
   }
@@ -358,19 +437,19 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
   function rememberSelection(shot: SceneCapture, index: number) {
     const element = shot.shot.elements[index]
-    select({ capture: shot, element, index })
+    select(element ? { capture: shot, element, index } : undefined)
     const native = shot.native && selectedLayer(shot, index)
     resume.layerSelection = native ? { udid: shot.udid, scene: shot.scene, target: native } : undefined
-    resume.selection = native
-      ? undefined
-      : { udid: shot.udid, scene: shot.scene, ...elementLocator(shot.shot, element) }
+    selectNative(resume.layerSelection)
+    resume.selection =
+      native || !element ? undefined : { udid: shot.udid, scene: shot.scene, ...elementLocator(shot.shot, element) }
   }
 
   function pick(index: number) {
     const shot = current()
     const element = shot?.shot.elements[index]
-    if (!shot || !element) return
-    if (selection()?.index !== index || picked()?.capture !== shot) {
+    if (!shot || (!element && !shot.native?.layers[index])) return
+    if (selectedIndex() !== index || (selection()?.capture ?? metadataRow()?.capture) !== shot) {
       setAnchor(undefined)
       setAttached(false)
       setLayout(undefined)
@@ -675,16 +754,25 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               </Button>
             </div>
           </Show>
+          <Show when={side() !== "properties" && liveNotice()}>
+            {(message) => (
+              <p class="sim-empty" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
           <Show
-            when={current()}
+            when={watching() ? live.tree()?.elements : (current()?.native?.navigator ?? current()?.shot.elements)}
             fallback={
               <Show
-                when={inspect() && !watching() && (list.loading || frame.loading) && !pending()}
+                when={
+                  inspect() &&
+                  !pending() &&
+                  (watching() ? deviceId() && !live.unavailable() : list.loading || frame.loading)
+                }
                 fallback={
-                  <Show when={!pending()}>
-                    <p class="sim-empty">
-                      {ctx.t(watching() ? "watchHierarchy" : inspect() ? "noElements" : "inspectHierarchy")}
-                    </p>
+                  <Show when={!pending() && !watching()}>
+                    <p class="sim-empty">{ctx.t(inspect() ? "noElements" : "inspectHierarchy")}</p>
                   </Show>
                 }
               >
@@ -692,13 +780,19 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               </Show>
             }
           >
-            {(f) => (
+            {(elements) => (
               <Hierarchy
-                elements={f().shot.elements}
-                selected={selection()?.index}
-                onSelect={pick}
-                onHover={setHover}
-                onFocusElement={setHover}
+                elements={elements()}
+                live={watching()}
+                native={!!current()?.native}
+                selected={watching() ? live.selected() : selectedIndex()}
+                onSelect={(index) => {
+                  if (!watching()) return pick(index)
+                  live.select(index)
+                  if (side() === "hierarchy") closeSide()
+                }}
+                onHover={watching() ? undefined : setHover}
+                onFocusElement={watching() ? undefined : setHover}
               />
             )}
           </Show>
@@ -742,9 +836,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             </Show>
             <Show when={current()?.native}>
               {(data) => (
-                <Show when={data().scene.truncated || data().scene.nodes.length > data().layers.length}>
+                <Show
+                  when={data().scene.truncated || data().scene.nodes.length > (current()?.shot.elements.length ?? 0)}
+                >
                   <p class="sim-inline-status" role="status">
-                    {ctx.t("capturedLayers", { shown: data().layers.length, captured: data().scene.nodes.length })}
+                    {ctx.t("capturedLayers", {
+                      shown: current()?.shot.elements.length ?? 0,
+                      captured: data().scene.nodes.length,
+                    })}
                     <Show when={data().scene.truncated}> {ctx.t("partialLayers")}</Show>
                   </p>
                 </Show>
@@ -841,7 +940,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         width={capture.shot.width}
                         height={capture.shot.height}
                         reference={capture.native ? undefined : capture.shot.image}
-                        selected={selection()?.index}
+                        selected={selectedIndex()}
                         onSelect={pick}
                         onComment={startComment}
                       />
@@ -868,68 +967,94 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           aria-label={ctx.t("attributePane")}
         >
           <h2 class="sim-pane-heading">{ctx.t("attributePane")}</h2>
+          <Show when={side() === "properties" && liveNotice()}>
+            {(message) => (
+              <p class="sim-empty" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
           <Show
-            keyed
-            when={selection()}
+            when={watching()}
             fallback={
               <Show
-                when={inspect() && !watching() && !current() && (list.loading || frame.loading) && !pending()}
-                fallback={<p class="sim-empty">{ctx.t(watching() ? "watchProperties" : "selectElement")}</p>}
+                keyed
+                when={properties()}
+                fallback={
+                  <Show
+                    when={inspect() && !watching() && !current() && (list.loading || frame.loading) && !pending()}
+                    fallback={<p class="sim-empty">{ctx.t("selectElement")}</p>}
+                  >
+                    <SimulatorLoading kind="properties" label={ctx.t("readingProperties")} />
+                  </Show>
+                }
               >
-                <SimulatorLoading kind="properties" label={ctx.t("readingProperties")} />
+                {(row) => {
+                  return (
+                    <>
+                      <div class="sim-selection">
+                        <div>
+                          <h3 dir="auto">{row.title}</h3>
+                          <Show when={row.identifier && row.identifier !== row.title}>
+                            <code dir="ltr">{row.identifier}</code>
+                          </Show>
+                        </div>
+                        <IconButton
+                          variant="ghost"
+                          aria-label={ctx.t("commentElement")}
+                          title={ctx.t("commentElement")}
+                          icon={<ctx.ui.Icon name="comment" />}
+                          onClick={(event) => {
+                            const trigger = event.currentTarget
+                            const box = trigger.getBoundingClientRect()
+                            freeze(row.capture)
+                            setAnchor({ trigger, x: box.left, y: box.bottom })
+                          }}
+                        />
+                      </div>
+                      <ReviewTarget
+                        {...props}
+                        {...row.target}
+                        shot={row.capture.shot}
+                        udid={row.capture.udid}
+                        capturedAt={row.capture.at}
+                        identifier={row.identifier}
+                        isolatedTexture={(() => {
+                          const texture =
+                            row.index === undefined ? undefined : row.capture.native?.layers[row.index]?.texture
+
+                          return texture?.kind === "isolated" ? texture.image : undefined
+                        })()}
+                        title={row.title}
+                        onLayout={setLayout}
+                        pending={pendingNotes()}
+                        commentAt={anchor()}
+                        onCommentClose={closeComment}
+                        onCommentOpenChange={(open) => freeze(open ? row.capture : undefined)}
+                      />
+                    </>
+                  )
+                }}
               </Show>
             }
           >
-            {(row) => {
-              const element = row.element
-              return (
+            <Show when={liveElement()} fallback={<p class="sim-empty">{ctx.t("watchProperties")}</p>}>
+              {(element) => (
                 <>
                   <div class="sim-selection">
-                    <div>
-                      <h3 dir="auto">{title(row)}</h3>
-                      <Show when={element.identifier && element.label && element.identifier !== element.label}>
-                        <code dir="ltr">{element.identifier}</code>
-                      </Show>
-                    </div>
-                    <IconButton
-                      variant="ghost"
-                      aria-label={ctx.t("commentElement")}
-                      title={ctx.t("commentElement")}
-                      icon={<ctx.ui.Icon name="comment" />}
-                      onClick={(event) => {
-                        const trigger = event.currentTarget
-                        const box = trigger.getBoundingClientRect()
-                        freeze(row.capture)
-                        setAnchor({ trigger, x: box.left, y: box.bottom })
-                      }}
-                    />
+                    <h3 dir="auto">{element().label || element().identifier || element().role || ctx.t("element")}</h3>
                   </div>
-                  <ReviewTarget
-                    {...props}
-                    element={element}
-                    shot={row.capture.shot}
-                    udid={row.capture.udid}
-                    capturedAt={row.capture.at}
-                    identifier={element.identifier}
-                    viewHierarchy={
-                      view3D() && row.index !== undefined ? selectedLayer(row.capture, row.index) : undefined
-                    }
-                    isolatedTexture={(() => {
-                      const texture =
-                        row.index === undefined ? undefined : row.capture.native?.layers[row.index]?.texture
-
-                      return texture?.kind === "isolated" ? texture.image : undefined
-                    })()}
-                    title={title(row)}
-                    onLayout={setLayout}
-                    pending={pendingNotes()}
-                    commentAt={anchor()}
-                    onCommentClose={closeComment}
-                    onCommentOpenChange={(open) => freeze(open ? row.capture : undefined)}
+                  <InspectorDetails
+                    element={element()}
+                    udid={deviceId()!}
+                    capturedAt={live.tree()?.capturedAt}
+                    modifiers={[]}
+                    constraints={[]}
+                    comments={[]}
                   />
                 </>
-              )
-            }}
+              )}
+            </Show>
           </Show>
         </aside>
       </div>

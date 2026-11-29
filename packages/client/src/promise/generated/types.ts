@@ -341,7 +341,7 @@ export type IosReviewViewHierarchy =
       siblingCount?: number
       parentPath?: Array<number>
       coordinateSpace: "screen-points"
-      frame: { x: number; y: number; width: number; height: number }
+      frame?: { x: number; y: number; width: number; height: number }
       capturedAt: string
       runtime?: string
       kind: "sdk"
@@ -4989,7 +4989,7 @@ export type ExperimentalIosReviewSubmitInput = {
           readonly siblingCount?: number
           readonly parentPath?: ReadonlyArray<number>
           readonly coordinateSpace: "screen-points"
-          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+          readonly frame?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
           readonly capturedAt: string
           readonly runtime?: string
           readonly kind: "sdk"
@@ -5099,6 +5099,32 @@ export type ExperimentalIosReviewMutateInput = {
 export type ExperimentalIosReviewMutateOutput = { comments: Array<IosReviewComment> }
 
 export type ExperimentalIosSimulatorDevicesOutput = { devices: Array<{ udid: string; name: string }> }
+
+export type ExperimentalIosSimulatorLiveHierarchyInput = { readonly udid: string; readonly after?: string | undefined }
+
+export type ExperimentalIosSimulatorLiveHierarchyOutput =
+  | {
+      kind: "hierarchy"
+      udid: string
+      cursor: string
+      capturedAt: string
+      width: number
+      height: number
+      hierarchyKind: "accessibility"
+      elements: Array<{
+        label: string
+        identifier: string
+        role: string
+        attributes?: { [x: string]: string }
+        path?: Array<number>
+        ancestors?: Array<{ label: string; identifier: string; role: string; path: Array<number> }>
+        x: number
+        y: number
+        width: number
+        height: number
+      }>
+    }
+  | { kind: "idle"; udid: string; cursor: string }
 
 export type ExperimentalIosSimulatorLiveFrameInput = {
   readonly udid: string

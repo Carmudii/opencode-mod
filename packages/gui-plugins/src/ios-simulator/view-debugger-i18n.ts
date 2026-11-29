@@ -18,7 +18,6 @@ export default {
   vdNoQuad: "No projected geometry",
   vdEmpty: "No views in this slice",
   vdLimitedTextures: "Additional views shown as bounds",
-  vdLimited: "Showing a limited set of layers",
   vdBounds: "Screen reference and view bounds",
   vdViewBounds: "View bounds",
   vdOrigin: "Origin",
@@ -27,5 +26,5 @@ export default {
   vdHiddenLayer: "Hidden view",
   vdTextures: "Captured view contents",
   vdHelp:
-    "Drag to orbit, Shift-drag to pan. Use Up and Down to select, Alt-arrows to orbit, Shift-arrows to pan, and Shift+F10 to review. Double-click a view to focus its subtree.",
+    "Drag to orbit, Shift-drag to pan. Scroll to zoom at the pointer. Alt-click to select the next overlapping layer. Use Up and Down to select, Alt-arrows to orbit, Shift-arrows to pan, and Shift+F10 to review. Double-click a view to focus its subtree.",
 }

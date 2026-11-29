@@ -47,6 +47,14 @@ test("a layer note keeps a single measured view and omits textures, siblings and
   })
   const card = { type: "note", origin: "ios-simulator", href: context.id, subject, comment: "Review this layer" }
   expect(IosReview.composerDraft(card)?.viewHierarchy).toEqual(view)
+  const localOnly = IosReview.selectedView({ ...view, quad: undefined, frame: undefined })
+  expect(localOnly).toMatchObject({ instanceId: "selected", localBounds: view.localBounds, parentPath: [0] })
+  expect(localOnly).not.toHaveProperty("frame")
+  expect(localOnly).not.toHaveProperty("quad")
+  const unframedAX = { ...context, viewHierarchy: { ...localOnly, kind: "accessibility", hierarchyKind: "full" } }
+  expect(
+    IosReview.composerDraft({ ...card, subject: subject.split("\n")[0] + "\n" + JSON.stringify(unframedAX) }),
+  ).toBeUndefined()
   const saved = IosReview.selectedView(view)
   view.path[1] = 3
   view.frame.width = 20

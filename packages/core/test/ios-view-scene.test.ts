@@ -1,5 +1,7 @@
 import { test, expect } from "bun:test"
+import { createHash } from "node:crypto"
 import { decodeViewScene, selectedViewLayer, mapRuntimeExport } from "../src/ios-simulator-source"
+import { readSceneNodes } from "../src/ios-simulator-scene"
 import { tmpdir } from "./fixture/tmpdir"
 
 const identity = {
@@ -19,7 +21,7 @@ const root = {
   hidden: false,
   alpha: 1,
   clipsToBounds: false,
-  texture: { kind: "unavailable", reason: "empty" },
+  texture: { kind: "unavailable" as const, reason: "empty" },
 }
 const children = Array.from({ length: 17 }, (_, i) => ({
   ...root,
@@ -31,6 +33,52 @@ const children = Array.from({ length: 17 }, (_, i) => ({
 }))
 const capture = { ...identity, screen: { width: 400, height: 800 }, nodes: [root, ...children], truncated: false }
 const select = { ...identity, udid: "test", nativePath: "0", nativeInstanceId: "root" }
+
+test("an immutable paged receipt preserves native order, total count and links across page boundaries", async () => {
+  const nonce = crypto.randomUUID()
+  const rows = [
+    root,
+    ...Array.from({ length: 700 }, (_, index) => ({
+      ...children[0],
+      path: [0, index],
+      instanceId: "wide-" + index,
+      siblingIndex: index,
+    })),
+  ]
+  const pages = Array.from({ length: Math.ceil(rows.length / 128) }, (_, index) =>
+    Buffer.from(JSON.stringify({ index, nonce, nodes: rows.slice(index * 128, index * 128 + 128) })),
+  )
+  const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex")
+  const receipt = {
+    ...identity,
+    nonce,
+    truncated: false,
+    omittedSubtrees: 0,
+    pageCount: pages.length,
+    nodeCount: rows.length,
+    pageDigests: pages.map(digest),
+  }
+  const read = (input: Record<string, unknown>, bytes = pages, signal = new AbortController().signal) =>
+    readSceneNodes(input, async (i) => bytes[i]!, signal)
+  const nodes = await read(receipt)
+  expect(decodeViewScene({ ...capture, nodes }).nodes).toEqual(rows)
+  for (const invalid of [
+    { ...receipt, nodeCount: rows.length - 1 },
+    { ...receipt, pageCount: 2000 },
+    { ...receipt, nodeCount: 65537 },
+    { ...receipt, nodes: [root] },
+    { ...receipt, truncated: true },
+  ]) {
+    await expect(read(invalid)).rejects.toThrow()
+  }
+  const other = Buffer.from(JSON.stringify({ nonce: crypto.randomUUID(), index: 0, nodes: rows.slice(0, 128) }))
+  await expect(read(receipt, [other, ...pages.slice(1)])).rejects.toThrow(/digest/)
+  await expect(
+    read({ ...receipt, pageDigests: [digest(other), ...receipt.pageDigests.slice(1)] }, [other, ...pages.slice(1)]),
+  ).rejects.toThrow(/identity/)
+  await expect(read(receipt, pages, AbortSignal.abort())).rejects.toThrow()
+  expect(await read({ nodes: [root], truncated: true })).toEqual([root])
+})
 
 test("native selection preserves exact identity, bounds relatives and strips textures", () => {
   const scene = decodeViewScene(capture)

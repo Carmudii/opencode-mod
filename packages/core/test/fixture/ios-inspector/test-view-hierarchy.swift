@@ -1,6 +1,7 @@
 // Run on the host with the instrumented checkout fixture in the foreground:
 // swift test-view-hierarchy.swift APP_DATA_CONTAINER [--limit | --disabled | --background]
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 
@@ -39,7 +40,9 @@ struct Reply: Decodable {
     let version: Int
     let nonce, sessionId: UUID
     let bundleId, buildId, capturedAt: String
-    let nodes: [Layer]?
+    var nodes: [Layer]?
+    let pageCount, nodeCount: Int?
+    let pageDigests: [String]?
     let screen: Screen?
     let truncated: Bool?
     let omittedSubtrees: Int?
@@ -59,6 +62,7 @@ func capture(_ directory: URL, _ initial: Export, textures: Bool = true, build: 
     request["buildId"] = build ?? initial.build.id
     request["expiresAt"] = Date().timeIntervalSince1970 + expiry
     request["includeTextures"] = textures
+    request["paged"] = true
     try JSONSerialization.data(withJSONObject: request).write(to: slot.appendingPathComponent("input.json"), options: .atomic)
     try Data().write(to: slot.appendingPathComponent("pending"))
     try JSONSerialization.data(withJSONObject: trigger).write(to: directory.appendingPathComponent("request.json"), options: .atomic)
@@ -68,10 +72,26 @@ func capture(_ directory: URL, _ initial: Export, textures: Bool = true, build: 
         if fm.fileExists(atPath: file.path) {
             let data = try Data(contentsOf: file)
             try check(data.count <= 4 * 1024 * 1024, "reply exceeded byte budget")
-            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            var reply = try JSONDecoder().decode(Reply.self, from: data)
             try check(reply.version == 3 && reply.nonce == nonce && reply.sessionId == initial.refresh.sessionId &&
                       reply.bundleId == initial.bundleId && reply.buildId == (build ?? initial.build.id) &&
                       !reply.capturedAt.isEmpty, "receipt identity")
+            if let count = reply.pageCount, let hashes = reply.pageDigests {
+                struct Page: Decodable { let nonce: UUID; let index: Int; let nodes: [Layer] }
+                try check((1...1024).contains(count) && hashes.count == count && reply.nodes == nil, "page manifest")
+                var nodes = [Layer]()
+                for index in 0..<count {
+                    let data = try Data(contentsOf: slot.appendingPathComponent("nodes-\(index).json"))
+                    let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    let page = try JSONDecoder().decode(Page.self, from: data)
+                    try check(hash == hashes[index] && data.count <= 2 * 1024 * 1024 &&
+                              page.nonce == nonce && page.index == index && (1...128).contains(page.nodes.count),
+                              "immutable page identity or bounds")
+                    nodes.append(contentsOf: page.nodes)
+                }
+                try check(nodes.count == reply.nodeCount, "capture completeness")
+                reply.nodes = nodes
+            }
             return reply
         }
         Thread.sleep(forTimeInterval: 0.05)
@@ -123,10 +143,39 @@ func verify(_ dir: URL, _ initial: Export, mode: String?) throws {
     guard let reply = try capture(dir, initial), let nodes = reply.nodes, let screen = reply.screen else {
         throw Failure(description: "native geometry missing")
     }
-    try check(reply.error == nil && nodes.count <= 512 && screen.width > 0 && screen.height > 0, "bounded scene")
+    try check(reply.error == nil && !nodes.isEmpty && screen.width > 0 && screen.height > 0, "scene and screen")
     if mode == "--limit" {
-        try check(nodes.count == 512 && reply.truncated == true && (reply.omittedSubtrees ?? 0) > 0, "truncation evidence")
-        print("Verified 512-node limit and counted omitted subtrees.")
+        print("Observed \(nodes.count) views, maximum path depth \(nodes.map { $0.path.count }.max() ?? 0), \(reply.omittedSubtrees ?? -1) omitted subtrees.")
+        try check(reply.truncated == false && reply.omittedSubtrees == 0 && nodes.count > 6144,
+                  "The complete 6,144-leaf scene was cut off.")
+        struct Graph: Decodable {
+            struct View: Decodable { let instanceId, className: String; let path: [Int] }
+            let nodes: [View]
+        }
+        let graph = try JSONDecoder().decode(Graph.self, from: Data(contentsOf: dir.appendingPathComponent("v1.json")))
+        try check(graph.nodes.count == nodes.count && zip(graph.nodes, nodes).allSatisfy { original, captured in
+            original.instanceId == captured.instanceId && original.path == captured.path && original.className == captured.className
+        }, "Native instance, path, complete runtime class or traversal order differs from the UIKit export.")
+        let ids = Dictionary(uniqueKeysWithValues: nodes.compactMap { node in node.identifier.map { ($0, node) } }.filter { $0.0.hasPrefix("scene.") })
+        try check((0..<6144).allSatisfy { (index: Int) in ids["scene.bulk.\(index)"]?.siblingIndex == index }, "wide sibling coverage")
+        try check((0..<96).allSatisfy { ids["scene.deep.\($0)"] != nil } &&
+                  (ids["scene.deep.95"]?.path.count ?? 0) > 96, "deep branch")
+        guard let empty = ids["scene.late.empty"], let hidden = ids["scene.late.hidden"],
+              let back = ids["scene.late.back"], let front = ids["scene.late.front"] else {
+            throw Failure(description: "late hidden, zero-size or occluded view missing")
+        }
+        try check(hidden.hidden && empty.effectivelyHidden && !empty.hidden && empty.bounds.width == 0 &&
+                  empty.bounds.height == 0 && empty.parentId == hidden.instanceId, "hidden tree with zero bounds")
+        try check(back.quad == front.quad && back.quad?.count == 4 && back.siblingIndex < front.siblingIndex &&
+                  front.texture.reason == "textureBudget", "occluded nodes should survive the exhausted texture budget")
+        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.instanceId, $0) })
+        for node in nodes {
+            if let parent = node.parentId {
+                try check(byID[parent]?.path == Array(node.path.dropLast()) && node.siblingIndex == node.path.last,
+                          "cross-page ancestry or sibling order")
+            }
+        }
+        print("Verified the complete native scene across \(reply.pageCount ?? 0) immutable pages.")
         return
     }
     try check(reply.truncated == false && reply.omittedSubtrees == 0, "unexpected truncation")

@@ -6,6 +6,8 @@ import type { CommentAnchor } from "./inspector-canvas"
 import type words from "./view-debugger-i18n"
 import {
   corners,
+  drawingGroups,
+  contains,
   paintOrder,
   stackLayers,
   descendants,
@@ -13,6 +15,8 @@ import {
   localImage,
   pickPlane,
   projector,
+  unproject,
+  zoomAt,
   textureMatrix,
   type Camera,
   type Point,
@@ -32,7 +36,7 @@ type Props = {
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max))
 
 const styleMatrix = (points: readonly Point[], w: number, h: number) => {
-  const matrix = textureMatrix(points, w, h)
+  const matrix = points.length === 4 ? textureMatrix(points, w, h) : undefined
 
   return matrix ? "matrix3d(" + matrix.join(",") + ")" : "scale(0)"
 }
@@ -104,19 +108,7 @@ export default function ViewDebugger(props: Props) {
     ),
   )
 
-  const bounded = createMemo(() => {
-    const list = eligible()
-
-    if (list.length <= 600) return list
-    const front = list.slice(-600)
-    const pinned = list.find((p) => p.row.index === props.selected)
-
-    if (pinned && !front.includes(pinned)) front[0] = pinned
-
-    return front
-  })
-
-  const stacked = createMemo(() => stackLayers(bounded()))
+  const stacked = createMemo(() => stackLayers(eligible()))
   const layers = createMemo(() => paintOrder(stacked(), spacing()))
   const tiers = createMemo(() => stacked().reduce((max, layer) => Math.max(max, layer.tier), 0))
 
@@ -185,24 +177,39 @@ export default function ViewDebugger(props: Props) {
     if (left < right && top < bottom) return { left, top, width: right - left, height: bottom - top, near, far }
   })
 
-  const project = createMemo(() => {
+  function projection(c: Camera) {
     const box = focusBox()
 
-    if (!box) return projector(props.width, props.height, size(), camera(), tiers())
-    const project = projector(box.width, box.height, size(), camera(), box.far - box.near)
-    const offset = box.near * spacing()
+    if (!box) return projector(props.width, props.height, size(), c, tiers())
+    const project = projector(box.width, box.height, size(), c, box.far - box.near)
+    const offset = box.near * c.spacing
 
     return (point: Point, z: number) => project({ x: point.x - box.left, y: point.y - box.top }, z - offset)
-  })
+  }
+
+  const project = createMemo(() => projection(camera()))
 
   function focusSubtree(index?: number) {
+    cancelDrag()
     setRoot(index)
     change((c) => ({ ...c, pan: { x: 0, y: 0 }, zoom: 1 }))
   }
 
   const planes = createMemo(() =>
-    layers().map((p) => ({ index: p.row.index, quad: p.quad.map((point) => project()(point, p.tier * spacing())) })),
+    layers().map((p) => ({
+      index: p.row.index,
+      z: p.tier * spacing(),
+      quad: p.quad.map((point) => project()(point, p.tier * spacing())),
+    })),
   )
+
+  const groups = createMemo(() => {
+    const list = layers()
+
+    return list.length <= 600 ? list : drawingGroups(list, images(), props.selected)
+  })
+
+  const positions = createMemo(() => new Map(layers().map((layer, i) => [layer.row.index, i])))
 
   const reference = createMemo(() => localImage(props.reference))
 
@@ -223,10 +230,18 @@ export default function ViewDebugger(props: Props) {
     ].map((p) => project()(p, 0)),
   )
 
-  const at = (x: number, y: number) => {
+  const local = (x: number, y: number) => {
     const rect = stage.getBoundingClientRect()
 
-    return pickPlane(planes(), { x: x - rect.left, y: y - rect.top })
+    return { x: x - rect.left - stage.clientLeft, y: y - rect.top - stage.clientTop }
+  }
+
+  function at(x: number, y: number, cycle = false) {
+    const point = local(x, y)
+    const list = planes()
+    const selected = cycle ? list.find((p) => p.index === props.selected && contains(p.quad, point)) : undefined
+
+    return pickPlane(list, point, selected)
   }
 
   function review(index: number, x: number, y: number) {
@@ -235,6 +250,7 @@ export default function ViewDebugger(props: Props) {
   }
 
   function reset() {
+    cancelDrag()
     cancelAnimationFrame(raf)
     raf = 0
     next = undefined
@@ -247,11 +263,57 @@ export default function ViewDebugger(props: Props) {
     setHidden(false)
   }
 
-  const zoom = (factor: number) => change((c) => ({ ...c, zoom: clamp(c.zoom * factor, 0.25, 8) }))
+  const zoom = (factor: number, anchor = { x: size().x / 2, y: size().y / 2 }) =>
+    change((c) => zoomAt(c, size(), factor, anchor))
 
   let drag:
-    | { rows: readonly ViewDebuggerRow[]; id: number; start: Point; last: Point; panning: boolean; moved: boolean }
+    | {
+        rows: readonly ViewDebuggerRow[]
+        id: number
+        start: Point
+        last: Point
+        anchor?: Point
+        z: number
+        panning: boolean
+        moved: boolean
+      }
     | undefined
+
+  const touches = new Map<number, Point>()
+  let pinching = false
+
+  function pinch() {
+    const [a, b] = touches.values()
+
+    if (!a || !b) return
+
+    return { center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, distance: Math.hypot(a.x - b.x, a.y - b.y) }
+  }
+
+  function releaseTouch(id: number) {
+    touches.delete(id)
+
+    if (!touches.size) pinching = false
+  }
+
+  let lastClick = false
+
+  function cancelDrag() {
+    for (const id of touches.keys()) if (stage.hasPointerCapture(id)) stage.releasePointerCapture(id)
+    touches.clear()
+    pinching = false
+
+    if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id)
+    drag = undefined
+    lastClick = false
+  }
+
+  onMount(() => {
+    window.addEventListener("blur", cancelDrag)
+    window.addEventListener("pagehide", cancelDrag)
+    onCleanup(() => window.removeEventListener("pagehide", cancelDrag))
+    onCleanup(() => window.removeEventListener("blur", cancelDrag))
+  })
 
   function key(event: KeyboardEvent) {
     const list = planes()
@@ -333,14 +395,38 @@ export default function ViewDebugger(props: Props) {
         on:wheel={(e) => {
           e.preventDefault()
           const units = [1, 16, size().y][e.deltaMode] ?? 1
-          zoom(Math.exp(-clamp(e.deltaY * units, -200, 200) * 0.002))
+
+          if (!e.ctrlKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+            change((c) => ({
+              ...c,
+              pan: { x: c.pan.x - (e.deltaX || e.deltaY) * units, y: c.pan.y - (e.shiftKey ? 0 : e.deltaY) * units },
+            }))
+          } else zoom(Math.exp(-clamp(e.deltaY * units, -200, 200) * 0.002), local(e.clientX, e.clientY))
         }}
         onPointerDown={(e) => {
-          if (!e.isPrimary || (e.button !== 0 && e.button !== 1)) return
+          if (e.pointerType === "touch" && touches.size < 2) {
+            touches.set(e.pointerId, local(e.clientX, e.clientY))
+            stage.setPointerCapture(e.pointerId)
+
+            if (touches.size === 2) {
+              pinching = true
+              lastClick = false
+              drag = undefined
+
+              return
+            }
+          }
+
+          if (pinching || !e.isPrimary || (e.button !== 0 && e.button !== 1)) return
+
+          if (drag) return
+          const hit = at(e.clientX, e.clientY)
           stage.focus({ preventScroll: true })
           stage.setPointerCapture(e.pointerId)
           drag = {
             rows: props.rows,
+            z: hit?.z ?? 0,
+            anchor: hit && unproject(project(), local(e.clientX, e.clientY), hit.z),
             id: e.pointerId,
             start: { x: e.clientX, y: e.clientY },
             last: { x: e.clientX, y: e.clientY },
@@ -349,7 +435,22 @@ export default function ViewDebugger(props: Props) {
           }
         }}
         onPointerMove={(e) => {
+          if (touches.has(e.pointerId)) {
+            const before = pinch()
+            touches.set(e.pointerId, local(e.clientX, e.clientY))
+            const after = pinch()
+
+            if (pinching && before && after && before.distance >= 1 && after.distance >= 1)
+              change((c) => zoomAt(c, size(), after.distance / before.distance, before.center, after.center))
+          }
+
           if (!drag || e.pointerId !== drag.id) return
+
+          if (drag.rows !== props.rows) {
+            cancelDrag()
+
+            return
+          }
 
           if (!drag.moved && Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4) return
           drag.moved = true
@@ -361,26 +462,52 @@ export default function ViewDebugger(props: Props) {
 
           if (drag.panning) change((c) => ({ ...c, pan: { x: c.pan.x + dx, y: c.pan.y + dy } }))
           else
-            change((c) => ({ ...c, yaw: clamp(c.yaw + dx * 0.45, -80, 80), pitch: clamp(c.pitch - dy * 0.4, -75, 75) }))
+            change((c) => {
+              const rotated = {
+                ...c,
+                yaw: clamp(c.yaw + dx * 0.45, -80, 80),
+                pitch: clamp(c.pitch - dy * 0.4, -75, 75),
+              }
+
+              if (!drag?.anchor) return rotated
+              const point = projection(rotated)(drag.anchor, drag.z)
+              const cursor = local(e.clientX, e.clientY)
+
+              return {
+                ...rotated,
+                pan: { x: rotated.pan.x + cursor.x - point.x, y: rotated.pan.y + cursor.y - point.y },
+              }
+            })
         }}
         onPointerUp={(e) => {
+          releaseTouch(e.pointerId)
+
           if (!drag || e.pointerId !== drag.id) return
 
-          if (!drag.moved && drag.rows === props.rows && e.button === 0) {
-            const hit = at(e.clientX, e.clientY)
+          const click = !drag.moved && Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4
+          lastClick = click && drag.rows === props.rows
+
+          if (lastClick && e.button === 0) {
+            const hit = at(e.clientX, e.clientY, e.altKey)
 
             if (hit) props.onSelect(hit.index)
           }
 
           drag = undefined
         }}
-        onLostPointerCapture={() => {
-          drag = undefined
+        onLostPointerCapture={(e) => {
+          releaseTouch(e.pointerId)
+
+          if (drag?.id === e.pointerId) cancelDrag()
         }}
-        onPointerCancel={() => {
-          drag = undefined
+        onPointerCancel={(e) => {
+          releaseTouch(e.pointerId)
+
+          if (drag?.id === e.pointerId) cancelDrag()
         }}
-        onDblClick={(e) => focusSubtree(at(e.clientX, e.clientY)?.index)}
+        onDblClick={(e) => {
+          if (lastClick && !e.altKey) focusSubtree(at(e.clientX, e.clientY)?.index)
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
           const hit = at(e.clientX, e.clientY)
@@ -403,10 +530,40 @@ export default function ViewDebugger(props: Props) {
             />
           )}
         </Show>
-        <For each={layers()}>
-          {(p, i) => {
-            const w = Math.max(1, p.row.frame.width || 1),
-              h = Math.max(1, p.row.frame.height || 1)
+        <For each={groups()}>
+          {(group) => {
+            if ("start" in group) {
+              const paths = createMemo(() => {
+                const visible: string[] = [],
+                  hidden: string[] = []
+
+                const projected = planes(),
+                  rows = layers()
+
+                for (let i = group.start; i < group.end; i++) {
+                  const plane = projected[i]
+
+                  if (!plane) continue
+                  const d = "M" + plane.quad.map((p) => p.x.toFixed(2) + "," + p.y.toFixed(2)).join("L") + "Z"
+                  const destination = rows[i].row.hidden ? hidden : visible
+                  destination.push(d)
+                }
+
+                return { visible: visible.join(""), hidden: hidden.join("") }
+              })
+
+              return (
+                <svg class="sim-vd-wires" aria-hidden="true" data-wire-count={group.end - group.start}>
+                  <path d={paths().visible} />
+                  <path d={paths().hidden} stroke-dasharray="3 2" opacity="0.55" />
+                </svg>
+              )
+            }
+
+            const p = group
+
+            const w = Math.max(1, p.row.frame?.width ?? 1),
+              h = Math.max(1, p.row.frame?.height ?? 1)
 
             return (
               <div
@@ -417,7 +574,11 @@ export default function ViewDebugger(props: Props) {
                 data-selected={props.selected === p.row.index}
                 data-hidden={!!p.row.hidden}
                 data-texture={images().has(p.row.index)}
-                style={{ width: w + "px", height: h + "px", transform: styleMatrix(planes()[i()].quad, w, h) }}
+                style={{
+                  width: w + "px",
+                  height: h + "px",
+                  transform: styleMatrix(planes()[positions().get(p.row.index) ?? -1]?.quad ?? [], w, h),
+                }}
               >
                 <Show when={mode() !== "wire" && images().get(p.row.index)}>
                   {(src) => (
@@ -482,9 +643,16 @@ export default function ViewDebugger(props: Props) {
         <Show when={selected()}>
           {(row) => (
             <span>
-              {row().label} · {points.format(row().frame.width)} × {points.format(row().frame.height)} pt
-              {" · "}
-              {t("vdOrigin")} ({points.format(row().frame.x)}, {points.format(row().frame.y)})
+              {row().label}
+              <Show when={row().frame}>
+                {(frame) => (
+                  <>
+                    {" "}
+                    · {points.format(frame().width)} × {points.format(frame().height)} pt · {t("vdOrigin")} (
+                    {points.format(frame().x)}, {points.format(frame().y)})
+                  </>
+                )}
+              </Show>
               <Show when={row().depth !== undefined}>
                 {" "}
                 · {t("vdDepth")} {row().depth}
@@ -497,9 +665,6 @@ export default function ViewDebugger(props: Props) {
         </Show>
         <Show when={textures().limited && mode() !== "wire"}>
           <span>{t("vdLimitedTextures")}</span>
-        </Show>
-        <Show when={eligible().length > layers().length}>
-          <span>{t("vdLimited")}</span>
         </Show>
       </div>
     </div>

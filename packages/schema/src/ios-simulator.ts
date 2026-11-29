@@ -71,7 +71,7 @@ export const SystemOutput = Schema.Struct({
 
 const componentIdentifier = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))
 const identityString = Schema.NonEmptyString.check(Schema.isMaxLength(256))
-const nativePath = Schema.String.check(Schema.isMaxLength(1024), Schema.isPattern(/^\d+(?:\/\d+)*$/))
+const nativePath = Schema.String.check(Schema.isMaxLength(24575), Schema.isPattern(/^\d+(?:\/\d+)*$/))
 const nativeIdentity = {
   nativeInstanceId: identityString,
   nativePath,
@@ -103,13 +103,13 @@ const Screen = Schema.Struct({
 })
 const scenePath = Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))).check(
   Schema.isMinLength(1),
-  Schema.isMaxLength(64),
+  Schema.isMaxLength(4096),
 )
 const point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const layerFields = {
   instanceId: identityString,
   path: scenePath,
-  className: identityString,
+  className: Schema.NonEmptyString.check(Schema.isMaxLength(16384)),
   identifier: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
   parentId: Schema.optionalKey(identityString),
   label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
@@ -150,12 +150,12 @@ export const ViewSceneOutput = Schema.Struct({
         }),
       ]),
     }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(65536)),
 })
 const viewRelative = Schema.Struct({
   instanceId: identityString,
   path: scenePath,
-  className: identityString,
+  className: layerFields.className,
   identifier: layerFields.identifier,
 })
 export const ViewLayerOutput = Schema.Struct({

@@ -38,6 +38,29 @@ export const IosSimulatorEndpoints = [
   }).annotateMerge(
     OpenApi.annotations({ identifier: "experimental.iosSimulator.devices", summary: "List booted iOS simulators" }),
   ),
+  HttpApiEndpoint.get("iosSimulator.liveHierarchy", "/api/experimental/ios-simulator/live-hierarchy", {
+    query: { udid: Schema.String, after: Schema.optionalKey(cursor) },
+    success: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("hierarchy"),
+        udid: Schema.String,
+        cursor,
+        capturedAt: Schema.String,
+        width: Schema.Int,
+        height: Schema.Int,
+        hierarchyKind: Schema.Literal("accessibility"),
+        elements: Schema.Array(element),
+      }),
+      Schema.Struct({ kind: Schema.Literal("idle"), udid: Schema.String, cursor }),
+    ]),
+    error: [InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.liveHierarchy",
+      summary: "Observe changed simulator accessibility elements in screen points",
+      description: "Requires idb. An idle heartbeat confirms unchanged accessibility data. A service error invalidates the last observation. Use snapshot explicitly for a full tree.",
+    }),
+  ),
   HttpApiEndpoint.get("iosSimulator.liveFrame", "/api/experimental/ios-simulator/live-frame", {
     query: {
       udid: Schema.String,

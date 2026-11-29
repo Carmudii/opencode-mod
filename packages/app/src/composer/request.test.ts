@@ -457,13 +457,16 @@ test("ordinary Send describes the selected UIKit view independently of its acces
     comment: "Check the clipped header.",
   }
 
-  const result = buildPromptRequest({
-    prompt: [{ type: "text", content: "Please investigate.", start: 0, end: 19 }],
-    context: [{ ...card, key: "note:2", commentID: "2" }],
-    images: [],
-    text: "Please investigate.",
-    sessionDirectory: "/repo",
-  })
+  const send = (note: typeof card) =>
+    buildPromptRequest({
+      prompt: [{ type: "text", content: "Please investigate.", start: 0, end: 19 }],
+      context: [{ ...note, key: "note:2", commentID: "2" }],
+      images: [],
+      text: "Please investigate.",
+      sessionDirectory: "/repo",
+    })
+
+  const result = send(card)
 
   for (const s of [
     "Please investigate.",
@@ -497,4 +500,21 @@ test("ordinary Send describes the selected UIKit view independently of its acces
   expect(result.text).not.toContain("AX")
   expect(result.comments).toEqual([card])
   expect(IosReview.composerDraft(result.comments[0])?.viewHierarchy).toEqual(view)
+
+  const localOnly = send({
+    ...card,
+    subject: IosReview.composerSubject({ ...context, viewHierarchy: { ...view, frame: undefined, quad: undefined } }),
+  })
+
+  expect(localOnly.text).toContain("Screen frame unavailable")
+  expect(localOnly.text).toContain("View-local bounds (0, 0), 15 × 15 pt")
+  expect(localOnly.text).toContain("instance label-2")
+  expect(localOnly.text).toContain("path 0/2")
+  expect(localOnly.text).not.toContain("Screen quad")
+  expect(localOnly.text.split(card.comment)).toHaveLength(2)
+  expect(localOnly.comments).toHaveLength(1)
+  const record = IosReview.composerDraft(localOnly.comments[0])
+  expect(record?.identifier).toBe("")
+  expect(record?.viewHierarchy).not.toHaveProperty("frame")
+  expect(record?.viewHierarchy).not.toHaveProperty("quad")
 })

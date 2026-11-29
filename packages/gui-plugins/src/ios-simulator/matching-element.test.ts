@@ -47,6 +47,41 @@ test("a remaining duplicate cannot inherit the missing selection", () => {
   expect(matchingElement(shot([first]), elementLocator(shot([first, identical]), first))).toBeUndefined()
 })
 
+test("a shared identifier stays with the foreground application in Watch, Capture and saved reviews", () => {
+  const app = { ...box, label: "Station", identifier: "", role: "AXApplication", path: [], width: 100, height: 200 }
+  const control = { ...box, identifier: "continue", label: "Continue", role: "AXButton", path: [1] }
+  const quick = shot([app, control], "accessibility")
+  const locator = elementLocator(quick, control)
+  const other = shot([{ ...app, label: "Timetable" }, control], "accessibility")
+  const saved = { identifier: control.identifier, title: control.label, properties: JSON.stringify({ ax: locator }) }
+
+  expect(matchingElement(other, locator)).toBeUndefined()
+  expect(matchingReviewElement(other, saved, true)).toBeUndefined()
+  expect(matchingReviewElement(quick, saved)).toBe(1)
+
+  const legacy = {
+    identifier: control.identifier,
+    title: control.label,
+    accessibilityPath: { kind: "accessibility" as const, path: control.path },
+  }
+
+  expect(matchingReviewElement(other, legacy, true)).toBeUndefined()
+  const process = (pid: string) => shot([{ ...app, attributes: { pid } }, control], "accessibility")
+  expect(matchingElement(process("260"), elementLocator(process("190"), control))).toBeUndefined()
+  expect(matchingElement(shot([control]), locator)).toBeUndefined()
+
+  // Maestro supplies an untyped named wrapper under its anonymous root; its control paths differ from idb's.
+  const parent = { path: [], role: "", label: "", identifier: "" }
+  const wrapper = { ...app, role: "", path: [0], ancestors: [parent], attributes: { accessibilityText: app.label } }
+  const nested = { ...control, role: "", path: [0, 4, 1], ancestors: [parent, wrapper] }
+  const full = shot([wrapper, nested], "full")
+  expect(matchingElement(full, locator)).toBe(1)
+  expect(matchingElement(quick, elementLocator(full, nested))).toBe(1)
+  expect(matchingElement(other, elementLocator(full, nested))).toBeUndefined()
+  expect(matchingElement(shot([{ ...wrapper, height: 10 }, nested]), locator)).toBeUndefined()
+  expect(matchingElement(shot([wrapper, { ...nested, path: [1, 0], ancestors: [parent] }]), locator)).toBeUndefined()
+})
+
 test("anonymous rows must retain their path, label and role", () => {
   const selected = { ...box, identifier: "", label: "Quantity", role: "Text", path: [0] }
   const locator = elementLocator(shot([selected]), selected)

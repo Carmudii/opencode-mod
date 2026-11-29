@@ -186,7 +186,35 @@ private final class SceneMetalView: UIView {
     metal.accessibilityIdentifier = "scene.metal"
     parent.addSubview(metal)
     if ProcessInfo.processInfo.arguments.contains("--scene-limit") {
-        for _ in 0..<520 { parent.addSubview(UIView()) }
+        var branch = parent
+        for level in 0..<96 {
+            let next = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
+            next.accessibilityIdentifier = "scene.deep.\(level)"
+            branch.addSubview(next)
+            branch = next
+        }
+        let bulk = UIView()
+        bulk.accessibilityIdentifier = "scene.bulk"
+        parent.addSubview(bulk)
+        for index in 0..<6144 {
+            let leaf = UIView(frame: index < 80 ? CGRect(x: 0, y: 0, width: 2, height: 2) : .zero)
+            leaf.accessibilityIdentifier = "scene.bulk.\(index)"
+            if index < 80 { leaf.backgroundColor = .brown }
+            bulk.addSubview(leaf)
+        }
+        let late = UIView(frame: area)
+        late.accessibilityIdentifier = "scene.late.hidden"
+        late.isHidden = true
+        let empty = UIView()
+        empty.accessibilityIdentifier = "scene.late.empty"
+        late.addSubview(empty)
+        parent.addSubview(late)
+        for id in ["scene.late.back", "scene.late.front"] {
+            let layer = UIView(frame: area)
+            layer.accessibilityIdentifier = id
+            layer.backgroundColor = .blue
+            parent.addSubview(layer)
+        }
     }
 }
 #endif

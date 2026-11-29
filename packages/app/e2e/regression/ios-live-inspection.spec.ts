@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises"
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
-import { holdRoute } from "../utils/app"
+import { holdRoute, sessionHref } from "../utils/app"
 import { mockIosReview, mockReviewPhones } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
@@ -12,6 +12,28 @@ const gates = [
   { label: "Platform B", color: "#774579", frame: { x: 4, y: 54, width: 91, height: 28 } },
 ]
 
+function gateRow(index: number) {
+  const { label, frame } = gates[index]
+
+  return { identifier: "station.gate", label, role: "Button", path: [0], ...frame }
+}
+
+type Phone = "a" | "b"
+
+type Rows = ReturnType<typeof gateRow>[]
+
+type HierarchyFeed = { rows: Rows | undefined; revision: number; changed: PromiseWithResolvers<void> }
+
+function station(index: number) {
+  const hierarchy: HierarchyFeed = {
+    rows: [gateRow(index)],
+    revision: 0,
+    changed: Promise.withResolvers<void>(),
+  }
+
+  return { index, changed: Promise.withResolvers<void>(), hierarchy }
+}
+
 async function openStation(page: Page) {
   await page.clock.install()
   const prompts: string[] = []
@@ -19,7 +41,11 @@ async function openStation(page: Page) {
 
   const { editor } = await openSession(page, {
     name: "Station",
-    seed: { panes: { [sessionID]: { review: true } } },
+    sessions: [
+      { id: sessionID, title: "Station" },
+      { id: "ses_annex", title: "Annex" },
+    ],
+    seed: { panes: { [sessionID]: { review: true }, ses_annex: { review: true } } },
     onPrompt: ({ sessionID }) => prompts.push(sessionID),
   })
 
@@ -50,10 +76,7 @@ async function openStation(page: Page) {
     })
   }, gates)
 
-  const devices = {
-    a: { index: 0, changed: Promise.withResolvers<void>() },
-    b: { index: 3, changed: Promise.withResolvers<void>() },
-  }
+  const devices = { a: station(0), b: station(3) }
 
   const snapshots: string[] = []
   const input: string[] = []
@@ -61,7 +84,11 @@ async function openStation(page: Page) {
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname
 
-    if (request.method() === "GET" && /\/ios-simulator\/(live-frame|frame|snapshot)$/.test(path)) reads.push(path)
+    if (request.method() === "GET" && /\/ios-simulator\/(live-frame|live-hierarchy|frame|snapshot)$/.test(path)) {
+      reads.push(path)
+
+      if (path.endsWith("/snapshot")) snapshots.push(device(request))
+    }
 
     if (request.method() === "POST" && path.includes("/ios-simulator/")) input.push(path)
   })
@@ -77,8 +104,6 @@ async function openStation(page: Page) {
   await page.route("**/ios-simulator/snapshot?*", (route) => {
     const id = device(route.request())
     const index = devices[id].index
-    const { frame, label } = gates[index]
-    snapshots.push(id)
 
     return route.fulfill({
       json: {
@@ -86,7 +111,7 @@ async function openStation(page: Page) {
         height: 200,
         hierarchyKind: "accessibility",
         image: pictures[index].png,
-        elements: [{ identifier: "station.gate", label, role: "Button", path: [0], ...frame }],
+        elements: [gateRow(index)],
       },
     })
   })
@@ -114,17 +139,63 @@ async function openStation(page: Page) {
     })
   })
 
-  function publish(id: "a" | "b", index: number) {
+  await page.route("**/ios-simulator/live-hierarchy?*", async (route) => {
+    const id = device(route.request())
+    const tree = devices[id].hierarchy
+    const after = new URL(route.request().url()).searchParams.get("after")
+    const cursor = () => id + "-tree-" + tree.revision
+
+    if (after === cursor() && !stopped) await tree.changed.promise
+
+    if (stopped) return route.abort()
+
+    if (!tree.rows) return route.fulfill({ status: 503, json: { message: "Accessibility service unavailable" } })
+
+    return route.fulfill({
+      json:
+        after === cursor()
+          ? { kind: "idle", udid: id, cursor: cursor() }
+          : {
+              kind: "hierarchy",
+              udid: id,
+              cursor: cursor(),
+              capturedAt: new Date().toISOString(),
+              width: 100,
+              height: 200,
+              hierarchyKind: "accessibility",
+              elements: tree.rows,
+            },
+    })
+  })
+
+  function heartbeat(id: Phone) {
+    const tree = devices[id].hierarchy
+    tree.changed.resolve()
+    tree.changed = Promise.withResolvers<void>()
+  }
+
+  function publishHierarchy(id: Phone, rows: Rows | undefined) {
+    const tree = devices[id].hierarchy
+    tree.rows = rows
+    tree.revision++
+    heartbeat(id)
+  }
+
+  function publish(id: Phone, index: number) {
     const state = devices[id]
     state.index = index
+    publishHierarchy(id, [gateRow(index)])
     state.changed.resolve()
     state.changed = Promise.withResolvers<void>()
   }
 
   function stop() {
     stopped = true
-    devices.a.changed.resolve()
-    devices.b.changed.resolve()
+
+    for (const phone of Object.values(devices)) {
+      phone.changed.resolve()
+      phone.hierarchy.changed.resolve()
+    }
   }
 
   const panel = page.getByRole("region", { name: "Simulator workspace" })
@@ -139,11 +210,14 @@ async function openStation(page: Page) {
     reads,
     pictures,
     publish,
+    publishHierarchy,
+    heartbeat,
     stop,
     panel,
     watch: panel.getByRole("button", { name: "Watch live simulator", exact: true }),
     capture: panel.getByRole("button", { name: "Capture to inspect", exact: true }),
     tree: panel.getByRole("region", { name: "View hierarchy" }),
+    properties: panel.getByRole("region", { name: "Properties", exact: true }),
     photo: panel.getByRole("img", { name: "Simulator screenshot" }),
   }
 }
@@ -158,17 +232,28 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
     await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
     await expect(simulator.panel.getByRole("heading", { name: "Gate 1" })).toBeVisible()
-    await simulator.watch.click()
-    await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
-    await expect(simulator.panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    )
-    await expect(simulator.tree.getByRole("treeitem")).toHaveCount(0)
-    await expect(simulator.panel.getByRole("heading", { name: "Gate 1" })).toHaveCount(0)
-    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
-    simulator.publish("a", 1)
-    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    const firstRead = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+
+    try {
+      await simulator.watch.click()
+      await firstRead.arrived
+      await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
+      await expect(simulator.panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      )
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+      simulator.publish("a", 1)
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+      await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toBeVisible()
+      await expect(simulator.tree.getByRole("status")).toHaveText("Updating live hierarchy…")
+    } finally {
+      firstRead.release()
+    }
+
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(simulator.tree.getByRole("status")).toHaveCount(0)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toHaveCount(0)
     await simulator.photo.evaluate((img: HTMLImageElement) => img.decode())
     await expect(simulator.photo).toBeInViewport()
     await page.clock.fastForward(10_000)
@@ -180,6 +265,14 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     expect(simulator.prompts).toEqual([])
     expect(simulator.input).toEqual([])
 
+    // The independently observed live position and path differ from the next measured still.
+    simulator.publishHierarchy("a", [{ ...gateRow(1), x: 23, path: [4] }])
+    await simulator.tree
+      .getByRole("treeitem", { name: /Gate 2/ })
+      .and(simulator.tree.locator('[data-node-key="root/4"]'))
+      .click()
+    const x = simulator.properties.getByText("X", { exact: true }).locator("..").getByRole("definition")
+    await expect(x).toHaveText("23 pt")
     const next = await holdRoute(page, "**/ios-simulator/snapshot?*")
 
     try {
@@ -192,7 +285,11 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     }
 
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].png)
-    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/, selected: true })).toHaveAttribute(
+      "data-node-key",
+      "root/0",
+    )
+    await expect(x).toHaveText("17 pt")
     await viewport.getByRole("button", { name: "Gate 2", exact: true }).click({ button: "right" })
     const comment = page.getByRole("dialog", { name: "Review comment" })
     const instruction = "Center the current gate label."
@@ -237,9 +334,8 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     })
     await simulator.capture.click()
     await simulator.tree.getByRole("treeitem", { name: /Gate 3/ }).click()
-    const properties = simulator.panel.getByRole("region", { name: "Properties", exact: true })
-    await properties.getByText("Review evidence", { exact: true }).click()
-    const evidence = properties.getByRole("article").filter({ hasText: instruction })
+    await simulator.properties.getByText("Review evidence", { exact: true }).click()
+    const evidence = simulator.properties.getByRole("article").filter({ hasText: instruction })
     await evidence.getByText("Compare target", { exact: true }).click()
     const saved = evidence.getByRole("img", { name: "Saved capture" })
     await expect(saved).toHaveAttribute("src", simulator.pictures[1].badge)
@@ -260,14 +356,16 @@ test("watching follows the selected phone and stops reading when its tab closes"
   await launcher.click()
   await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
   const old = await holdRoute(page, /\/live-frame\?[^#]*\bafter=a-0\b/)
-  const incoming = await holdRoute(page, /\/(?:live-frame|frame|snapshot)\?[^#]*\budid=b\b/)
+  const firstTree = page.waitForRequest(/\/live-hierarchy\?[^#]*\bafter=a-tree-0\b/)
+  const incoming = await holdRoute(page, /\/(?:live-frame|live-hierarchy|frame|snapshot)\?[^#]*\budid=b\b/)
   const active = await holdRoute(page, /\/live-frame\?[^#]*\bafter=b-3\b/)
 
   try {
     await simulator.watch.click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
-    const a = await old.arrived
-    const leftA = page.waitForEvent("requestfailed", (request) => request === a)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toBeVisible()
+    const leaving = await Promise.all([old.arrived, firstTree])
+    const leftA = Promise.all(leaving.map((held) => page.waitForEvent("requestfailed", (request) => request === held)))
     await simulator.panel.getByRole("button", { name: /^Simulator device/ }).click()
     await page.getByRole("option", { name: "Phone B", exact: true }).click()
     await incoming.arrived
@@ -279,10 +377,13 @@ test("watching follows the selected phone and stops reading when its tab closes"
     expect(sources).not.toContain(simulator.pictures[0].png)
     expect(sources).not.toContain(simulator.pictures[1].jpeg)
     await expect(simulator.tree.getByRole("treeitem")).toHaveCount(0)
+    const nextTree = page.waitForRequest(/\/live-hierarchy\?[^#]*\bafter=b-tree-0\b/)
     incoming.release()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[3].jpeg)
-    const b = await active.arrived
-    const closed = page.waitForEvent("requestfailed", (request) => request === b)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Platform B/ })).toBeVisible()
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate [12]/ })).toHaveCount(0)
+    const closing = await Promise.all([active.arrived, nextTree])
+    const closed = Promise.all(closing.map((held) => page.waitForEvent("requestfailed", (request) => request === held)))
     const tab = side.getByRole("tab", { name: "iOS Simulator", exact: true })
     await tab.locator("..").getByRole("button", { name: "Close tab", exact: true }).click()
     await closed
@@ -292,15 +393,41 @@ test("watching follows the selected phone and stops reading when its tab closes"
     active.release()
     await page.clock.fastForward(10_000)
     expect(simulator.reads).toHaveLength(requestsAtClose)
+    const reopened = page.waitForRequest(/\/live-hierarchy\?[^#]*\bafter=b-tree-1\b/)
     await add.click()
     await launcher.click()
     await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
     await expect(simulator.panel.getByRole("button", { name: /^Simulator device/ })).toContainText("Phone B")
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 3/ })).toBeVisible()
+    const reading = await reopened
+    const hidden = page.waitForEvent("requestfailed", (request) => request === reading)
+    const review = side.getByRole("tab", { name: "Review", exact: true })
+    await review.click()
+    await hidden
+    await expect(review).toHaveAttribute("aria-selected", "true")
+    const requestsAtHide = simulator.reads.length
+    simulator.publishHierarchy("b", [{ ...gateRow(2), label: "Boarding on B" }])
+    await page.clock.fastForward(10_000)
+    expect(simulator.reads).toHaveLength(requestsAtHide)
+    const resume = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+
+    try {
+      await tab.click()
+      await resume.arrived
+      await expect(simulator.tree.getByRole("treeitem", { name: /Gate 3/ })).toBeVisible()
+      await expect(simulator.tree.getByRole("status")).toHaveText("Updating live hierarchy…")
+    } finally {
+      resume.release()
+    }
+
+    await expect(simulator.tree.getByRole("treeitem", { name: /Boarding on B/ })).toBeVisible()
+    await expect(simulator.tree.getByRole("status")).toHaveCount(0)
     await page.reload()
     await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
     await expect(simulator.panel.getByRole("button", { name: /^Simulator device/ })).toContainText("Phone B")
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Boarding on B/ })).toBeVisible()
     expect(simulator.snapshots).toEqual(["a"])
     expect(simulator.input).toEqual([])
     expect(simulator.prompts).toEqual([])
@@ -308,6 +435,129 @@ test("watching follows the selected phone and stops reading when its tab closes"
     old.release()
     incoming.release()
     active.release()
+    simulator.stop()
+  }
+})
+
+test("a live tree follows accessibility changes with stationary pixels and clears an ambiguous selection", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const first = { ...gateRow(0), identifier: "station.exit", label: "Side exit", path: [1] }
+  const second = { ...first, x: 36, path: [2] }
+  const status = { ...gateRow(0), identifier: "station.status", role: "StaticText", label: "Side exit open", path: [3] }
+  const exits = simulator.tree.getByRole("treeitem", { name: /^Side exit Button/ })
+  const chosen = exits.and(simulator.tree.locator('[data-node-key="root/1"]'))
+  const selected = simulator.tree.getByRole("treeitem", { selected: true })
+  const heading = simulator.properties.getByRole("heading", { name: "Side exit", exact: true })
+  const filter = simulator.tree.getByRole("textbox", { name: "Filter by name, identifier or source file" })
+  const cursor = /\/live-hierarchy\?[^#]*\bafter=a-tree-2\b/
+
+  const still = await holdRoute(page, "**/ios-simulator/snapshot?*")
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await still.arrived
+    simulator.publishHierarchy("a", undefined)
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    await expect(simulator.tree.getByRole("status")).toHaveText(
+      "Live hierarchy unavailable. Capture the screen to inspect it.",
+    )
+    await expect(simulator.tree.getByRole("treeitem")).toHaveCount(0)
+    const observing = page.waitForRequest(cursor)
+    simulator.publishHierarchy("a", [gateRow(0), first, second])
+    await observing
+    await filter.fill("Side exit")
+    await expect(exits).toHaveCount(2)
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toHaveCount(0)
+    await chosen.click()
+    await expect(chosen).toHaveAttribute("aria-selected", "true")
+    await expect(heading).toBeVisible()
+    await expect(simulator.properties.getByRole("button", { name: "Add review comment" })).toHaveCount(0)
+    const next = page.waitForRequest(cursor)
+    simulator.heartbeat("a")
+    await next
+    await expect(chosen).toHaveAttribute("aria-selected", "true")
+
+    // Only accessibility changes. Reordering the array must keep the same selected path.
+    simulator.publishHierarchy("a", [second, status, first])
+    await expect(simulator.tree.getByRole("treeitem", { name: /Side exit open/ })).toBeVisible()
+    await expect(chosen).toHaveAttribute("aria-selected", "true")
+    await expect(filter).toHaveValue("Side exit")
+    simulator.publishHierarchy("a", undefined)
+    await expect(simulator.tree.getByRole("status")).toHaveText("Reconnecting. Showing the last measured hierarchy.")
+    await expect(chosen).toHaveAttribute("aria-selected", "true")
+
+    // The surviving identical sibling inherits the departed sibling's path.
+    simulator.publishHierarchy("a", [
+      { ...second, path: first.path },
+      { ...status, label: "Side exit closed" },
+    ])
+    await expect(simulator.tree.getByRole("treeitem", { name: /Side exit closed/ })).toBeVisible()
+    await expect(exits).toHaveCount(1)
+    await expect(simulator.tree.getByRole("status")).toHaveCount(0)
+    await expect(selected).toHaveCount(0)
+    await expect(heading).toHaveCount(0)
+    simulator.publishHierarchy("a", [first, second, status])
+    await expect(exits).toHaveCount(2)
+    await expect(selected).toHaveCount(0)
+    await expect(heading).toHaveCount(0)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    expect(simulator.snapshots).toEqual(["a"])
+    expect(simulator.input).toEqual([])
+    expect(simulator.prompts).toEqual([])
+  } finally {
+    still.release()
+    simulator.stop()
+  }
+})
+
+test("switching sessions on the same phone isolates live rows from the previous session and a delayed still", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const launch = page.getByRole("button", { name: /^iOS Simulator/ })
+  const rows = simulator.tree.getByRole("treeitem")
+  await page.route(/\/ios-review\?[^#]*\bsessionID=ses_annex\b/, (route) => route.fulfill({ json: { comments: [] } }))
+  await launch.click()
+  await expect(rows.filter({ hasText: "Gate 1" })).toBeVisible()
+  simulator.publishHierarchy("a", [{ ...gateRow(0), label: "Departure board" }])
+  const oldTree = await holdRoute(page, /\/live-hierarchy\?[^#]*\bafter=a-tree-1\b/)
+  await simulator.watch.click()
+  await rows.filter({ hasText: "Departure board" }).click()
+  await expect(simulator.properties.getByRole("heading", { name: "Departure board" })).toBeVisible()
+  await oldTree.arrived
+
+  const still = await holdRoute(page, "**/ios-simulator/snapshot?*")
+  const firstRead = await holdRoute(page, /\/live-hierarchy\?(?![^#]*\bafter=)[^#]*\budid=a\b/)
+
+  try {
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
+    await launch.click()
+    const request = await still.arrived
+    await expect(rows).toHaveCount(0)
+    const canceled = page.waitForEvent("requestfailed", (other) => other === request)
+    simulator.publishHierarchy("a", [{ ...gateRow(1), label: "Arrivals board" }])
+    await simulator.watch.click()
+    await firstRead.arrived
+    await expect(rows).toHaveCount(0)
+    await expect(simulator.properties.getByRole("heading", { name: "Departure board" })).toHaveCount(0)
+    firstRead.release()
+    await expect(rows.filter({ hasText: "Arrivals board" })).toBeVisible()
+    oldTree.release()
+    still.release()
+    await canceled
+    simulator.publishHierarchy("a", [{ ...gateRow(2), label: "Annex open" }])
+    await expect(rows.filter({ hasText: "Annex open" })).toBeVisible()
+    await expect(rows.filter({ hasText: /Gate 1|Departure board|Arrivals board/ })).toHaveCount(0)
+    await expect(simulator.tree.getByRole("treeitem", { selected: true })).toHaveCount(0)
+    expect(simulator.snapshots).toEqual(["a", "a"])
+    expect(simulator.prompts).toEqual([])
+  } finally {
+    oldTree.release()
+    still.release()
+    firstRead.release()
     simulator.stop()
   }
 })

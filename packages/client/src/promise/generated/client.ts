@@ -264,6 +264,8 @@ import type {
   ExperimentalIosReviewMutateInput,
   ExperimentalIosReviewMutateOutput,
   ExperimentalIosSimulatorDevicesOutput,
+  ExperimentalIosSimulatorLiveHierarchyInput,
+  ExperimentalIosSimulatorLiveHierarchyOutput,
   ExperimentalIosSimulatorLiveFrameInput,
   ExperimentalIosSimulatorLiveFrameOutput,
   ExperimentalIosSimulatorFrameInput,
@@ -1743,6 +1745,18 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/ios-simulator/devices`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        liveHierarchy: (input: ExperimentalIosSimulatorLiveHierarchyInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalIosSimulatorLiveHierarchyOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/ios-simulator/live-hierarchy`,
+              query: { udid: input["udid"], after: input["after"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 503],
               empty: false,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   contains,
+  drawingGroups,
   paintOrder,
   stackLayers,
   corners,
@@ -10,6 +11,8 @@ import {
   pickPlane,
   projector,
   textureMatrix,
+  unproject,
+  zoomAt,
   type ViewDebuggerRow,
 } from "./view-debugger-model"
 
@@ -46,6 +49,17 @@ test("the CSS content transform lands on the four pick corners for perspective a
       expect((m[1] * p.x + m[5] * p.y + m[13]) / den).toBeCloseTo(q[i].y, 8)
     }
   }
+})
+
+test("entry and reset show coincident layers face-on; an orbit exposes their depth", () => {
+  const c = initialCamera()
+  const viewport = { x: 1200, y: 900 }
+  const p = { x: 110, y: 220 }
+  const flat = projector(393, 852, viewport, c, 3)
+  expect(flat(p, 0)).toEqual(flat(p, c.spacing))
+  expect(flat({ x: p.x + 1, y: p.y }, 0).y).toBe(flat(p, 0).y)
+  const turned = projector(393, 852, viewport, { ...c, yaw: 16, pitch: -8 }, 3)
+  expect(turned(p, 0)).not.toEqual(turned(p, c.spacing))
 })
 
 test("projection separates depths and remains invertible at allowed extremes", () => {
@@ -86,4 +100,58 @@ test("spacing separates equal siblings and overlapping subtrees while zero prese
   expect(layers[2].row.depth).toBe(2)
   expect(paintOrder(layers, 0).map((p) => p.row.index)).toEqual(source.map((r) => r.index))
   expect(paintOrder(layers, 40).map((p) => p.row.index)).toEqual([66, 30, 11, 50, 19, 25])
+})
+
+test("off-center zoom keeps the same picked layer point at the cursor, including clamped zoom", () => {
+  for (const viewport of [
+    { x: 320, y: 400 },
+    { x: 1600, y: 900 },
+  ]) {
+    const c = { ...initialCamera(), yaw: -26, pitch: 12, pan: { x: 28, y: -47 } }
+    const point = { x: 33, y: 120 }
+    const screen = projector(393, 852, viewport, c, 128)(point, 64)
+
+    for (const factor of [0.01, 2, 100]) {
+      const projected = projector(393, 852, viewport, zoomAt(c, viewport, factor, screen), 128)(point, 64)
+      expect(projected.x).toBeCloseTo(screen.x, 8)
+      expect(projected.y).toBeCloseTo(screen.y, 8)
+    }
+
+    const project = projector(393, 852, viewport, c, 128)
+    const anchor = unproject(project, screen, 64)!
+    expect(anchor.x).toBeCloseTo(point.x, 8)
+    expect(anchor.y).toBeCloseTo(point.y, 8)
+  }
+})
+
+test("overlap picking cycles real paint order and skips unrelated bounds", () => {
+  const all = Array.from({ length: 600 }, (_, index) => ({ index, quad }))
+  const point = { x: 14, y: 13 }
+  let hit = pickPlane(all, point)
+
+  for (let i = 599; i >= 0; i--) {
+    expect(hit?.index).toBe(i)
+    hit = pickPlane(all, point, hit)
+  }
+
+  expect(hit?.index).toBe(599)
+  expect(pickPlane(all, { x: 80, y: 13 })).toBeUndefined()
+})
+
+test("large scenes retain every projected index with bounded wireframe groups", () => {
+  expect(corners({ index: 2, label: "Unprojected" })).toBeUndefined()
+  const layers = Array.from({ length: 4000 }, (_, index) => ({ row: { index, label: "View" } }))
+
+  const images = new Map([
+    [27, "sample"],
+    [2193, "sample"],
+  ])
+
+  const groups = drawingGroups(layers, images, 1)
+  expect(groups).toHaveLength(7)
+  expect(
+    groups.flatMap((group) =>
+      "row" in group ? [group.row.index] : Array.from({ length: group.end - group.start }, (_, i) => group.start + i),
+    ),
+  ).toEqual(layers.map((p) => p.row.index))
 })

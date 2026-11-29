@@ -91,6 +91,11 @@
 }
 .sim-vd-caption {
   justify-content: space-between;
+  /* Selecting a layer must not move its projected face under the pointer. */
+  flex: 0 0 3.5em;
+  align-content: center;
+  align-content: safe center;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 @media (max-height: 520px) {
@@ -100,4 +105,14 @@
   .sim-vd-stage {
     min-block-size: 140px;
   }
+}
+
+.sim-vd-wires {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--v2-border-border-strong);
 }

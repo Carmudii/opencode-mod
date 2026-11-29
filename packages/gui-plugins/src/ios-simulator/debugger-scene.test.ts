@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { IosReview } from "@opencode/schema/ios-review"
 import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
+import { hierarchy } from "./hierarchy-model"
 
 type Scene = Parameters<typeof captureLayers>[0]
 
@@ -48,11 +49,25 @@ test("orders native subtrees without changing identities or substituting view-lo
   const capture = captureLayers(app, "device", 2, 3)
   expect(capture.shot.elements).toHaveLength(4)
   const rows = debuggerRows(capture)
-  expect(rows.map((row) => row.index)).toEqual([0, 2, 3, 1])
-  expect(rows.find((row) => row.index === 3)?.parent).toBe(0)
+  expect(rows.map((row) => row.index)).toEqual([0, 2, 4, 3, 1])
+  expect(rows.find((row) => row.index === 3)?.parent).toBe(4)
+  expect(rows.find((row) => row.index === 4)).toMatchObject({ parent: 0, quad: [], frame: undefined })
+  const nativeTree = hierarchy(capture.native!.navigator, true)
+  expect(nativeTree.roots.map((node) => node.key)).toEqual(["root/0"])
+  expect(nativeTree.roots[0].children.map((node) => node.key)).toEqual(["root/0/0", "root/0/1", "root/0/2"])
+  expect(nativeTree.nodes.get("root/0/2/0")?.parent?.index).toBe(4)
+  const unprojected = selectedLayer(capture, 4)!
+  expect(unprojected).toMatchObject({
+    kind: "sdk",
+    instanceId: "singular",
+    path: [0, 2],
+    localBounds: app.nodes[3].bounds,
+  })
+  expect(unprojected).not.toHaveProperty("frame")
+  expect(relocateLayer(unprojected, capture)).toBe(4)
   const target = selectedLayer(capture, 3)!
 
-  for (const index of [0, 1, 2, 3])
+  for (const index of rows.map((row) => row.index))
     expect(() => Schema.decodeUnknownSync(IosReview.ViewHierarchy)(selectedLayer(capture, index))).not.toThrow()
   expect(target).toMatchObject({
     kind: "sdk",

@@ -6,8 +6,15 @@
 .sim-hierarchy [role="tree"] {
   margin: 8px -5px 0;
 }
+.sim-tree-filter {
+  position: sticky;
+  inset-block-start: 38px;
+  z-index: 1;
+  background: var(--v2-background-bg-base);
+}
 .sim-hierarchy [role="treeitem"] {
   position: relative;
+  scroll-margin-block-start: 40px;
   display: flex;
   gap: 4px;
   align-items: center;

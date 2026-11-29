@@ -31,12 +31,13 @@ it.live(
       "devices",
       "frame?udid=any",
       "live-frame?udid=any",
+      "live-hierarchy?udid=any",
       "snapshot?udid=any",
       "capabilities?udid=any",
       "source-map",
     ])
       expect((yield* request(path, false)).status).toBe(401)
-    for (const path of ["frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid"])
+    for (const path of ["live-hierarchy?udid=any", "frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid"])
       expect((yield* request(path, true)).status).toBe(400)
     const conflict = yield* request(
       "live-frame?udid=00000000-0000-4000-8000-000000000000&visualOnly=true&responsive=true",
@@ -437,3 +438,26 @@ if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_VIEW_SC
     }),
     60000,
   )
+
+const liveDevice = process.env.OPENCODE_LIVE_AX_TEST_UDID
+if (liveDevice)
+  it.live("reads screenshot-free live AX through the authenticated generated client", Effect.gen(function* () {
+    const handler = yield* sourceServer
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      headers: { authorization: "Basic " + btoa("opencode:test") },
+      fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+        preconnect: fetch.preconnect,
+      }),
+    })
+    const ax = yield* Effect.promise(() => client.experimental.iosSimulator.liveHierarchy({ udid: liveDevice }))
+    expect(ax.kind).toBe("hierarchy")
+    if (ax.kind !== "hierarchy") return
+    expect(ax.elements.length).toBeGreaterThan(0)
+    expect(ax.width).toBeGreaterThan(0)
+    expect(ax).not.toHaveProperty("image")
+    expect(ax.udid).toBe(liveDevice.toUpperCase())
+    const next = yield* Effect.promise(() => client.experimental.iosSimulator.liveHierarchy({ udid: liveDevice, after: ax.cursor }))
+    if (next.kind === "idle") expect(next.cursor).toBe(ax.cursor)
+    else expect(next.cursor).not.toBe(ax.cursor)
+  }), 30000)

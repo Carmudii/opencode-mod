@@ -44,6 +44,8 @@ export const ViewHierarchy = Schema.Union([
     ...spatial,
     kind: Schema.Literal("sdk"),
     path: layer.path,
+    parentPath: layer.path.pipe(optional),
+    frame: layer.bounds.pipe(optional),
     bundleId: IosSimulator.ViewLayerOutput.fields.bundleId,
     buildId: IosSimulator.ViewLayerOutput.fields.buildId,
     runtimeSessionId: IosSimulator.ViewLayerOutput.fields.runtimeSessionId,
@@ -68,15 +70,16 @@ const readView = Schema.decodeUnknownSync(ViewHierarchy)
 
 /** Detach just the selected measurements when opening a review, including its paths and screen geometry. */
 export function selectedView(value: ViewHierarchy) {
-  const { path, parentPath, frame, ...view } = readView(
+  const { path, parentPath, ...view } = readView(
     Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)),
   )
-  const position = { path: path.slice(), ...(parentPath && { parentPath: parentPath.slice() }), frame: { ...frame } }
-  if (view.kind === "accessibility") return { ...view, ...position }
-  const { quad, localBounds, ...node } = view
+  const position = { path: path.slice(), ...(parentPath && { parentPath: parentPath.slice() }) }
+  if (view.kind === "accessibility") return { ...view, ...position, frame: { ...view.frame } }
+  const { frame, quad, localBounds, ...node } = view
   return {
     ...node,
     ...position,
+    ...(frame && { frame: { ...frame } }),
     ...(localBounds && { localBounds: { ...localBounds } }),
     ...(quad && { quad: quad.map((point) => ({ ...point })) }),
   }

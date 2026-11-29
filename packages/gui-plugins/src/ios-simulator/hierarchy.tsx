@@ -3,11 +3,12 @@ import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
 import type Simulator from "./index"
-import { focusedHierarchy, hierarchy, visibleNodes, type ElementNode } from "./hierarchy-model"
-import type { Component } from "./review-evidence"
+import { focusedHierarchy, hierarchy, visibleNodes, type ElementNode, type HierarchyElement } from "./hierarchy-model"
 
 export default function Hierarchy(props: {
-  elements: ReadonlyArray<Component>
+  elements: ReadonlyArray<HierarchyElement>
+  live?: boolean
+  native?: boolean
   selected?: number
   onSelect(index: number): void
   onHover?(index: number | undefined): void
@@ -21,8 +22,8 @@ export default function Hierarchy(props: {
   const [focused, focus] = createSignal("")
   const [limit, show] = createSignal(100)
   const [full, setFull] = createSignal(false)
-  const raw = createMemo(() => hierarchy(props.elements))
-  const compact = createMemo(() => focusedHierarchy(raw()))
+  const raw = createMemo(() => hierarchy(props.elements, props.native))
+  const compact = createMemo(() => (props.native ? raw() : focusedHierarchy(raw())))
 
   const differs = createMemo(
     () => compact().nodes.size !== raw().nodes.size || Array.from(compact().nodes.values()).some((node) => node.kind),
@@ -52,19 +53,32 @@ export default function Hierarchy(props: {
 
   const rows = createMemo(() => visibleNodes(tree(), expanded(), query(), props.sourceFile, ctx.t("simTreeContainer")))
 
-  const visible = createMemo(() =>
-    rows()
-      .slice(0, limit())
-      .map((entry) => entry.node),
-  )
+  const firstMatch = createMemo(() => (query().trim() ? rows().findIndex((entry) => entry.matched) : -1))
+  const visible = createMemo(() => {
+    // A path can be deeper than a page. Include the first matching view together with its ancestors.
+    return rows()
+      .slice(0, Math.max(limit(), firstMatch() + 1))
+      .map((entry) => entry.node)
+  })
 
   const tabKey = createMemo(() => visible().find((node) => node.key === focused())?.key ?? visible()[0]?.key)
   let container: HTMLDivElement | undefined
+  createKeyed(
+    () => rows()[firstMatch()]?.node.key,
+    (key) => {
+      const frame = requestAnimationFrame(() => {
+        const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
+        container?.querySelector('[data-node-key="' + CSS.escape(key) + '"]')?.scrollIntoView(options)
+      })
+      onCleanup(() => cancelAnimationFrame(frame))
+    },
+  )
 
   function instanceSize(node: ElementNode) {
     const element = node.index === undefined ? undefined : props.elements[node.index]
 
-    if (element) return Math.round(element.width * 10) / 10 + " × " + Math.round(element.height * 10) / 10 + " pt"
+    if (element?.width !== undefined && element.height !== undefined)
+      return Math.round(element.width * 10) / 10 + " × " + Math.round(element.height * 10) / 10 + " pt"
   }
 
   const label = (node: ElementNode) =>
@@ -72,6 +86,7 @@ export default function Hierarchy(props: {
       ? ctx.t("simTreeOther")
       : node.label || node.identifier || node.role || ctx.t("simTreeContainer")
 
+  let lastLiveNodes: ReadonlyMap<string, ElementNode> | undefined
   createKeyed(tree, (current) => {
     const initial = new Set<string>()
 
@@ -89,41 +104,48 @@ export default function Hierarchy(props: {
     const selected = key ? current.nodes.get(key) : undefined
 
     for (let parent = selected?.parent; parent; parent = parent.parent) initial.add(parent.key)
+    const previous = lastLiveNodes
+    lastLiveNodes = props.live ? current.nodes : undefined
+    if (props.live && previous) {
+      const open = expanded()
+      for (const key of current.nodes.keys()) {
+        if (!previous.has(key)) continue
+        if (open.has(key)) initial.add(key)
+        else initial.delete(key)
+      }
+      setExpanded(initial)
+      return
+    }
     setExpanded(initial)
     show(Math.max(100, rows().findIndex((entry) => entry.node === selected) + 1))
   })
 
-  createKeyed(
-    () => {
-      const key = selectedKey()
+  createKeyed(selectedKey, (key) => {
+    const selected = raw().nodes.get(key)
+    if (!selected) return
+    if (query() && !rows().some((entry) => entry.node.key === selected.key)) setQuery("")
+    const node = tree().nodes.get(selected.key)
 
-      return key ? raw().nodes.get(key) : undefined
-    },
-    (selected) => {
-      if (query() && !rows().some((entry) => entry.node.key === selected.key)) setQuery("")
-      const node = tree().nodes.get(selected.key)
+    if (!node) return
+    setExpanded((previous) => {
+      const next = new Set(previous)
 
-      if (!node) return
-      setExpanded((previous) => {
-        const next = new Set(previous)
+      for (let parent = node.parent; parent; parent = parent.parent) next.add(parent.key)
 
-        for (let parent = node.parent; parent; parent = parent.parent) next.add(parent.key)
+      return next
+    })
 
-        return next
-      })
+    const index = rows().findIndex((entry) => entry.node === node)
+    show((previous) => Math.max(previous, index + 1))
+    focus(node.key)
 
-      const index = rows().findIndex((entry) => entry.node === node)
-      show((previous) => Math.max(previous, index + 1))
-      focus(node.key)
+    const frame = requestAnimationFrame(() => {
+      const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
+      container?.querySelector('[aria-selected="true"]')?.scrollIntoView(options)
+    })
 
-      const frame = requestAnimationFrame(() => {
-        const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
-        container?.querySelector('[aria-selected="true"]')?.scrollIntoView(options)
-      })
-
-      onCleanup(() => cancelAnimationFrame(frame))
-    },
-  )
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
 
   function toggle(node: ElementNode) {
     if (!node.children.length) return
@@ -212,79 +234,88 @@ export default function Hierarchy(props: {
         />
       </div>
       <div role="tree" aria-label={ctx.t("simTreeTitle")} ref={container}>
-        <For each={visible()} fallback={<p>{ctx.t("simTreeNoMatch")}</p>}>
-          {(node, index) => {
-            const isOpen = () => !!query().trim() || expanded().has(node.key)
-            const count = () => (node.index === undefined ? 0 : (props.reviewCount?.(node.index) ?? 0))
+        <For each={visible().map((entry) => entry.key)} fallback={<p>{ctx.t("simTreeNoMatch")}</p>}>
+          {(key, index) => {
+            const initial = visible()[index()]
+            const node = () => tree().nodes.get(key) ?? initial
+            const isOpen = () => !!query().trim() || expanded().has(node().key)
+            const count = () => {
+              const index = node().index
+              return index === undefined ? 0 : (props.reviewCount?.(index) ?? 0)
+            }
+            const source = () => {
+              const index = node().index
+              return index === undefined ? undefined : props.sourceFile?.(index)
+            }
 
             return (
               <div
                 role="treeitem"
                 data-row={index()}
-                data-node-kind={node.kind ?? "element"}
-                data-node-key={node.key}
+                data-node-kind={node().kind ?? "element"}
+                data-node-key={node().key}
                 aria-label={[
-                  label(node),
-                  node.role !== label(node) && node.role,
-                  node.kind === "instances" && String(node.children.length),
-                  node.occurrence && node.key,
+                  label(node()),
+                  node().role !== label(node()) && node().role,
+                  node().kind === "instances" && String(node().children.length),
+                  node().occurrence && node().key,
                 ]
                   .filter(Boolean)
                   .join(" ")}
-                aria-description={node.identifier && node.identifier !== label(node) ? node.identifier : undefined}
+                aria-description={
+                  node().identifier && node().identifier !== label(node()) ? node().identifier : undefined
+                }
                 aria-level={rows()[index()]?.depth}
-                aria-expanded={node.children.length ? isOpen() : undefined}
-                aria-selected={node.index !== undefined && props.selected === node.index}
-                tabIndex={tabKey() === node.key ? 0 : -1}
+                aria-expanded={node().children.length ? isOpen() : undefined}
+                aria-selected={node().index !== undefined && props.selected === node().index}
+                tabIndex={tabKey() === node().key ? 0 : -1}
                 style={{ "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6) }}
-                title={[
-                  node.identifier,
-                  node.role,
-                  node.key,
-                  node.index !== undefined && props.sourceFile?.(node.index),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                title={[node().identifier, node().role, node().key, source()].filter(Boolean).join(" · ")}
                 onFocus={() => {
-                  focus(node.key)
-                  props.onFocusElement?.(node.index)
+                  focus(node().key)
+                  props.onFocusElement?.(node().index)
                 }}
                 onBlur={() => props.onFocusElement?.(undefined)}
-                onKeyDown={(event) => keys(event, node, index())}
-                onPointerEnter={() => props.onHover?.(node.index)}
+                onKeyDown={(event) => keys(event, node(), index())}
+                onPointerEnter={() => props.onHover?.(node().index)}
                 onPointerLeave={() => props.onHover?.(undefined)}
-                onClick={() => activate(node)}
+                onClick={() => activate(node())}
               >
                 <span
                   aria-hidden="true"
                   class="sim-node-toggle"
                   onClick={(event) => {
-                    if (node.children.length) {
+                    if (node().children.length) {
                       event.stopPropagation()
-                      toggle(node)
+                      toggle(node())
                     }
                   }}
                 >
-                  <Show when={node.children.length}>
+                  <Show when={node().children.length}>
                     <ctx.ui.Icon name={isOpen() ? "chevron-down" : "chevron-right"} />
                   </Show>
                 </span>
                 <span class="sim-node-text">
-                  <span class="sim-node-label">{label(node)}</span>
-                  <Show when={node.identifier && node.identifier !== label(node) && node.parent?.kind !== "instances"}>
-                    <span class="sim-node-identifier">{node.identifier}</span>
+                  <span class="sim-node-label">{label(node())}</span>
+                  <Show
+                    when={
+                      node().identifier && node().identifier !== label(node()) && node().parent?.kind !== "instances"
+                    }
+                  >
+                    <span class="sim-node-identifier">{node().identifier}</span>
                   </Show>
-                  <Show when={node.occurrence}>
+                  <Show when={node().occurrence}>
                     <span class="sim-node-path">
-                      #{node.occurrence} · {instanceSize(node)}
+                      #{node().occurrence}
+                      <Show when={instanceSize(node())}>{(size) => " · " + size()}</Show>
                     </span>
                   </Show>
                 </span>
-                <Show when={node.role && node.role !== label(node)}>
-                  <span class="sim-node-role">{node.role}</span>
+                <Show when={node().role && node().role !== label(node())}>
+                  <span class="sim-node-role">{node().role}</span>
                 </Show>
-                <Show when={node.kind === "instances"}>
-                  <span class="sim-node-count">{node.children.length}</span>
+                <Show when={node().kind === "instances"}>
+                  <span class="sim-node-count">{node().children.length}</span>
                 </Show>
                 <Show when={count()}>
                   <span>{count()}</span>
@@ -299,8 +330,8 @@ export default function Hierarchy(props: {
           {full() ? ctx.t("simTreeFocused") : ctx.t("simTreeAll")}
         </Button>
       </Show>
-      <Show when={rows().length > limit()}>
-        <Button size="small" onClick={() => show(limit() + 100)}>
+      <Show when={rows().length > visible().length}>
+        <Button size="small" onClick={() => show(visible().length + 100)}>
           {ctx.t("simTreeShowMore")}
         </Button>
       </Show>

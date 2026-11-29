@@ -138,7 +138,8 @@ async def execute(client, pointer, op):
         return True
     if kind == "hierarchy":
         result = await client.accessibility_info(None, AccessibilityInfoOptions(nested=True))
-        return json.loads(result.json)
+        # XCTest dictionaries can enumerate identical attributes in different orders.
+        return json.loads(result.json, object_pairs_hook=lambda pairs: dict(sorted(pairs)))
     if pointer.gesture is not None:
         raise RuntimeError("A simulator touch is already active")
     if kind in ("tap", "longPress"):

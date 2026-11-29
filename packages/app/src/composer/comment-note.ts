@@ -95,7 +95,7 @@ function formatViewHierarchy(view: IosReview.ViewHierarchy, udid: string, role?:
   const lines = [
     `${origin} path ${view.path.join("/") || "root"}, hierarchy depth ${view.depth}. Exploded layer spacing is visual only.`,
     relatives.join(", "),
-    `Screen frame (${box.x}, ${box.y}), ${box.width} × ${box.height} pt`,
+    box ? `Screen frame (${box.x}, ${box.y}), ${box.width} × ${box.height} pt` : "Screen frame unavailable",
   ]
 
   if (view.kind === "sdk") {

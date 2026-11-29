@@ -1,3 +1,4 @@
+import { simulatorLiveHierarchy } from "@opencode/core/ios-simulator-live-hierarchy"
 import { Instance } from "@opencode/core/instance/service"
 import { lookupSourceCandidates } from "@opencode/core/ios-source-candidate-lookup"
 import { idbPointerAvailable } from "@opencode/core/ios-simulator-idb"
@@ -30,6 +31,7 @@ const failed = (error: { _tag?: string; message: string }) =>
       : error._tag === "DeviceSelectionError"
         ? new InvalidRequestError({ message: error.message, field: "udid" })
         : unavailable(error)
+export const liveHierarchy = (udid: string, after?: string) => simulatorLiveHierarchy(udid, after).pipe(Effect.mapError(failed))
 export const liveFrame = (udid: string, after?: string, visualOnly?: boolean, responsive?: boolean) => {
   if (visualOnly && responsive)
     return Effect.fail(new InvalidRequestError({ field: "responsive", message: "Choose one live display mode" }))

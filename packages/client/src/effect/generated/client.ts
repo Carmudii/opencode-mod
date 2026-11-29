@@ -264,6 +264,8 @@ import type {
   ExperimentalIosReviewMutateInput,
   ExperimentalIosReviewMutateOutput,
   ExperimentalIosSimulatorDevicesOutput,
+  ExperimentalIosSimulatorLiveHierarchyInput,
+  ExperimentalIosSimulatorLiveHierarchyOutput,
   ExperimentalIosSimulatorLiveFrameInput,
   ExperimentalIosSimulatorLiveFrameOutput,
   ExperimentalIosSimulatorFrameInput,
@@ -1765,6 +1767,14 @@ const EndpointExperimentalIosSimulatorDevices = (raw: RawClient["server.experime
     raw["iosSimulator.devices"]({}).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalIosSimulatorLiveHierarchy =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorLiveHierarchyInput) =>
+    preserveEffect<ExperimentalIosSimulatorLiveHierarchyOutput>()(
+      raw["iosSimulator.liveHierarchy"]({ query: { udid: input["udid"], after: input["after"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
 const EndpointExperimentalIosSimulatorLiveFrame =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorLiveFrameInput) =>
     preserveEffect<ExperimentalIosSimulatorLiveFrameOutput>()(
@@ -2166,6 +2176,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   },
   iosSimulator: {
     devices: EndpointExperimentalIosSimulatorDevices(raw),
+    liveHierarchy: EndpointExperimentalIosSimulatorLiveHierarchy(raw),
     liveFrame: EndpointExperimentalIosSimulatorLiveFrame(raw),
     frame: EndpointExperimentalIosSimulatorFrame(raw),
     snapshot: EndpointExperimentalIosSimulatorSnapshot(raw),

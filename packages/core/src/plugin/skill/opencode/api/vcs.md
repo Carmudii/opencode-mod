@@ -44,8 +44,10 @@ Diff HEAD to the working copy (working), the base merge-base to the working copy
 Parameters:
 - `mode: "working" | "branch" | "committed"`
 - `base?: string`
+- `path?: string`
 - `context?: string`
 - `untracked?: "files" | "folders"`
+- `experimental.folder?: string`
 
 Returns: `{ location: Location.PublicRef; data: FileDiff.Info[] }`
 

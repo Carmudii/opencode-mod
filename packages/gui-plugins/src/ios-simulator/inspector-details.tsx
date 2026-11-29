@@ -38,7 +38,9 @@ function path(indices: readonly number[]) {
   return ["root", ...indices].join(" / ")
 }
 
-function frameRows(frame: Frame, review: boolean): Row[] {
+function frameRows(frame: Frame | undefined, review: boolean): Row[] {
+  if (!frame) return [{ name: "Projection", value: "Screen frame unavailable" }]
+
   return (["x", "y", "width", "height"] as const).map((key) => ({
     name: label(key),
     value: frame[key] + " pt",
@@ -53,7 +55,8 @@ function frameText(frame: Frame) {
 const property = (key: string) => "property:" + key
 
 export function InspectorDetails(props: {
-  element: Component
+  element?: Component
+  identifier?: string
   viewHierarchy?: IosReview.ViewHierarchy
   match?: Mapping["matches"][number]
   mapping?: Mapping
@@ -64,9 +67,9 @@ export function InspectorDetails(props: {
   runtimeSession?: string
   modifiers: readonly string[]
   constraints: readonly { key: string; label: string; identifier?: string; edgeId?: string }[]
-  source: JSX.Element
+  source?: JSX.Element
   comments: readonly string[]
-  review: (target: string, trigger?: HTMLElement) => void
+  review?: (target: string, trigger?: HTMLElement) => void
 }) {
   function Section(section: { title: string; origin?: string; rows?: Row[]; children?: JSX.Element }) {
     return (
@@ -81,10 +84,10 @@ export function InspectorDetails(props: {
           <dl>
             <For each={section.rows}>
               {(row) => (
-                <div class="sim-property-row" tabIndex={row.target ? -1 : undefined}>
+                <div class="sim-property-row" tabIndex={row.target && props.review ? -1 : undefined}>
                   <dt>{row.name}</dt>
                   <dd>{row.value}</dd>
-                  <Show when={row.target}>
+                  <Show when={props.review && row.target}>
                     {(key) => (
                       <IconButton
                         class="sim-property-comment"
@@ -92,7 +95,7 @@ export function InspectorDetails(props: {
                         variant="ghost-muted"
                         icon={<Icon name="comment" size="small" />}
                         aria-label={"Add review comment on " + (row.reviewLabel ?? row.name + " · " + row.value)}
-                        onClick={(event) => props.review(key(), event.currentTarget)}
+                        onClick={(event) => props.review?.(key(), event.currentTarget)}
                       />
                     )}
                   </Show>
@@ -106,15 +109,14 @@ export function InspectorDetails(props: {
     )
   }
 
-  const ax = () => props.element
-
   const native = () => {
     const view = props.viewHierarchy
 
     return view?.kind === "sdk" ? view : undefined
   }
 
-  const identity = () => fields({ label: ax().label, identifier: ax().identifier, role: ax().role }, property)
+  const identity = (element: Component) =>
+    fields({ label: element.label, identifier: element.identifier, role: element.role }, property)
 
   const nativeProperties = () =>
     Object.entries(props.match?.properties ?? {}).filter(([key]) => !key.startsWith("modifier:"))
@@ -143,33 +145,41 @@ export function InspectorDetails(props: {
 
   return (
     <div class="sim-properties" role="region" aria-label="Element details">
-      <Show when={!native()}>
-        <Section title="Accessibility" origin="Accessibility snapshot" rows={identity()} />
-        <Section title="Bounds" origin="Accessibility snapshot · screen points" rows={frameRows(ax(), !props.match)} />
-        <Show when={ax().path || ax().ancestors?.length}>
-          <Section
-            title="Accessibility hierarchy"
-            origin="Accessibility snapshot"
-            rows={[
-              ...fields({ path: ax().path && path(ax().path!) }),
-              ...(ax().ancestors ?? []).map((parent) => ({
-                name: path(parent.path),
-                value: [parent.role, parent.label, parent.identifier].filter(Boolean).join(" · ") || "Container",
-              })),
-            ]}
-          />
-        </Show>
-        <Show when={Object.keys(ax().attributes ?? {}).length}>
-          <Section
-            title="Raw AX attributes"
-            origin="Accessibility snapshot"
-            rows={Object.entries(ax().attributes ?? {}).map(([name, value]) => ({
-              name,
-              value: display(value),
-              target: "property:attributes." + name,
-            }))}
-          />
-        </Show>
+      <Show when={!native() && props.element}>
+        {(ax) => (
+          <>
+            <Section title="Accessibility" origin="Accessibility snapshot" rows={identity(ax())} />
+            <Section
+              title="Bounds"
+              origin="Accessibility snapshot · screen points"
+              rows={frameRows(ax(), !props.match)}
+            />
+            <Show when={ax().path || ax().ancestors?.length}>
+              <Section
+                title="Accessibility hierarchy"
+                origin="Accessibility snapshot"
+                rows={[
+                  ...fields({ path: ax().path && path(ax().path!) }),
+                  ...(ax().ancestors ?? []).map((parent) => ({
+                    name: path(parent.path),
+                    value: [parent.role, parent.label, parent.identifier].filter(Boolean).join(" · ") || "Container",
+                  })),
+                ]}
+              />
+            </Show>
+            <Show when={Object.keys(ax().attributes ?? {}).length}>
+              <Section
+                title="Raw AX attributes"
+                origin="Accessibility snapshot"
+                rows={Object.entries(ax().attributes ?? {}).map(([name, value]) => ({
+                  name,
+                  value: display(value),
+                  target: "property:attributes." + name,
+                }))}
+              />
+            </Show>
+          </>
+        )}
       </Show>
       <Show when={native()}>
         {(view) => (
@@ -180,7 +190,7 @@ export function InspectorDetails(props: {
               rows={fields({
                 class: view().className,
                 instance: view().instanceId,
-                "Accessibility identifier": ax().identifier || undefined,
+                "Accessibility identifier": props.identifier || props.element?.identifier || undefined,
                 bundle: view().bundleId,
               })}
             />
@@ -387,25 +397,27 @@ export function InspectorDetails(props: {
         )}
       </Show>
       <Section title="Capture context" origin="Simulator and Inspector SDK" rows={context()} />
-      <Section title="Source">
-        {props.source}
-        <Show when={!native() && props.match?.source}>
-          {(source) => <Section title="Component source" origin="Source map" rows={fields(source())} />}
-        </Show>
-        <For each={props.match?.bindings}>
-          {(binding) => (
-            <details class="sim-binding-details">
-              <summary>
-                {label(binding.kind)} · {binding.name} · {binding.verification}
-              </summary>
-              <Section title="Binding evidence" rows={fields({ ...binding, source: undefined })} />
-              <Show when={binding.source}>
-                {(source) => <Section title="Source location" rows={fields(source())} />}
-              </Show>
-            </details>
-          )}
-        </For>
-      </Section>
+      <Show when={props.review || props.match || props.source}>
+        <Section title="Source">
+          {props.source}
+          <Show when={!native() && props.match?.source}>
+            {(source) => <Section title="Component source" origin="Source map" rows={fields(source())} />}
+          </Show>
+          <For each={props.match?.bindings}>
+            {(binding) => (
+              <details class="sim-binding-details">
+                <summary>
+                  {label(binding.kind)} · {binding.name} · {binding.verification}
+                </summary>
+                <Section title="Binding evidence" rows={fields({ ...binding, source: undefined })} />
+                <Show when={binding.source}>
+                  {(source) => <Section title="Source location" rows={fields(source())} />}
+                </Show>
+              </details>
+            )}
+          </For>
+        </Section>
+      </Show>
       <Show when={props.comments.length}>
         <Section title="Comments">
           <For each={props.comments}>{(comment) => <p>{comment}</p>}</For>

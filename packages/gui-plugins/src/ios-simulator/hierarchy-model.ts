@@ -1,6 +1,9 @@
 import type { Component, Snapshot } from "./review-evidence"
 
 type Identity = Pick<Component, "label" | "identifier" | "role">
+export type HierarchyElement = Identity &
+  Pick<Component, "path" | "ancestors"> &
+  Partial<Pick<Component, "width" | "height">>
 
 export function isFlatApplication(shot: Snapshot) {
   const root = shot.elements[0]
@@ -22,7 +25,7 @@ export interface ElementNode extends Identity {
   children: ElementNode[]
 }
 
-export function hierarchy(elements: ReadonlyArray<Component>) {
+export function hierarchy(elements: ReadonlyArray<HierarchyElement>, native = false) {
   const roots: ElementNode[] = []
   const nodes = new Map<string, ElementNode>()
   const anonymous = { label: "", identifier: "", role: "" }
@@ -41,10 +44,23 @@ export function hierarchy(elements: ReadonlyArray<Component>) {
 
   for (const [index, element] of elements.entries()) {
     let parent: ElementNode | undefined
+    if (native) {
+      const key = element.path ? "root/" + element.path.join("/") : "item/" + index
+      nodes.set(key, {
+        index,
+        key,
+        label: element.label,
+        identifier: element.identifier,
+        role: element.role,
+        children: [],
+      })
+      continue
+    }
 
     if (element.path) {
       for (let depth = 0; depth < element.path.length; depth++) {
-        const key = "root/" + element.path.slice(0, depth).join("/")
+        const prefix = element.path.slice(0, depth).join("/")
+        const key = "root/" + prefix
         parent = insert(key, element.ancestors?.find((ancestor) => ancestor.path.length === depth) ?? anonymous, parent)
       }
     }
@@ -53,9 +69,16 @@ export function hierarchy(elements: ReadonlyArray<Component>) {
     const node = insert(key, element, parent)
     Object.assign(node, { index, label: element.label, identifier: element.identifier, role: element.role })
   }
+  if (native) {
+    for (const node of nodes.values()) {
+      node.parent = nodes.get(node.key.slice(0, node.key.lastIndexOf("/")))
+      ;(node.parent ? node.parent.children : roots).push(node)
+    }
+  }
   // Two AX targets may share both their label and identifier. Keep the raw path visible for those rows.
 
   for (const siblings of [roots, ...Array.from(nodes.values(), (node) => node.children)]) {
+    if (native) siblings.sort((a, b) => (elements[a.index!].path?.at(-1) ?? 0) - (elements[b.index!].path?.at(-1) ?? 0))
     const counts = new Map<string, number>()
     const identity = (node: ElementNode) => JSON.stringify([node.label, node.identifier, node.role])
 
@@ -166,7 +189,7 @@ export function visibleNodes(
   containerLabel = "Container",
 ) {
   const search = query.trim().toLocaleLowerCase()
-  const visible = new Set<string>()
+  const visible = new Map<string, boolean>()
 
   if (search)
     for (const node of tree.nodes.values()) {
@@ -182,21 +205,22 @@ export function visibleNodes(
         .toLocaleLowerCase()
 
       if (text.includes(search)) {
-        let current: ElementNode | undefined = node
+        visible.set(node.key, true)
+        let current = node.parent
 
         while (current && !visible.has(current.key)) {
-          visible.add(current.key)
+          visible.set(current.key, false)
           current = current.parent
         }
       }
     }
 
-  const rows: { node: ElementNode; depth: number }[] = []
+  const rows: { node: ElementNode; depth: number; matched: boolean }[] = []
 
   function walk(nodes: readonly ElementNode[], depth: number) {
     for (const node of nodes) {
       if (search && !visible.has(node.key)) continue
-      rows.push({ node, depth })
+      rows.push({ node, depth, matched: visible.get(node.key) === true })
 
       if (search || expanded.has(node.key)) walk(node.children, depth + 1)
     }

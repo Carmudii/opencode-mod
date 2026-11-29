@@ -46,6 +46,12 @@ export async function thumbnail(shot: Snapshot, element: Component) {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+const application = Schema.Struct({
+  label: Schema.String,
+  identifier: Schema.String,
+  pid: Schema.optionalKey(Schema.String),
+})
+
 const readAX = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -54,6 +60,7 @@ const readAX = Schema.decodeUnknownOption(
         role: Schema.String,
         identifierCount: Schema.optionalKey(count),
         signatureCount: Schema.optionalKey(count),
+        application: Schema.optionalKey(application),
       }),
     }),
   ),
@@ -64,9 +71,61 @@ export type ElementLocator = Pick<Component, "identifier" | "label" | "role"> & 
   targetPath?: readonly number[]
   identifierCount: number
   signatureCount?: number
+  application?: typeof application.Type
 }
 
-export function elementLocator(shot: Snapshot, element: Component): ElementLocator {
+type MeasuredTree = Pick<Snapshot, "elements" | "hierarchyKind" | "width" | "height">
+
+const applicationRole = /^(?:AX|XCUIElementType)?Application$/
+
+function foregroundApplication(shot: MeasuredTree, element: Component) {
+  const first = shot.elements[0]
+
+  const root =
+    first?.path?.length === 0 && applicationRole.test(first.role)
+      ? first
+      : shot.hierarchyKind !== "accessibility" && element.path?.[0] === 0
+        ? shot.elements.find((row) => row.path?.length === 1 && row.path[0] === 0)
+        : undefined
+
+  if (!root) return
+
+  if (!applicationRole.test(root.role)) {
+    // Maestro can expose the app as a named, screen-sized wrapper under an anonymous root.
+    const outer = root.ancestors?.[0]
+    const child = element === root ? shot.elements.find((row) => row.path?.[0] === 0 && row.path.length > 1) : element
+    const owner = child?.ancestors?.find((row) => row.path.length === 1 && row.path[0] === 0)
+
+    if (
+      root.role ||
+      root.identifier ||
+      !root.label ||
+      root.attributes?.accessibilityText !== root.label ||
+      root.x !== 0 ||
+      root.y !== 0 ||
+      root.width !== shot.width ||
+      root.height !== shot.height ||
+      outer?.path.length !== 0 ||
+      outer.label ||
+      outer.role ||
+      outer.identifier ||
+      owner?.label !== root.label ||
+      owner.role !== root.role ||
+      owner.identifier !== root.identifier
+    )
+      return
+  }
+
+  const pid = root.attributes?.pid
+
+  return {
+    label: root.label.length <= 256 ? root.label.trim() : "",
+    identifier: root.identifier.length <= 256 ? root.identifier.trim() : "",
+    ...(pid && /^[1-9]\d{0,9}$/.test(pid) && { pid }),
+  }
+}
+
+export function elementLocator(shot: MeasuredTree, element: Component): ElementLocator {
   const { identifier, label, role, path } = element
   const candidates = shot.elements.filter((row) => row.identifier === identifier)
 
@@ -78,15 +137,26 @@ export function elementLocator(shot: Snapshot, element: Component): ElementLocat
     hierarchyKind: shot.hierarchyKind ?? "full",
     identifierCount: candidates.length,
     signatureCount: candidates.filter((row) => row.label === label && row.role === role).length,
+    application: foregroundApplication(shot, element),
   }
 }
 
-export function matchingElement(shot: Snapshot, item: ElementLocator) {
+function inApplication(shot: MeasuredTree, index: number, before: ElementLocator["application"]) {
+  const now = foregroundApplication(shot, shot.elements[index])
+
+  if (!before || !now) return before === now ? index : undefined
+  const shared = (["label", "identifier", "pid"] as const).filter((key) => before[key] && now[key])
+
+  if (shared.length && shared.every((key) => before[key] === now[key])) return index
+}
+
+export function matchingElement(shot: MeasuredTree, item: ElementLocator) {
   const candidates = shot.elements
     .map((element, index) => ({ element, index }))
     .filter(({ element }) => element.identifier === item.identifier)
 
-  if (item.identifier && item.identifierCount === 1 && candidates.length === 1) return candidates[0].index
+  if (item.identifier && item.identifierCount === 1 && candidates.length === 1)
+    return inApplication(shot, candidates[0].index, item.application)
   // Older snapshots used the full XCTest tree. The fast accessibility tree has its own index paths.
   const path = item.targetPath?.join("/")
 
@@ -97,7 +167,7 @@ export function matchingElement(shot: Snapshot, item: ElementLocator) {
   if (peers.length !== item.signatureCount) return
   const samePath = peers.filter(({ element }) => element.path?.join("/") === path)
 
-  return samePath.length === 1 ? samePath[0].index : undefined
+  return samePath.length === 1 ? inApplication(shot, samePath[0].index, item.application) : undefined
 }
 
 export function matchingReviewElement(
@@ -115,6 +185,7 @@ export function matchingReviewElement(
       role: ax.role,
       identifierCount: ax.identifierCount,
       signatureCount: ax.signatureCount,
+      application: ax.application,
       targetPath: path?.path,
       hierarchyKind: path?.kind ?? "full",
     })
@@ -131,7 +202,7 @@ export function matchingReviewElement(
       : [],
   )
 
-  return matches.length === 1 ? matches[0] : undefined
+  return matches.length === 1 ? inApplication(shot, matches[0], ax?.application) : undefined
 }
 
 export async function referenceThumbnail(file: File) {

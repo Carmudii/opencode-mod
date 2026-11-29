@@ -9,6 +9,7 @@ import { Effect, Option, Schema } from "effect"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { swiftDeclaration } from "./ios-source-symbols.js"
 import { selectDevice, SimulatorError } from "./ios-simulator.js"
+import { readSceneNodes, sceneBytes, sceneNodes } from "./ios-simulator-scene.js"
 
 const run = promisify(execFile)
 const limit = 8 * 1024 * 1024
@@ -405,7 +406,7 @@ function resolveAnchor(file: SourceFile | undefined, anchor: { line: number; ide
 // app container by descriptor so a renamed directory or symlink cannot redirect the write.
 const writeRequest = `import os, sys
 root, session, nonce = sys.argv[1:4]
-import json
+import json, re
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 directory = os.open(root, flags)
 for component in ("Library", "Caches", "OpenCodeInspector"):
@@ -416,14 +417,20 @@ payload = {"version":1,"sessionId":session,"nonce":nonce}
 if len(sys.argv) > 4:
     slot = "capture-" + nonce
     def remove_slot(name):
-        try: sub = os.open(name, flags, dir_fd=directory)
+        # Detach the mailbox name before cleanup so an interrupted producer cannot publish another page.
+        closing = "." + name + ".closing"
+        try: os.rename(name, closing, src_dir_fd=directory, dst_dir_fd=directory)
+        except FileNotFoundError: pass
+        try: sub = os.open(closing, flags, dir_fd=directory)
         except FileNotFoundError: return
         try:
-            for item in ("pending", "input.json", "reply.json"):
-                try: os.unlink(item, dir_fd=sub)
-                except FileNotFoundError: pass
+            with os.scandir(sub) as entries:
+                for entry in entries:
+                    if entry.name in ("pending", "input.json", "reply.json") or re.fullmatch(r"nodes-(?:0|[1-9][0-9]{0,3})[.]json", entry.name):
+                        try: os.unlink(entry.name, dir_fd=sub)
+                        except FileNotFoundError: pass
         finally: os.close(sub)
-        try: os.rmdir(name, dir_fd=directory)
+        try: os.rmdir(closing, dir_fd=directory)
         except FileNotFoundError: pass
     if sys.argv[4] == "cleanup":
         remove_slot(slot)
@@ -431,13 +438,14 @@ if len(sys.argv) > 4:
         except FileNotFoundError: pass
         sys.exit(0)
     # A killed host might leave an unconsumed ticket for a suspended application.
-    import re, time
+    import time
     with os.scandir(directory) as entries:
         for entry in entries:
-            if re.fullmatch(r"capture-[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", entry.name):
+            name = entry.name[1:-8] if entry.name.startswith(".capture-") and entry.name.endswith(".closing") else entry.name
+            if re.fullmatch(r"capture-[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", name):
                 try:
                     if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < time.time()-60:
-                        remove_slot(entry.name)
+                        remove_slot(name)
                 except OSError: pass
     os.mkdir(slot, 0o700, dir_fd=directory)
     sub = os.open(slot, flags, dir_fd=directory)
@@ -457,7 +465,25 @@ finally:
     except FileNotFoundError: pass
     os.close(directory)`
 
-async function freshExport(container: string, initial: typeof IosSimulator.RuntimeExport.Type, signal: AbortSignal) {
+async function runtimeGraph(container: string, native: boolean) {
+  const bytes = await scopedBytes(
+    container,
+    join(container, "Library/Caches/OpenCodeInspector/v1.json"),
+    native ? sceneBytes : limit,
+  )
+  const data = JSON.parse(bytes.toString("utf8"))
+  if (native && (!Array.isArray(data?.nodes) || data.nodes.length > sceneNodes))
+    throw new Error("The native source graph exceeds the view scene limit")
+  return Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(data)
+}
+
+async function freshExport(
+  container: string,
+  initial: typeof sceneDiscovery.Type,
+  signal: AbortSignal,
+  native: boolean,
+  watchHeader: boolean,
+) {
   if (!initial.refresh?.sessionId || !initial.build?.id)
     throw new Error("The running app has not enabled live Inspector refresh")
   const nonce = randomUUID().toUpperCase()
@@ -472,8 +498,17 @@ async function freshExport(container: string, initial: typeof IosSimulator.Runti
     const deadline = performance.now() + 10000
     while (performance.now() < deadline) {
       await delay(125, undefined, { signal })
-      const bytes = await scopedBytes(container, join(container, "Library/Caches/OpenCodeInspector/v1.json"))
-      const next = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(bytes.toString("utf8")))
+      if (watchHeader) {
+        const header = await readSceneDiscovery(container)
+        if (
+          header?.bundleId !== initial.bundleId ||
+          header.build?.id !== initial.build.id ||
+          header.refresh?.sessionId !== initial.refresh.sessionId
+        )
+          throw new Error("The app or inspector session changed during capture")
+        if (header.refresh.nonce !== nonce) continue
+      }
+      const next = await runtimeGraph(container, native)
       if (
         next.bundleId !== initial.bundleId ||
         next.build?.id !== initial.build.id ||
@@ -496,6 +531,44 @@ async function appContainer(udid: string, bundleId: string, kind: "app" | "data"
   return realpath(stdout.trim())
 }
 
+const sceneDiscovery = Schema.Struct({
+  bundleId: IosSimulator.RuntimeExport.fields.bundleId,
+  build: IosSimulator.RuntimeExport.fields.build,
+  refresh: IosSimulator.RuntimeExport.fields.refresh,
+})
+
+async function readSceneDiscovery(container: string) {
+  const path = join(container, "Library/Caches/OpenCodeInspector/view-scene-info.json")
+  const bytes = await scopedBytes(container, path, 8192).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  return bytes && Schema.decodeUnknownSync(sceneDiscovery)(JSON.parse(bytes.toString("utf8")))
+}
+
+async function sourceGraph(
+  container: string,
+  bundleId: string,
+  native: typeof IosSimulator.ViewLayerInput.Type | undefined,
+  fresh: boolean,
+  signal: AbortSignal,
+) {
+  if (native) {
+    const matches = (graph: typeof sceneDiscovery.Type) =>
+      graph.bundleId === bundleId &&
+      graph.refresh?.sessionId === native.runtimeSessionId &&
+      graph.build?.id === native.buildId
+    const header = await readSceneDiscovery(container)
+    if (header && matches(header)) return freshExport(container, header, signal, true, true)
+    // A legacy SDK can inherit the previous build's discovery file in its app container.
+    const graph = await runtimeGraph(container, true)
+    if (!matches(graph)) throw new Error("The selected native view or its runtime session changed")
+    return freshExport(container, graph, signal, true, false)
+  }
+  const graph = await runtimeGraph(container, false)
+  if (graph.bundleId !== bundleId) throw new Error("Inspector export belongs to another bundle")
+  return fresh ? freshExport(container, graph, signal, false, false) : graph
+}
+
 async function captureApp<T>(
   directory: string,
   udid: string,
@@ -506,7 +579,8 @@ async function captureApp<T>(
   decode: (
     receipt: Record<string, unknown>,
     identity: { bundleId: string; buildId: string; runtimeSessionId: string; capturedAt: string },
-  ) => T,
+    readPage: (index: number, maxBytes: number) => Promise<Buffer>,
+  ) => T | Promise<T>,
 ) {
   Schema.decodeUnknownSync(IosSimulator.ViewSceneInput)(input)
   const unavailable =
@@ -516,25 +590,31 @@ async function captureApp<T>(
   if ((await realpath(directory)) === sep) throw new Error("Select a project directory")
   const container = await appContainer(udid, input.bundleId, "data", signal)
   const mailbox = join(container, "Library/Caches/OpenCodeInspector")
-  const initial = await scopedBytes(container, join(mailbox, "v1.json")).catch((cause: NodeJS.ErrnoException) => {
-    if (cause.code === "ENOENT") throw new Error(unavailable)
-    throw cause
-  })
-  const raw = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(initial.toString("utf8")))
-  if (raw.bundleId !== input.bundleId || !raw.refresh?.[capability] || !raw.build?.id) throw new Error(unavailable)
-  const buildId = raw.build.id
-  const runtimeSessionId = raw.refresh.sessionId
-  async function checkBuild() {
+  async function legacy() {
+    return runtimeGraph(container, false).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code === "ENOENT") throw new Error(unavailable)
+      throw cause
+    })
+  }
+  async function installedBuild() {
     const bundle = await appContainer(udid, input.bundleId, "app", signal)
     const manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(
       JSON.parse((await scopedBytes(bundle, join(bundle, "InspectorEvidence.json"))).toString("utf8")),
     )
-    if (manifest.build.id !== buildId) throw new Error("The installed build changed")
+    return manifest.build.id
   }
-  await checkBuild()
+  const small = capability === "viewHierarchy" ? await readSceneDiscovery(container) : undefined
+  const installed = small ? await installedBuild() : undefined
+  // An older installed SDK can inherit a stale capability file from a previous build.
+  const raw = small?.build && small.build.id === installed ? small : await legacy()
+  if (raw.bundleId !== input.bundleId || !raw.refresh?.[capability] || !raw.build?.id) throw new Error(unavailable)
+  const buildId = raw.build.id
+  const runtimeSessionId = raw.refresh.sessionId
+  if ((installed ?? (await installedBuild())) !== buildId) throw new Error("The installed build changed")
   if (pendingRefresh.has(container)) throw new Error("An Inspector refresh is already pending for this app")
   pendingRefresh.add(container)
   const nonce = randomUUID().toUpperCase()
+  const slot = join(mailbox, "capture-" + nonce)
   const args = ["-I", "-S", "-c", writeRequest, container, runtimeSessionId, nonce]
   const issued = Date.now()
   try {
@@ -550,7 +630,7 @@ async function captureApp<T>(
       await delay(100, undefined, { signal })
       const data = await scopedBytes(
         container,
-        join(mailbox, "capture-" + nonce, "reply.json"),
+        join(slot, "reply.json"),
         capability === "viewHierarchy" ? 4 * 1024 * 1024 : 1200000,
       ).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error
@@ -568,8 +648,21 @@ async function captureApp<T>(
       const time = typeof r.capturedAt === "string" ? Date.parse(r.capturedAt) : NaN
       if (!Number.isFinite(time) || time < issued - 1000 || time > Date.now() + 1000)
         throw new Error("Invalid capture timestamp")
-      const result = decode(r, { bundleId: input.bundleId, buildId, runtimeSessionId, capturedAt: r.capturedAt })
-      await checkBuild()
+      const result = await decode(
+        r,
+        { bundleId: input.bundleId, buildId, runtimeSessionId, capturedAt: r.capturedAt },
+        (index, maxBytes) => scopedBytes(slot, join(slot, "nodes-" + index + ".json"), maxBytes),
+      )
+      if ((await installedBuild()) !== buildId) throw new Error("The installed build changed")
+      if (raw === small) {
+        const current = await readSceneDiscovery(container)
+        if (
+          current?.bundleId !== input.bundleId ||
+          current.build?.id !== buildId ||
+          current.refresh?.sessionId !== runtimeSessionId
+        )
+          throw new Error("The app or inspector session changed during capture")
+      }
       return result
     }
     throw new Error("The foreground app did not acknowledge the capture request")
@@ -639,10 +732,19 @@ export const viewScene = Effect.fn(function* (
   const udid = yield* selectDevice(input.udid)
   return yield* Effect.tryPromise({
     try: (signal) =>
-      captureApp(directory, udid, input, "viewHierarchy", { includeTextures }, signal, (r, identity) => {
-        if (r.version !== 3) throw new Error("Unexpected view scene receipt")
-        return decodeViewScene({ ...r, ...identity })
-      }),
+      captureApp(
+        directory,
+        udid,
+        input,
+        "viewHierarchy",
+        { includeTextures, paged: true },
+        signal,
+        async (r, identity, readPage) => {
+          if (r.version !== 3) throw new Error("Unexpected view scene receipt")
+          const nodes = await readSceneNodes(r, readPage, signal)
+          return decodeViewScene({ ...r, ...identity, nodes })
+        },
+      ),
     catch: (cause) =>
       new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to capture native view scene" }),
   })
@@ -754,15 +856,13 @@ const lookup = Effect.fn(function* (
   return yield* Effect.tryPromise({
     try: async (signal) => {
       const container = await appContainer(udid, input.bundleId, "data", signal)
-      const json = await scopedBytes(container, join(container, "Library/Caches/OpenCodeInspector/v1.json"))
-      const initial = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(json.toString("utf8")))
-      if (initial.bundleId !== input.bundleId) throw new Error("Inspector export belongs to another bundle")
-      if (native && (initial.refresh?.sessionId !== native.runtimeSessionId || initial.build?.id !== native.buildId))
-        throw new Error("The selected native view or its runtime session changed")
-      const raw =
-        native || ("capture" in input && input.capture === "fresh")
-          ? await freshExport(container, initial, signal)
-          : initial
+      const raw = await sourceGraph(
+        container,
+        input.bundleId,
+        native,
+        "capture" in input && input.capture === "fresh",
+        signal,
+      )
       let manifest: typeof IosSimulator.EvidenceManifest.Type | undefined
       if (raw.build || raw.buildId) {
         const bundle = await appContainer(udid, input.bundleId, "app", signal)

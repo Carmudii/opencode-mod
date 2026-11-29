@@ -147,6 +147,12 @@ public enum OpenCodeInspector {
         let nodes: [Node]
     }
 
+    private struct SceneDiscovery: Encodable {
+        let bundleId: String
+        let build: EvidenceManifest.Build?
+        let refresh: RefreshStamp
+    }
+
     /// Explicitly exports a single snapshot of the supplied application windows.
     @MainActor @discardableResult
     public static func export(windows: [UIWindow]) throws -> URL {
@@ -204,6 +210,13 @@ public enum OpenCodeInspector {
         let directory = try directory()
         let url = directory.appendingPathComponent("v1.json")
         try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        let discovery = directory.appendingPathComponent("view-scene-info.json")
+        if let refresh, refresh.viewHierarchy {
+            let header = SceneDiscovery(bundleId: bundleId, build: manifest?.build, refresh: refresh)
+            try JSONEncoder().encode(header).write(to: discovery, options: .atomic)
+        } else if FileManager.default.fileExists(atPath: discovery.path) {
+            try FileManager.default.removeItem(at: discovery)
+        }
         return url
     }
 }

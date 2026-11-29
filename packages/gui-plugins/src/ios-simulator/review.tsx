@@ -214,23 +214,25 @@ export type ReviewPreviewProps = Pick<PanelProps, "session"> & {
 }
 
 export function ReviewTarget(
-  props: PanelProps & {
-    onLayout?: (value: LayoutState | undefined) => void
-    renderPreview?: (selection: ReviewPreviewProps) => JSX.Element
-    pending: readonly IosReview.Draft[]
-    commentAt?: CommentAnchor
-    onCommentClose?: () => void
-    onCommentOpenChange?: (open: boolean) => void
-    initialBundleId?: string
-    capturedAt?: string
-    viewHierarchy?: IosReview.ViewHierarchy
-    isolatedTexture?: string
-    shot: Snapshot
-    element: Component
-    udid: string
-    identifier: string
-    title: string
-  },
+  props: PanelProps &
+    (
+      | { element: Component; viewHierarchy?: IosReview.ViewHierarchy }
+      | { element?: undefined; viewHierarchy: Extract<IosReview.ViewHierarchy, { kind: "sdk" }> }
+    ) & {
+      onLayout?: (value: LayoutState | undefined) => void
+      renderPreview?: (selection: ReviewPreviewProps) => JSX.Element
+      pending: readonly IosReview.Draft[]
+      commentAt?: CommentAnchor
+      onCommentClose?: () => void
+      onCommentOpenChange?: (open: boolean) => void
+      initialBundleId?: string
+      capturedAt?: string
+      isolatedTexture?: string
+      shot: Snapshot
+      udid: string
+      identifier: string
+      title: string
+    },
 ) {
   const ctx = usePlugin<typeof Simulator>()
 
@@ -278,7 +280,7 @@ export function ReviewTarget(
   const measurements = () => {
     const element = peer()
 
-    return element ? comparisonMeasurements(props.element, element) : []
+    return element && props.element ? comparisonMeasurements(props.element, element) : []
   }
 
   const result = createLatest(
@@ -315,8 +317,8 @@ export function ReviewTarget(
   const match = () => (matches().length === 1 ? matches()[0] : matches()[candidate() ?? -1])
 
   const values = (view = native()) => ({
-    ...(!view && properties(props.element)),
-    ...match()?.frame,
+    ...(!view && props.element && properties(props.element)),
+    ...(!view && match()?.frame),
     ...match()?.appearance,
     ...match()?.properties,
     ...(view && {
@@ -641,38 +643,40 @@ export function ReviewTarget(
       const sdkScreen = snapshot?.screen
 
       const element = props.element
-      const locator = !view && props.shot.elements.includes(element) && elementLocator(props.shot, element)
+      const locator = !view && element && props.shot.elements.includes(element) && elementLocator(props.shot, element)
       const edgeId = fieldTargets().find((entry) => entry.key === focus)?.edgeId
       const edge = picked?.constraintDetails?.find((entry) => entry.id === edgeId)
       const selectedKey = focus.replace(/^property:/, "")
 
       const context = JSON.stringify({
-        ...(!view && {
-          ax: {
-            identifier: element.identifier.slice(0, 256),
-            label: element.label.slice(0, 256),
-            role: element.role.slice(0, 128),
-            ...(locator && {
-              identifierCount: locator.identifierCount,
-              ...(element.label.length <= 256 &&
-                element.role.length <= 128 && { signatureCount: locator.signatureCount }),
-            }),
-            frame: { x: element.x, y: element.y, width: element.width, height: element.height },
-            units: "pt",
-            capturedAt: props.capturedAt,
-            runtime: props.shot.runtime?.slice(0, 128),
-            hierarchyKind: props.shot.hierarchyKind ?? "full",
-            path: element.path?.slice(0, 64),
-            attributes: contextFields(element.attributes ?? {}, selectedKey.replace(/^attributes\./, "")),
-          },
-        }),
+        ...(!view &&
+          element && {
+            ax: {
+              identifier: element.identifier.slice(0, 256),
+              label: element.label.slice(0, 256),
+              role: element.role.slice(0, 128),
+              ...(locator && {
+                identifierCount: locator.identifierCount,
+                ...(locator.application && { application: locator.application }),
+                ...(element.label.length <= 256 &&
+                  element.role.length <= 128 && { signatureCount: locator.signatureCount }),
+              }),
+              frame: { x: element.x, y: element.y, width: element.width, height: element.height },
+              units: "pt",
+              capturedAt: props.capturedAt,
+              runtime: props.shot.runtime?.slice(0, 128),
+              hierarchyKind: props.shot.hierarchyKind ?? "full",
+              path: element.path?.slice(0, 64),
+              attributes: contextFields(element.attributes ?? {}, selectedKey.replace(/^attributes\./, "")),
+            },
+          }),
         ...(picked && {
           sdk: {
             capture: result.latest?.mode,
             capturedAt: snapshot?.capturedAt,
             className: picked.className.slice(0, 256),
             instanceId: picked.instanceId?.slice(0, 256),
-            frame: picked.frame,
+            ...((!view || view.frame) && { frame: picked.frame }),
             properties: contextFields({ ...picked.appearance, ...picked.properties }, selectedKey),
             ...(edge && { constraint: contextFields(edge) }),
           },
@@ -693,7 +697,7 @@ export function ReviewTarget(
         ...(snapshot?.build?.id && { buildId: snapshot.build.id }),
         ...(snapshot?.runtimeSessionId && { runtimeSessionId: snapshot.runtimeSessionId }),
         screen: sdkScreen ?? { width: props.shot.width, height: props.shot.height },
-        target: !view && !props.identifier && element.role === "Region" && focus === "element" ? "region" : focus,
+        target: !view && !props.identifier && element?.role === "Region" && focus === "element" ? "region" : focus,
         ...(comparison && { peer: comparison }),
         bundleId: view?.bundleId ?? (props.identifier ? bundle().trim() : ""),
         ...(spatial && { viewHierarchy: spatial }),
@@ -706,7 +710,7 @@ export function ReviewTarget(
             }
           : {
               hierarchyKind: props.shot.hierarchyKind ?? "full",
-              ...(element.path && { targetPath: element.path }),
+              ...(element?.path && { targetPath: element.path }),
               ...(picked && { matchPath: picked.path }),
             }),
         ...(source && { source }),
@@ -723,7 +727,7 @@ export function ReviewTarget(
       } satisfies LocalReviewComment
 
       if (ctx.sessions.current()?.visit !== session.visit) return
-      const picture = view ? Promise.resolve(opened?.texture) : thumbnail(props.shot, element)
+      const picture = !view && element ? thumbnail(props.shot, element) : Promise.resolve(opened?.texture)
       props.screen.composer.attach(reviewNote(ctx.id, record))
 
       if (sendNow) props.screen.composer.send(record.id)
@@ -761,7 +765,7 @@ export function ReviewTarget(
         view.path.join("/") === recorded.path.join("/")
       )
 
-    if (props.element.role === "Region") return row.target === "region" && row.title === props.title
+    if (props.element?.role === "Region") return row.target === "region" && row.title === props.title
 
     if (row.identifier !== props.identifier) return false
 
@@ -891,6 +895,7 @@ export function ReviewTarget(
       </Show>
       <InspectorDetails
         element={props.element}
+        identifier={props.identifier}
         viewHierarchy={props.viewHierarchy}
         match={match()}
         udid={props.udid}
@@ -997,9 +1002,11 @@ export function ReviewTarget(
                     </For>
                   </optgroup>
                 </Show>
-                <optgroup label="Layout">
-                  <For each={layoutKeys}>{(key) => <option value={"property:" + key}>{readable(key)}</option>}</For>
-                </optgroup>
+                <Show when={!native() || native()?.frame}>
+                  <optgroup label="Layout">
+                    <For each={layoutKeys}>{(key) => <option value={"property:" + key}>{readable(key)}</option>}</For>
+                  </optgroup>
+                </Show>
                 <Show when={appearanceKeys().length}>
                   <optgroup label="Appearance">
                     <For each={appearanceKeys()}>

@@ -5,7 +5,7 @@ export type ViewDebuggerRow = {
   parent?: number
   depth?: number
   label: string
-  frame: { x: number; y: number; width: number; height: number }
+  frame?: { x: number; y: number; width: number; height: number }
   quad?: readonly Point[]
   contentsReason?: string
   image?: string
@@ -16,7 +16,7 @@ export type ViewDebuggerRow = {
 export type Camera = { yaw: number; pitch: number; zoom: number; pan: Point; spacing: number }
 
 export function initialCamera(): Camera {
-  return { yaw: -26, pitch: 12, zoom: 1, pan: { x: 0, y: 0 }, spacing: 16 }
+  return { yaw: 0, pitch: 0, zoom: 1, pan: { x: 0, y: 0 }, spacing: 16 }
 }
 
 const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
@@ -30,6 +30,8 @@ function convex(points: readonly Point[]) {
 
 export function corners(row: ViewDebuggerRow) {
   if (row.quad) return convex(row.quad) ? row.quad : undefined
+
+  if (!row.frame) return
   const { x, y, width, height } = row.frame
 
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return
@@ -74,6 +76,42 @@ export function projector(width: number, height: number, viewport: Point, camera
   }
 }
 
+/** Invert the parallel projection on the grabbed layer's constant-depth plane. */
+export function unproject(project: (p: Point, z: number) => Point, cursor: Point, z: number): Point | undefined {
+  const origin = project({ x: 0, y: 0 }, z)
+  const right = project({ x: 1, y: 0 }, z)
+  const down = project({ x: 0, y: 1 }, z)
+
+  const xx = right.x - origin.x,
+    xy = right.y - origin.y
+
+  const yx = down.x - origin.x,
+    yy = down.y - origin.y
+
+  const det = xx * yy - xy * yx
+
+  if (Math.abs(det) < 1e-12) return
+
+  const dx = cursor.x - origin.x,
+    dy = cursor.y - origin.y
+
+  return { x: (dx * yy - dy * yx) / det, y: (dy * xx - dx * xy) / det }
+}
+
+export function zoomAt(camera: Camera, viewport: Point, factor: number, anchor: Point, target = anchor): Camera {
+  const zoom = Math.max(0.25, Math.min(8, camera.zoom * factor))
+  const ratio = zoom / camera.zoom
+
+  return {
+    ...camera,
+    zoom,
+    pan: {
+      x: target.x - viewport.x / 2 - (anchor.x - viewport.x / 2 - camera.pan.x) * ratio,
+      y: target.y - viewport.y / 2 - (anchor.y - viewport.y / 2 - camera.pan.y) * ratio,
+    },
+  }
+}
+
 export function contains(quad: readonly Point[], point: Point) {
   if (quad.length !== 4 || Math.abs(cross(quad[0], quad[1], quad[2])) < 1e-10) return false
   const edges = quad.map((p, i) => cross(p, quad[(i + 1) % 4], point))
@@ -81,8 +119,14 @@ export function contains(quad: readonly Point[], point: Point) {
   return edges.every((n) => n >= 0) || edges.every((n) => n <= 0)
 }
 
-export function pickPlane<T extends { quad: readonly Point[] }>(planes: readonly T[], point: Point) {
-  for (let i = planes.length - 1; i >= 0; i--) if (contains(planes[i].quad, point)) return planes[i]
+export function pickPlane<T extends { quad: readonly Point[] }>(planes: readonly T[], point: Point, behind?: T) {
+  const start = behind ? planes.indexOf(behind) : planes.length
+
+  for (let n = 1; n <= planes.length; n++) {
+    const plane = planes[(start - n + planes.length) % planes.length]
+
+    if (contains(plane.quad, point)) return plane
+  }
 }
 
 /** CSS homography from a width × height image to four ordered screen-space corners. */
@@ -161,6 +205,7 @@ export function stackLayers<T extends { row: ViewDebuggerRow; quad: readonly Poi
   const result: (T & { tier: number })[] = []
   const boxes: { left: number; right: number; top: number; bottom: number }[] = []
   const byIndex = new Map<number, number>()
+  let highest = 0
 
   for (const layer of layers) {
     const x = layer.quad.map((p) => p.x),
@@ -173,7 +218,7 @@ export function stackLayers<T extends { row: ViewDebuggerRow; quad: readonly Poi
       const parent = layer.row.parent === undefined ? undefined : byIndex.get(layer.row.parent)
       tier = Math.max(layer.depth, parent === undefined ? 0 : parent + 1)
 
-      for (let i = result.length - 1; i >= 0; i--) {
+      for (let i = result.length - 1; i >= 0 && tier <= highest; i--) {
         const below = result[i],
           other = boxes[i]
 
@@ -192,6 +237,7 @@ export function stackLayers<T extends { row: ViewDebuggerRow; quad: readonly Poi
       }
     }
 
+    highest = Math.max(highest, tier)
     boxes.push(box)
     byIndex.set(layer.row.index, tier)
     result.push({ ...layer, tier })
@@ -208,4 +254,26 @@ function separated(a: readonly Point[], b: readonly Point[]) {
 
 export function paintOrder<T extends { tier: number }>(layers: readonly T[], spacing: number): readonly T[] {
   return spacing === 0 ? layers : layers.toSorted((a, b) => a.tier - b.tier)
+}
+
+/** Keep textures and selection individually addressable. Contiguous wireframe runs
+ * share one SVG, so every projected row participates without one DOM node per row. */
+export function drawingGroups<T extends { row: ViewDebuggerRow }>(
+  layers: readonly T[],
+  images: ReadonlyMap<number, string>,
+  selected?: number,
+) {
+  const groups: (T | { start: number; end: number })[] = []
+
+  for (const [i, { row }] of layers.entries()) {
+    if (layers.length <= 600 || row.index === selected || images.has(row.index)) groups.push(layers[i])
+    else {
+      const last = groups.at(-1)
+
+      if (last && "end" in last) last.end = i + 1
+      else groups.push({ start: i, end: i + 1 })
+    }
+  }
+
+  return groups
 }
