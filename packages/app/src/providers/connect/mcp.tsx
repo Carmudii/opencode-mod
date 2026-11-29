@@ -3,7 +3,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import type { ServerCtx } from "@/runtime/server/runtime"
 import { usePlatform } from "@/runtime/platform/platform"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { uuid } from "@opencode/util/uuid"
 import {
@@ -68,7 +68,6 @@ export function useMcpPool() {
   const ctx = useServer().ctx
   const platform = usePlatform()
   const language = useLanguage()
-  const showToast = useToast()
   const dialog = useDialog()
   const controllers = pools.get(ctx) ?? new Map<string, McpController>()
   pools.set(ctx, controllers)
@@ -78,7 +77,7 @@ export function useMcpPool() {
 
     if (current && untrack(current.state).status !== "disposed") return current
 
-    const created = createMcpController({ ctx, directory, platform, language, dialog, showToast }, () => {
+    const created = createMcpController({ ctx, directory, platform, language, dialog }, () => {
       if (controllers.get(directory) === created) controllers.delete(directory)
     })
 
@@ -113,7 +112,6 @@ function createMcpController(
     platform: ReturnType<typeof usePlatform>
     language: ReturnType<typeof useLanguage>
     dialog: ReturnType<typeof useDialog>
-    showToast: ReturnType<typeof useToast>
   },
   release: () => void,
 ): McpController {
@@ -206,7 +204,7 @@ function createMcpController(
     if (effect.type === "focus-detail" || effect.type === "focus-list")
       return listeners.forEach((listener) => listener(effect))
 
-    input.showToast({
+    showToast({
       variant: "error",
       title: input.language.t("common.requestFailed"),
       description:

@@ -1,5 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { Icon } from "@opencode/ui/icon"
+import { showToast, toaster } from "@opencode/ui/toast"
 import type { DialogHandle, IpcClient, SetupContext } from "@opencode/plugin/gui"
 import type { Updater } from "@opencode/plugin/gui/updater"
 import type definition from "./index"
@@ -28,45 +30,47 @@ export function install(ctx: Context, client: Client) {
 }
 
 export async function check(ctx: Context, client: Client) {
-  const checking = ctx.toast.show({ variant: "loading", title: ctx.t("action.checking") })
+  const checking = showToast({ variant: "loading", title: ctx.t("action.checking") })
 
   const state = await client
     .check({ signal: ctx.signal })
     .catch((cause: unknown) => requestFailed(ctx, cause))
-    .finally(() => checking.dismiss())
+    .finally(() => toaster.dismiss(checking))
 
   if (!state || ctx.signal.aborted) return
 
   // Every settled check says what happened; only an install already underway stays quiet.
   switch (state.status) {
+    case "disabled":
+      return void showToast({ title: ctx.t("action.unavailable"), description: ctx.t("check.unavailable") })
     case "download-required":
       return install(ctx, client)
     case "up-to-date":
-      return void ctx.toast.show({
+      return void showToast({
         variant: "success",
-        icon: "circle-check",
+        icon: () => <Icon name="circle-check" />,
         title: ctx.t("toast.latest.title"),
         description: ctx.t("toast.latest.description", { version: ctx.app.version }),
       })
     case "ready":
-      return void ctx.toast.show({
+      return void showToast({
         title: ctx.t("dialog.ready.title"),
         description: ctx.t("dialog.ready.message", { version: state.version }),
         persistent: true,
         actions: [
-          { label: ctx.t("dialog.restart"), run: () => void install(ctx, client) },
-          { label: ctx.t("dialog.later"), run: () => undefined },
+          { label: ctx.t("dialog.restart"), variant: "primary", onClick: () => void install(ctx, client) },
+          { label: ctx.t("dialog.later"), variant: "secondary", onClick: "dismiss" },
         ],
       })
     case "error":
-      return void ctx.toast.show({ title: ctx.t("common.requestFailed"), description: state.message })
+      return void showToast({ title: ctx.t("common.requestFailed"), description: state.message })
   }
 }
 
 function requestFailed(ctx: Context, cause: unknown) {
   if (ctx.signal.aborted) return
 
-  ctx.toast.show({
+  showToast({
     title: ctx.t("common.requestFailed"),
     description: cause instanceof Error && cause.message ? cause.message : undefined,
   })

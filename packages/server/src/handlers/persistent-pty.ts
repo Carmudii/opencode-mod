@@ -1,9 +1,9 @@
+import { makeIosReview } from "./ios-review"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import {
   ForbiddenError,
   InvalidRequestError,
-  PtyFeatureUnsupportedError,
   PtyNotFoundError,
   ServiceUnavailableError,
 } from "@opencode/protocol/errors"
@@ -19,24 +19,85 @@ import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { makeArtifact } from "./artifact"
+import { makeBlobGet } from "./blob"
+import { makeAutomation } from "./automation"
+import {
+  frame,
+  liveFrame,
+  liveHierarchy,
+  makeSourceMap,
+  capabilities,
+  system,
+  simulatorPointer,
+  simulatorAction,
+  simulatorDevices,
+  simulatorSnapshot,
+} from "./ios-simulator"
+import { makeIosProject } from "./ios-project"
+import { makeIosPreview } from "./ios-preview"
 import { makeJob } from "./job"
+import { makeMachine, makeMachineLink } from "./machine"
 import { makeMediaGet } from "./media"
+import { makePush } from "./push"
 import { type Outbound, runPtySocket } from "./pty-socket"
-import { makeSchedule } from "./schedule"
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
+    const review = yield* makeIosReview
+    const project = yield* makeIosProject
+    const preview = yield* makeIosPreview
+    const lookup = yield* makeSourceMap
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const pty = yield* PersistentPty.Service
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const mediaGet = yield* makeMediaGet
-    const schedule = yield* makeSchedule
+    const blobGet = yield* makeBlobGet
+    const automation = yield* makeAutomation
+    const machine = yield* makeMachine
+    const machineLink = yield* makeMachineLink
+    const push = yield* makePush
 
     return handlers
+      .handle("iosProject.run", (ctx) => project(ctx.payload))
+      .handle("iosPreview.run", (ctx) => preview(ctx.payload))
+      .handle("iosReview.list", (ctx) => review.list(ctx.query))
+      .handle("iosReview.submit", (ctx) => review.submit(ctx.payload))
+      .handle("iosReview.evidence", (ctx) => review.evidence(ctx.query))
+      .handle("iosReview.attach", (ctx) => review.attach(ctx.payload))
+      .handle("iosReview.capture", (ctx) => review.capture(ctx.payload))
+      .handle("iosReview.mutate", (ctx) => review.mutate(ctx.payload))
+      .handle("iosSimulator.sourceCandidates", (ctx) => lookup.candidates(ctx.payload))
+      .handle("iosSimulator.sourceTargets", (ctx) => lookup.targets(ctx.payload))
+      .handle("iosSimulator.viewScene", (ctx) => lookup.scene(ctx.payload))
+      .handle("iosSimulator.sourceMap", (ctx) => lookup.map(ctx.query))
+      .handle("iosSimulator.capabilities", (ctx) => capabilities(ctx.query.udid))
+      .handle("iosSimulator.system", (ctx) => system(ctx.payload))
+      .handle("iosSimulator.pointer", (ctx) => simulatorPointer(ctx.payload))
+      .handle("iosSimulator.action", (ctx) => simulatorAction(ctx.payload))
+      .handle("iosSimulator.devices", simulatorDevices)
+      .handle("iosSimulator.liveHierarchy", (ctx) => liveHierarchy(ctx.query.udid, ctx.query.after))
+      .handle("iosSimulator.liveFrame", (ctx) => liveFrame(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive))
+      .handle("iosSimulator.frame", (ctx) => frame(ctx.query.udid, ctx.query.mode))
+      .handle("iosSimulator.snapshot", (ctx) => simulatorSnapshot(ctx.query.udid, ctx.query.detail))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
+      .handleRaw("blob.get", (ctx) => blobGet(ctx.params.id, ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
+      .handle("job.cancel", (ctx) => job.cancel(ctx.params.id))
+      .handleRaw("machine.link", (ctx) => machineLink(ctx.request))
+      .handle("machine.list", () => machine.list())
+      .handle("machine.add", (ctx) => machine.add(ctx.payload))
+      .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
+      .handle("push.get", () => push.get())
+      .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
+      .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))
+      .handle("push.device.update", (ctx) => push.update(ctx.params.deviceID, ctx.payload))
+      .handle("push.device.session.set", (ctx) => push.setDeviceBell(ctx.params.deviceID, ctx.params.sessionID, ctx.payload))
+      .handle("push.device.session.remove", (ctx) => push.removeDeviceBell(ctx.params.deviceID, ctx.params.sessionID))
+      .handle("push.session.set", (ctx) => push.setSessionBell(ctx.params.sessionID, ctx.payload))
+      .handle("push.session.remove", (ctx) => push.removeSessionBell(ctx.params.sessionID))
+      .handle("push.settings.set", (ctx) => push.setSettings(ctx.payload))
       .handle("artifacts.providers", (ctx) => artifact.providers(ctx.query, ctx.request))
       .handle("artifacts.list", (ctx) => artifact.list(ctx.query, ctx.request))
       .handle("artifacts.create", (ctx) => artifact.create(ctx.query, ctx.payload, ctx.request))
@@ -44,12 +105,12 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.update", (ctx) => artifact.update(ctx.params.artifactID, ctx.query, ctx.payload, ctx.request))
       .handle("artifacts.delete", (ctx) => artifact.remove(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
-      .handle("schedule.create", (ctx) => schedule.create(ctx.payload))
-      .handle("schedule.list", (ctx) => schedule.list(ctx.query.sessionID))
-      .handle("schedule.get", (ctx) => schedule.get(ctx.params.scheduleID))
-      .handle("schedule.pause", (ctx) => schedule.pause(ctx.params.scheduleID))
-      .handle("schedule.resume", (ctx) => schedule.resume(ctx.params.scheduleID))
-      .handle("schedule.delete", (ctx) => schedule.remove(ctx.params.scheduleID))
+      .handle("automation.create", (ctx) => automation.create(ctx.payload))
+      .handle("automation.list", (ctx) => automation.list(ctx.query))
+      .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
+      .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
+      .handle("automation.resume", (ctx) => automation.resume(ctx.params.automationID))
+      .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
       .handle(
         "persistentPty.read",
         Effect.fn(function* (ctx) {
@@ -113,19 +174,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               .resize(ctx.params.ptyID, ctx.payload.size.cols, ctx.payload.size.rows, ctx.payload.attachmentID)
               .pipe(mapTerminalError)
           if (ctx.payload.title === undefined) return { data: yield* pty.get(ctx.params.ptyID).pipe(mapTerminalError) }
-          return {
-            data: yield* pty.rename(ctx.params.ptyID, ctx.payload.title).pipe(
-              Effect.catchTags({
-                "PersistentPty.NotFoundError": notFound,
-                "PersistentPty.UnsupportedError": (error) =>
-                  new PtyFeatureUnsupportedError({
-                    feature: error.feature,
-                    message: "Terminal renaming will be available after OpenCode's terminal service restarts",
-                  }),
-                "PersistentPty.UnavailableError": unavailable,
-              }),
-            ),
-          }
+          return { data: yield* pty.rename(ctx.params.ptyID, ctx.payload.title).pipe(mapTerminalError) }
         }),
       )
       .handle(

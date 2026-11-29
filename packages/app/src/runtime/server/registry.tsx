@@ -3,8 +3,8 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { batch, createMemo } from "solid-js"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { usePlatform } from "@/runtime/platform/platform"
 import { ServerScope } from "@/runtime/server/scope"
+import { sameLoopbackServer } from "./loopback"
 import type { PluginServerStatus } from "./plugin-machine"
 import { ServerHttp, ServerHttpBase, ServerKey, ServerState } from "./persistence"
 
@@ -37,15 +37,6 @@ export function serverLabel(conn: ServerConnection.Any, current?: { hostname?: s
   if (current) return current.hostname || current.fallback
 
   return serverName(conn)
-}
-
-function loopbackOrigin(url: string) {
-  if (!URL.canParse(url)) return
-  const parsed = new URL(url)
-
-  if (parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "[::1]") return
-
-  return `${parsed.protocol}//127.0.0.1:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`
 }
 
 // Project data comes from the server; this keeps which projects this client has used and the last one.
@@ -221,10 +212,7 @@ export namespace ServerConnection {
 
     if (builtin(conn)) return true
 
-    if (conn.type !== "http" || !ownUrl) return false
-    const origin = loopbackOrigin(conn.http.url)
-
-    return !!origin && origin === loopbackOrigin(ownUrl)
+    return conn.type === "http" && sameLoopbackServer(conn.http.url, ownUrl)
   }
 }
 
@@ -232,8 +220,6 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
   name: "Server",
   gate: true,
   init: (props: { canonicalLocalServer?: ServerConnection.Key; servers?: Array<ServerConnection.Any> }) => {
-    const platform = usePlatform()
-
     const [store, setStore, _, hydrated] = persisted(
       {
         ...Persist.global("server"),
@@ -247,20 +233,10 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     const language = useLanguage()
 
     const allServers = createMemo((): Array<ServerConnection.Any> => {
-      if (platform.temporary) {
-        const supplied = props.servers?.find(
-          (conn) => conn.type === "http" && ServerConnection.key(conn) === props.canonicalLocalServer,
-        )
-
-        return supplied ? [supplied] : []
-      }
-
       return resolveServerList({ stored: store.list, props: props.servers })
     })
 
-    const visibleServers = createMemo(() =>
-      resolveVisibleServers({ servers: allServers(), hidden: platform.temporary ? {} : store.hidden }),
-    )
+    const visibleServers = createMemo(() => resolveVisibleServers({ servers: allServers(), hidden: store.hidden }))
 
     // Clears the hidden flag of any server shown despite it, so the stored flags say what Home shows.
     function unhideShown(servers: Array<ServerConnection.Any>) {
@@ -272,7 +248,6 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function add(input: ServerConnection.Http) {
-      if (platform.temporary) return
       const url_ = normalizeServerUrl(input.http.url)
 
       if (!url_) return
@@ -292,7 +267,6 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function remove(key: ServerConnection.Key) {
-      if (platform.temporary) return
       const list = store.list.filter((x) => x.http.url !== key)
       batch(() => {
         setStore("list", list)
@@ -302,7 +276,6 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function setHidden(key: ServerConnection.Key, hidden: boolean) {
-      if (platform.temporary) return
       // Home always lists at least one server, so hiding the only shown one does nothing.
       if (hidden && visibleServers().every((conn) => ServerConnection.key(conn) === key)) return
 
@@ -310,21 +283,13 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function canRemove(key: ServerConnection.Key) {
-      return !platform.temporary && canRemoveServer({ key, provided: props.servers, stored: store.list })
+      return canRemoveServer({ key, provided: props.servers, stored: store.list })
     }
 
-    const scope = (key: ServerConnection.Key) => {
-      // ensureServerCtx also accepts unlisted connections, but obtains this scope before creating its SDK.
-      if (platform.temporary && !allServers().some((conn) => ServerConnection.key(conn) === key))
-        throw new Error("Server is not available in this temporary window")
-
-      return ServerScope.fromServerKey(key, platform.temporary ? undefined : props.canonicalLocalServer)
-    }
-
+    const scope = (key: ServerConnection.Key) => ServerScope.fromServerKey(key, props.canonicalLocalServer)
     const projectStores = new Map<ServerConnection.Key, ReturnType<typeof createServerProjects>>()
 
     const projectsForServer = (key: ServerConnection.Key) => {
-      scope(key)
       const existing = projectStores.get(key)
 
       if (existing) return existing
@@ -361,18 +326,11 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
       get visible() {
         return visibleServers()
       },
-      get canManage() {
-        return !platform.temporary
-      },
       // Named to avoid the context `ready` gate: consumers that derive from persisted project
       // state wait on this, but the provider must not block first render on storage.
       hydrated,
       isHidden(key: ServerConnection.Key) {
-        return (
-          !platform.temporary &&
-          !!store.hidden[key] &&
-          !visibleServers().some((conn) => ServerConnection.key(conn) === key)
-        )
+        return !!store.hidden[key] && !visibleServers().some((conn) => ServerConnection.key(conn) === key)
       },
       setHidden,
       add,

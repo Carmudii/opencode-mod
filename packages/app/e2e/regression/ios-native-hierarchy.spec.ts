@@ -1,0 +1,201 @@
+import { expect, test, type Page } from "@playwright/test"
+import { IosReview } from "@opencode/schema/ios-review"
+import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
+import { openSession } from "../utils/workspace"
+
+async function openLayers(page: Page, bundleId: string) {
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await panel.getByRole("button", { name: "3D View Hierarchy", exact: true }).click()
+  await panel.getByText("Accessibility bounds", { exact: true }).click()
+  await panel.getByLabel("App bundle ID").fill(bundleId)
+  await panel.getByRole("button", { name: "Capture app layers", exact: true }).click()
+  await expect(panel.getByText("UIKit view layers", { exact: true })).toBeVisible()
+
+  return panel
+}
+
+test("a native parent without a screen quad remains selectable above its projected child", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1700, height: 1000 })
+  const sessionID = "ses_stationlayers"
+  const prompts: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "StationLayers",
+    seed: { panes: { [sessionID]: { review: true } } },
+    onPrompt: (request) => prompts.push(request.sessionID),
+  })
+
+  await mockIosReview(page, sessionID)
+  const { scene, bundleId, udid, images } = await mockViewHierarchy(page, sessionID)
+  const [window, stack, button] = scene.nodes
+
+  const parent = {
+    ...stack,
+    className: "UIStackView",
+    identifier: "station.hidden.stack",
+    label: "Platform stack",
+    bounds: { x: 7, y: -3, width: 110, height: 42 },
+    quad: undefined,
+    hidden: true,
+    effectivelyHidden: true,
+    texture: { kind: "unavailable", reason: "View is hidden" },
+  }
+
+  const child = { ...button, identifier: "station.board", label: "Board train", effectivelyHidden: true }
+  await page.route("**/ios-simulator/view-scene", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ sessionID, udid, bundleId })
+
+    return route.fulfill({ json: { ...scene, nodes: [window, parent, child] } })
+  })
+  const lookups: Record<string, string>[] = []
+  await page.route("**/ios-simulator/source-map?*", (route) => {
+    lookups.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+
+    return route.fulfill({ json: { matches: [] } })
+  })
+
+  const panel = await openLayers(page, bundleId)
+
+  const tree = panel.getByRole("tree", { name: "View hierarchy", exact: true })
+  const row = tree.getByRole("treeitem", { name: /Platform stack UIStackView/ })
+  const boarding = tree.getByRole("treeitem", { name: /Board train UIButton/ })
+  const stage = panel.getByRole("region", { name: "3D view hierarchy", exact: true })
+  const boardingImage = stage.locator(`img[src="${images.front}"]`)
+  await expect(row).toBeVisible()
+  await expect
+    .poll(() =>
+      tree
+        .getByRole("treeitem")
+        .evaluateAll((nodes) =>
+          nodes.map((node) => [node.getAttribute("data-node-key"), node.getAttribute("aria-level")]),
+        ),
+    )
+    .toEqual([
+      ["root/0", "1"],
+      ["root/0/0", "2"],
+      ["root/0/0/0", "3"],
+    ])
+  await expect(boardingImage).toHaveCount(0)
+  const filter = panel.getByRole("textbox", { name: "Filter by name, identifier or source file" })
+  await filter.fill("station.hidden.stack")
+  await expect(row).toBeVisible()
+  await expect(boarding).toHaveCount(0)
+  await filter.clear()
+  await expect(boarding).toBeVisible()
+  await row.click()
+  await expect(row).toBeFocused()
+  await expect(row).toHaveAttribute("aria-selected", "true")
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+
+  const section = (name: string) =>
+    properties.getByRole("heading", { name, exact: true }).locator("xpath=ancestor::section[1]")
+
+  await expect(section("View identity")).toContainText("UIStackView")
+  await expect
+    .poll(() => lookups.find((query) => query.nativeInstanceId === parent.instanceId))
+    .toMatchObject({
+      sessionID,
+      udid,
+      bundleId,
+      identifier: "",
+      nativePath: "0/0",
+      buildId: scene.buildId,
+      runtimeSessionId: scene.runtimeSessionId,
+    })
+  await expect(section("Local bounds").getByRole("definition")).toHaveText(["7 pt", "-3 pt", "110 pt", "42 pt"])
+  await expect(section("Screen frame").getByRole("definition")).toHaveText(["Screen frame unavailable"])
+
+  await panel.getByRole("checkbox", { name: "Show hidden views" }).check()
+  await expect(boardingImage).toBeVisible()
+  await panel.getByRole("button", { name: "Focus subtree", exact: true }).click()
+  await expect(stage.locator("[data-index]")).toHaveCount(1)
+  await expect(boardingImage).toBeVisible()
+  await expect(row).toHaveAttribute("aria-selected", "true")
+  await expect(section("View identity")).toContainText("UIStackView")
+  await panel.screenshot({ path: info.outputPath("native-unprojected-parent.png") })
+
+  await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+  const comment = page.getByRole("dialog", { name: "Review comment", exact: true })
+  const note = "Check the stack's local content offset."
+  await comment.getByRole("textbox", { name: "Review comment", exact: true }).fill(note)
+  await comment.getByRole("button", { name: "Comment", exact: true }).click()
+  const composer = page.locator('[data-component="composer"]').filter({ has: editor })
+  await expect(composer.getByText(note, { exact: true })).toBeVisible()
+  expect(prompts).toEqual([])
+  const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
+  await composer.getByRole("button", { name: "Send", exact: true }).click()
+  const { text, metadata } = (await sent).postDataJSON()
+  expect(metadata.comments).toHaveLength(1)
+  const [draft] = IosReview.composerDrafts(metadata.comments)
+  expect(draft).toMatchObject({
+    note,
+    viewHierarchy: {
+      kind: "sdk",
+      instanceId: parent.instanceId,
+      parentInstanceId: window.instanceId,
+      className: "UIStackView",
+      path: [0, 0],
+      localBounds: parent.bounds,
+      hidden: true,
+      bundleId,
+      buildId: scene.buildId,
+      runtimeSessionId: scene.runtimeSessionId,
+    },
+  })
+  expect(draft.viewHierarchy).not.toHaveProperty("frame")
+  expect(draft.viewHierarchy).not.toHaveProperty("quad")
+  expect(text).toContain("UIKit runtime path 0/0")
+  expect(text).toContain("Screen frame unavailable")
+  expect(text.split(note)).toHaveLength(2)
+  await expect.poll(() => prompts).toEqual([sessionID])
+})
+
+test("search puts the matching native view beyond the first hundred ancestors in reach", async ({ page }, info) => {
+  const sessionID = "ses_concourse"
+  await openSession(page, { name: "Concourse", seed: { panes: { [sessionID]: { review: true } } } })
+  await mockIosReview(page, sessionID)
+  const { scene, bundleId } = await mockViewHierarchy(page, sessionID)
+  const [window, container] = scene.nodes
+  const nodes = [window]
+  const identifier = "station.arrival.indicator"
+
+  for (let depth = 1; depth <= 108; depth++) {
+    const parent = nodes[depth - 1]
+    const leaf = depth === 108
+    nodes.push({
+      ...container,
+      instanceId: "stack-" + depth,
+      parentId: parent.instanceId,
+      path: [...parent.path, 0],
+      className: leaf ? "UILabel" : "UIView",
+      identifier: leaf ? identifier : "station.cradle." + depth,
+      label: leaf ? "Arrival indicator" : "Cradle " + depth,
+      bounds: leaf ? { x: 3, y: 4, width: 77, height: 19 } : container.bounds,
+      texture: { kind: "unavailable", reason: "Wireframe fixture" },
+    })
+  }
+
+  await page.route("**/ios-simulator/view-scene", (route) => route.fulfill({ json: { ...scene, nodes } }))
+  await page.route("**/ios-simulator/source-map?*", (route) => route.fulfill({ json: { matches: [] } }))
+  const panel = await openLayers(page, bundleId)
+  const tree = panel.getByRole("tree", { name: "View hierarchy", exact: true })
+  await expect(tree.getByRole("treeitem", { name: "Cards UIWindow", exact: true })).toBeVisible()
+  const filter = panel.getByRole("textbox", { name: "Filter by name, identifier or source file" })
+  await filter.fill(identifier)
+  const result = tree.getByRole("treeitem", { name: "Arrival indicator UILabel", exact: true })
+  await expect(result).toHaveAttribute("data-node-key", "root/" + nodes[108].path.join("/"))
+  await expect(result).toBeInViewport()
+  await expect(filter).toBeFocused()
+  await expect(filter).toBeInViewport()
+  await panel.screenshot({ path: info.outputPath("deep-search-result.png") })
+  await result.click()
+  await expect(result).toHaveAttribute("aria-selected", "true")
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  await expect(properties.getByRole("heading", { name: "Arrival indicator", exact: true })).toBeVisible()
+  const identity = properties.getByRole("heading", { name: "View identity" }).locator("xpath=ancestor::section[1]")
+  await expect(identity).toContainText("UILabel")
+  await expect(identity).toContainText("stack-108")
+  const bounds = properties.getByRole("heading", { name: "Local bounds" }).locator("xpath=ancestor::section[1]")
+  await expect(bounds.getByRole("definition")).toHaveText(["3 pt", "4 pt", "77 pt", "19 pt"])
+})

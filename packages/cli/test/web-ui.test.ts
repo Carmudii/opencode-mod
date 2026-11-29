@@ -1,8 +1,7 @@
 import { NodeFileSystem, NodeHttpServer } from "@effect/platform-node"
 import { ServerProcess } from "@opencode/server/process"
-import { Temporary } from "@opencode/schema/temporary"
 import { afterAll, describe, expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import { HttpServer, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createServer } from "node:http"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -57,64 +56,19 @@ describe("web UI", () => {
             )
           }),
       )
-      yield* Effect.forEach(
-        ["/api", "/api/info", "/api/event", "/api/missing", "/openapi.json", "/temporary/missing/api/info"],
-        (pathname) =>
-          Effect.gen(function* () {
-            const response = yield* Effect.promise(() => fetch(new URL(pathname, origin)))
-            expect(response.status).toBe(401)
-            expect(response.headers.get("www-authenticate")).toBe('Basic realm="Secure Area"')
-            yield* Effect.promise(() => response.arrayBuffer())
-          }),
+      yield* Effect.forEach(["/api", "/api/info", "/api/event", "/api/missing", "/openapi.json"], (pathname) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() => fetch(new URL(pathname, origin)))
+          expect(response.status).toBe(401)
+          expect(response.headers.get("www-authenticate")).toBe('Basic realm="Secure Area"')
+          yield* Effect.promise(() => response.arrayBuffer())
+        }),
       )
       const response = yield* Effect.promise(() =>
         fetch(new URL("/api/info", origin), { headers: { authorization: `Basic ${btoa("opencode:secret")}` } }),
       )
       expect(response.status).toBe(200)
       expect(yield* Effect.promise(() => response.json())).toHaveProperty("pid")
-
-      const lease = yield* Effect.promise(async () => {
-        const response = await fetch(new URL("/api/temporary", origin), {
-          method: "POST",
-          headers: { authorization: `Basic ${btoa("opencode:secret")}` },
-        })
-        expect(response.status).toBe(200)
-        return Schema.decodeUnknownSync(Temporary.Lease)(await response.json())
-      })
-      yield* Effect.forEach(["GET", "HEAD"], (method) =>
-        Effect.promise(async () => {
-          const response = await fetch(new URL(`${lease.basePath}/api/info`, origin), {
-            method,
-            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
-          })
-          expect(response.status).toBe(200)
-          expect(response.headers.get("content-type")).toContain("application/json")
-          if (method === "GET") expect(await response.json()).toHaveProperty("pid")
-          else expect(await response.text()).toBe("")
-        }),
-      )
-      yield* Effect.forEach(["GET", "POST", "PATCH", "DELETE"], (method) =>
-        Effect.promise(async () => {
-          const response = await fetch(new URL(`${lease.basePath}/api/missing`, origin), {
-            method,
-            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
-          })
-          expect(response.status).toBe(404)
-          expect(await response.text()).not.toContain("<html>")
-        }),
-      )
-      yield* Effect.promise(async () => {
-        const response = await fetch(new URL(`/api/temporary/${lease.id}`, origin), {
-          method: "DELETE",
-          headers: { authorization: `Basic ${btoa("opencode:secret")}` },
-        })
-        expect(response.status).toBe(204)
-        const expired = await fetch(new URL(`${lease.basePath}/api/info`, origin), {
-          headers: { authorization: `Basic ${btoa("opencode:secret")}` },
-        })
-        expect(expired.status).toBe(404)
-        expect(await expired.text()).not.toContain("<html>")
-      })
 
       const pairing = yield* Effect.promise(() =>
         fetch(new URL("/api/pair", origin), {

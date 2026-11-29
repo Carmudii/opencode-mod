@@ -1,4 +1,3 @@
-import { useTabs } from "@/shell/tabs/tabs"
 import { useGlobal, useServerCtx } from "@/runtime/server/runtime"
 import { useLayout } from "@/shell/state/layout"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
@@ -24,7 +23,6 @@ export function createHomeController() {
   const servers = useServers()
   const pluginServers = usePluginServers()
   const sessions = createProjectSessionActions()
-  const tabs = useTabs()
 
   const env = createMemo(
     (): HomeEnvSnapshot => ({
@@ -124,7 +122,6 @@ export function createHomeController() {
   })
 
   const newSessionProject = createMemo(() => selectedProject() ?? focusedServerCtx()?.projects.last() ?? projects()[0])
-  const draftDirectory = createMemo(() => newSessionProject()?.worktree || focusedSync()?.data.path.directory)
 
   return {
     selection: {
@@ -144,17 +141,6 @@ export function createHomeController() {
       list: projects,
       selected: selectedProject,
       newSession: newSessionProject,
-      draftDirectory,
-      openNewChat: () => {
-        const conn = focusedServer()
-        const directory = draftDirectory()
-
-        if (!conn || !directory) return
-
-        if (newSessionProject()) return sessions.openProjectNewSession(conn, directory)
-        // A fresh web client can compose in the server's working directory before opening its first project.
-        void tabs.newDraft({ server: ServerConnection.key(conn), directory })
-      },
       forServer: (conn: ServerConnection.Any) => global.serverCtx(ServerConnection.key(conn))?.projects.used() ?? [],
       select: (conn: ServerConnection.Any, directory: string) =>
         send({ type: "project.toggled", server: ServerConnection.key(conn), directory }),

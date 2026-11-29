@@ -10,6 +10,7 @@ export type { SessionUserPresentation } from "./session-timeline-row"
 
 export type SessionTimelineProps = {
   document: SessionDocument
+  active?: boolean
   presentation?: Record<string, SessionUserPresentation | undefined>
   actions?: SessionUserActions
   reasoningMode?: ReasoningMode
@@ -17,6 +18,7 @@ export type SessionTimelineProps = {
   editToolDefaultOpen?: boolean
   timelineDetail?: TimelineDetail
   turnDiffs?: boolean
+  inlineQuotes?: boolean
   class?: string
 }
 
@@ -35,6 +37,7 @@ export function SessionTimeline(props: SessionTimelineProps) {
 
   const renderer = createSessionTimelineRowRenderer({
     sessionID: () => props.document.sessionID,
+    active: () => props.active !== false,
     status: () => props.document.status,
     projection,
     presentation: (message) => props.presentation?.[message.id],
@@ -43,6 +46,7 @@ export function SessionTimeline(props: SessionTimelineProps) {
     shellToolDefaultOpen: () => props.shellToolDefaultOpen ?? false,
     editToolDefaultOpen: () => props.editToolDefaultOpen ?? false,
     timelineDetail: props.timelineDetail && (() => props.timelineDetail!),
+    inlineQuotes: () => props.inlineQuotes ?? false,
     disclosure: {
       value: (key) => toolOpen[key],
       set: (key, open) => setToolOpen(key, open),

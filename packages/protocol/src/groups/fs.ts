@@ -92,7 +92,7 @@ export const FileSystemGroup = HttpApiGroup.make("server.fs")
           identifier: "experimental.fs.mkdir",
           summary: "Create directory",
           description:
-            "Create one named child in an existing directory without overwriting entries or creating parent directories. The parent path may be absolute or relative to the requested location. Browsing and creation do not switch locations.",
+            "Create one named child in an existing directory without overwriting entries or creating parent directories. The parent path may be absolute or relative to the requested location. Browsing and creation do not switch locations. Experimental: may change without compatibility guarantees.",
         }),
       ),
   )

@@ -383,7 +383,6 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
   )
 
   onMount(() => {
-    if (platform.temporary) return
     void import("@sentry/solid")
       .then(({ captureException, isEnabled }) => {
         const enabled = isEnabled()

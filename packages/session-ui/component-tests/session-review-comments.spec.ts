@@ -1,143 +1,26 @@
 import { expect, story } from "../../stories/playwright/story"
 
-story("panel code stays selectable without opening a comment", async ({ mount, page }) => {
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
-  const root = await mount("components-session-review--panel-comments")
-  const line = root.locator('[data-line-type="change-addition"] [data-diff-span]')
-  await line.click()
-  await expect(root.getByRole("textbox")).toHaveCount(0)
-  await root.locator('[data-column-number="1"]').click()
-  await expect(root.getByRole("textbox")).toHaveCount(0)
-  const first = root.getByText("export const first = 1", { exact: true })
-  const last = root.getByText("export const last = 3", { exact: true })
-  await first.dragTo(last)
-  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toContain("export const value")
-  await expect(root.getByRole("textbox")).toHaveCount(0)
-  const selection = await page.evaluate(() => window.getSelection()?.toString())
-  await page.keyboard.press("ControlOrMeta+C")
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selection)
-})
-
-for (const input of [
-  { split: false, side: "additions", reverse: false },
-  { split: true, side: "additions", reverse: true },
-  { split: true, side: "deletions", reverse: false },
-] as const) {
-  story(
-    `panel comment drag selects a range (${input.split ? "split" : "unified"}, ${input.side}, ${input.reverse ? "up" : "down"})`,
-    async ({ mount, page }) => {
-      const root = await mount("components-session-review--panel-comments", { args: { split: input.split } })
-      const code = input.split ? root.locator(`[data-code][data-${input.side}]`) : root
-      const first = code.getByText("export const first = 1", { exact: true })
-      const last = code.getByText("export const last = 3", { exact: true })
-      await (input.reverse ? last : first).hover()
-      const plus = root.getByRole("button", { name: "Comment", exact: true })
-      await plus.hover()
-      await page.mouse.down()
-      await (input.reverse ? first : last).hover()
-      await expect(root.getByRole("textbox")).toHaveCount(0)
-      await expect(code.locator('[data-line="1"][data-selected-line]')).toHaveCount(1)
-      await expect(code.locator('[data-line="3"][data-selected-line]')).toHaveCount(1)
-      await page.mouse.up()
-      const editor = root.locator('[data-component="line-comment-v2"][data-variant="editor"]')
-      await expect(editor.getByRole("textbox")).toBeFocused()
-      await expect(editor.locator('[data-slot="line-comment-v2-footer-meta"]')).toHaveText("lines 1-3")
-      await editor.getByRole("textbox").fill("Review this range")
-      await editor.getByRole("button", { name: "Comment", exact: true }).click()
-      await expect(root.getByText("Review this range", { exact: true })).toBeVisible()
-      await expect(root.getByRole("textbox")).toHaveCount(0)
-
-      if (input.split) {
-        await expect
-          .poll(() =>
-            code
-              .locator("[data-line-annotation] slot")
-              .evaluateAll((slots) =>
-                slots
-                  .flatMap((slot) =>
-                    slot instanceof HTMLSlotElement ? slot.assignedElements().map((node) => node.textContent) : [],
-                  )
-                  .join(""),
-              ),
-          )
-          .toContain("Review this range")
-      }
-    },
-  )
-}
-
-story("panel plus opens one line by click or keyboard and cancels without losing text selection", async ({ mount }) => {
-  const root = await mount("components-session-review--panel-comments")
-  await root.locator('[data-line-type="change-deletion"] [data-diff-span]').hover()
-  const plus = root.getByRole("button", { name: "Comment", exact: true })
-  await plus.click()
-  await expect(root.getByRole("textbox")).toBeVisible()
-  await expect(root.locator('[data-slot="line-comment-v2-footer-meta"]')).toHaveText("line 2")
-  await root.getByRole("textbox").fill("Unsubmitted draft")
-  await root.getByRole("textbox").press("Escape")
-  await expect(root.getByRole("textbox")).toHaveCount(0)
-  await root.getByText("export const last = 3", { exact: true }).hover()
-  await plus.focus()
-  await plus.press("Enter")
-  await expect(root.getByRole("textbox")).toBeFocused()
-  await expect(root.locator('[data-slot="line-comment-v2-footer-meta"]')).toHaveText("line 3")
-  await expect(root.getByRole("textbox")).toHaveValue("")
-  await root.getByRole("button", { name: "Cancel", exact: true }).click()
-  await root.getByText("export const last = 3", { exact: true }).dblclick()
-  await expect(root.getByRole("textbox")).toHaveCount(0)
-})
-
-story("panel plus follows a new row after hovering a saved comment", async ({ mount }) => {
-  const root = await mount("components-session-review--panel-comments")
-  await expect(root.locator('[data-line] [style*="--syntax-"]')).not.toHaveCount(0)
-  const plus = root.getByRole("button", { name: "Comment", exact: true })
-  await root.getByText("export const first = 1", { exact: true }).hover()
-  await plus.click()
-  const editor = root.locator('[data-component="line-comment-v2"][data-variant="editor"]')
-  await editor.getByRole("textbox").fill("Saved comment")
-  await editor.getByRole("button", { name: "Comment", exact: true }).click()
-  await root.getByText("Saved comment", { exact: true }).hover()
-  await root.getByText("export const last = 3", { exact: true }).hover()
-  await expect(root.locator('[data-column-number="3"] [data-utility-button]')).toBeVisible()
-  await plus.click()
-  await expect(editor.locator('[data-slot="line-comment-v2-footer-meta"]')).toHaveText("line 3")
-})
-
-story("panel upward cross-side comment anchors after the additions row", async ({ mount }) => {
-  const root = await mount("components-session-review--panel-comments")
-  const added = root.locator('[data-line="2"][data-line-type="change-addition"]')
-  const deleted = root.locator('[data-line="2"][data-line-type="change-deletion"]')
-  await expect(added.locator('[style*="--syntax-"]')).not.toHaveCount(0)
-  await added.hover()
-  await root.getByRole("button", { name: "Comment", exact: true }).dragTo(deleted)
-  await expect(root.getByRole("textbox")).toBeVisible()
-  await expect
-    .poll(() =>
-      root
-        .locator("[data-content] [data-line-annotation]")
-        .evaluate((node) => node.previousElementSibling?.getAttribute("data-line-type")),
-    )
-    .toBe("change-addition")
-})
-
-story("panel keeps plus under a stationary pointer when the diff refreshes", async ({ mount }) => {
-  const root = await mount("components-session-review--panel-comments")
-  await expect(root.locator('[data-line] [style*="--syntax-"]')).not.toHaveCount(0)
-  await root.getByText("export const first = 1", { exact: true }).hover()
-  const plus = root.getByRole("button", { name: "Comment", exact: true })
-  await expect(plus).toBeVisible()
-  await root.getByRole("button", { name: "Refresh diff", exact: true }).press("Enter")
-  await expect(root.getByText("// Refreshed", { exact: true })).toBeVisible()
-  await expect(plus).toBeVisible()
-  await plus.click()
-  await expect(root.locator('[data-slot="line-comment-v2-footer-meta"]')).toHaveText("line 1")
-})
-
-// Moved from packages/app/e2e/regression/review-line-comment.spec.ts
-story("opens the comment editor when code is clicked", async ({ mount }) => {
+// Selecting text to copy it used to open the comment editor and move focus into it.
+story("selected code offers Add comment instead of opening the editor", async ({ mount, page }) => {
   const root = await mount("components-session-review--interactive-comments")
   const review = root.locator('[data-component="session-review"]')
-  await review.locator('[data-line-type="change-addition"] [data-diff-span]').click()
+  const code = review.locator('[data-line-type="change-addition"] [data-diff-span]')
+  const add = page.getByRole("toolbar", { name: "Selection actions" }).getByRole("button", { name: "Add comment" })
+
+  await code.click()
+  const box = await code.boundingBox()
+
+  if (!box) throw new Error("the added line has no layout")
+  await page.mouse.move(box.x + 1, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await expect(add).toBeVisible()
+  await expect(review.getByRole("textbox")).toHaveCount(0)
+  await expect(review.locator("[data-selected-line]")).toHaveCount(0)
+
+  await add.click()
+  await expect(add).toHaveCount(0)
   await expect(review.getByRole("textbox")).toBeVisible()
   await expect(review.locator('[data-slot="line-comment-editor-label"]')).toHaveText("Commenting on line 2")
 })
@@ -182,13 +65,40 @@ story("shows a comment button when a diff line is hovered", async ({ mount }) =>
   await expect(review.locator('[data-slot="line-comment-editor-label"]')).toHaveText("Commenting on line 1")
 })
 
+story("dragging the comment button down the gutter comments on every line it covers", async ({ mount, page }) => {
+  const root = await mount("components-session-review--interactive-comments")
+  const review = root.locator('[data-component="session-review"]')
+  const comment = review.getByRole("button", { name: "Comment", exact: true, includeHidden: true })
+
+  await review.getByText("export const first = 1", { exact: true }).hover()
+  await expect(comment).toBeVisible()
+  const from = await comment.boundingBox()
+  const to = await review.locator('[data-column-number="3"]').boundingBox()
+
+  if (!from || !to) throw new Error("the comment button or line 3 has no layout")
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await expect(review.locator('[data-slot="line-comment-editor-label"]')).toHaveText("Commenting on lines 1-3")
+
+  // The button sits on the range's last line; a click on it used to start a new selection from that line alone.
+  await review.locator('[data-column-number="3"]').hover()
+  const button = await review.locator('button[aria-label="Comment"]').boundingBox()
+
+  if (!button) throw new Error("the comment button has no layout")
+  await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2)
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(review.locator('[data-slot="line-comment-editor-label"]')).toHaveText("Commenting on lines 1-3")
+})
+
 story("keeps typed comment text while other lines and comments are used", async ({ mount, page }) => {
   const root = await mount("components-session-review--interactive-comments")
   const review = root.locator('[data-component="session-review"]')
   const textbox = review.getByRole("textbox")
   const firstLine = review.getByText("export const first = 1", { exact: true })
 
-  await review.locator('[data-line-type="change-addition"] [data-diff-span]').click()
+  await review.locator('[data-line-type="change-addition"][data-column-number="2"]').click()
   await textbox.fill("first comment")
   await textbox.press("Enter")
   await expect(review.getByText("first comment", { exact: true })).toBeVisible()
@@ -199,7 +109,7 @@ story("keeps typed comment text while other lines and comments are used", async 
   await expect(textbox).toHaveValue("first comment")
   await textbox.fill("edited comment")
   // A click on another line keeps the edit, and the highlight returns to the edited line.
-  await firstLine.click()
+  await review.locator('[data-column-number="1"]').click()
   await expect(textbox).toHaveValue("edited comment")
   await expect(review.locator('[data-column-number="1"]')).not.toHaveAttribute("data-selected-line")
   await firstLine.hover()
@@ -210,7 +120,7 @@ story("keeps typed comment text while other lines and comments are used", async 
   await expect(review.getByText("edited comment", { exact: true })).toBeVisible()
 
   // Deleting a comment used to discard the draft on another line.
-  await firstLine.click()
+  await review.locator('[data-column-number="1"]').click()
   await expect(review.locator('[data-slot="line-comment-editor-label"]')).toHaveText("Commenting on line 1")
   await textbox.fill("draft text")
   await review.getByRole("button", { name: "More options" }).click()
@@ -225,7 +135,7 @@ story("mentions in a diff comment pick a path, and Escape without a list cancels
   const textbox = review.getByRole("textbox")
   const items = review.locator('[data-slot="line-comment-mention-item"]')
 
-  await review.locator('[data-line-type="change-addition"] [data-diff-span]').click()
+  await review.locator('[data-line-type="change-addition"][data-column-number="2"]').click()
   await textbox.pressSequentially("see @rev")
   await expect(items).toHaveCount(2)
   await textbox.press("ArrowDown")

@@ -3,26 +3,6 @@ import { OpenCode } from "../src/promise"
 import { createPersistentPtyClient } from "../src/solid"
 
 describe("createPersistentPtyClient", () => {
-  test("requests an observer attachment without taking control", async () => {
-    let socketURL: URL | undefined
-    const api = OpenCode.make({
-      baseUrl: "https://server.example",
-      fetch: async () => Response.json({ data: { ticket: "ticket-1", expires_in: 60 } }),
-    })
-    const pty = createPersistentPtyClient(api, {
-      url: "https://server.example",
-      openSocket(url) {
-        socketURL = url
-        return { binaryType: "blob" } as unknown as WebSocket
-      },
-    })
-    const input = { ptyID: "pty_1", cursor: 12, attachmentID: "observer_1", role: "observer" as const }
-
-    await pty.connect(input)
-    expect(socketURL?.searchParams.get("role")).toBe("observer")
-    expect(socketURL?.searchParams.get("takeover")).toBe("false")
-  })
-
   test("mints an authenticated ticket before opening the persistent terminal socket", async () => {
     let request: Request | undefined
     let socketURL: URL | undefined

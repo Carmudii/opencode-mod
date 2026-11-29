@@ -7,5 +7,5 @@
     "rootDir": "../..",
     "types": ["node", "bun", "vite/client"]
   },
-  "include": ["./**/*.ts", "./**/*.tsx", "../component-tests/**/*.ts", "../perf/**/*.ts", "../src/env.d.ts"]
+  "include": ["./**/*.ts", "./**/*.tsx", "../component-tests/**/*.ts", "../perf/**/*.ts", "../src/types.ts"]
 }

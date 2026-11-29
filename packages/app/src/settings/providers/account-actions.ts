@@ -1,4 +1,4 @@
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { consoleCatalogLoaded } from "@/providers/catalog/console"
 import { createConsoleCatalogSettler } from "@/providers/catalog/console-settle"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -13,7 +13,6 @@ import { activeProviderAccount, type ProviderAccount } from "./accounts"
 // Shared by the connect dialog and Settings so both switch, rename and remove accounts the same way.
 export function useProviderAccountActions(directory: () => string | undefined) {
   const language = useLanguage()
-  const showToast = useToast()
   const sdk = useServerSDK()
   const data = useData()
   const providers = useProviders(directory)

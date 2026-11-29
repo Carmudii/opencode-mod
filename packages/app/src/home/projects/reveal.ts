@@ -4,11 +4,10 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { errorMessage } from "@/shell/layout/helpers"
 import type { LocalProject } from "@/shell/state/layout"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 
 export function useRevealProject() {
   const language = useLanguage()
-  const showToast = useToast()
   const platform = usePlatform()
   const servers = useServers()
 

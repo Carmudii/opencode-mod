@@ -6,20 +6,6 @@
   -webkit-user-select: none;
 }
 
-.toast-v2-region--scoped {
-  position: fixed;
-  inset-inline-end: 32px;
-  bottom: 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: calc(100dvh - 96px);
-  overflow-y: auto;
-}
-
 .toast-v2 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 20px;
@@ -238,11 +224,6 @@
 }
 
 @media (max-width: 600px) {
-  .toast-v2-region--scoped {
-    inset-inline-end: 16px;
-    bottom: 16px;
-  }
-
   .toast-v2-region {
     max-width: calc(100vw - 32px);
   }

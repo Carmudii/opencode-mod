@@ -14,7 +14,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { type McpController, useMcpController } from "@/providers/connect/mcp"
 import { mcpDetailAttempt, mcpDetailView, mcpRowView } from "@/providers/connect/mcp-machine"
 import { usePlatform } from "@/runtime/platform/platform"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import "@/shell/commands/dialog.css"
 import "@/shell/search-list.css"
 
@@ -54,7 +54,6 @@ export function McpDialog(props: {
   mcp: Pick<McpController, "state" | "dispatch" | "onFocus">
 }) {
   const language = useLanguage()
-  const showToast = useToast()
   const platform = usePlatform()
   const [query, setQuery] = createSignal("")
 
@@ -190,11 +189,11 @@ export function McpDialog(props: {
                   ref={backRef}
                   type="button"
                   autofocus
-                  class="flex size-5 shrink-0 items-center justify-center rounded-sm text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-sm text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover"
                   onClick={back}
                   aria-label={language.t("common.goBack")}
                 >
-                  <Icon name="arrow-left" size="small" />
+                  <Icon name="arrow-left" />
                 </button>
                 <DialogTitleGroup
                   title={
@@ -274,7 +273,6 @@ export function McpDialog(props: {
                       <Button
                         size="small"
                         variant="ghost-muted"
-                        class="mcp-status-action"
                         aria-label={language.t("dialog.mcp.error.viewLabel", { name: item().name })}
                         onClick={() => select(item().name)}
                       >
@@ -298,7 +296,6 @@ export function McpDialog(props: {
                       <Button
                         size="small"
                         variant="ghost-muted"
-                        class="mcp-status-action"
                         disabled={busy()}
                         aria-busy={busy()}
                         aria-label={language.t("dialog.mcp.signIn.open", { name: item().name })}

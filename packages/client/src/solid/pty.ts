@@ -57,8 +57,6 @@ export type PersistentPtyConnectInput = {
   readonly cursor: number
   readonly attachmentID: string
   readonly takeover?: boolean
-  /** Observers never claim the terminal on attachment. Omitted preserves the controller default. */
-  readonly role?: "observer" | "controller"
 }
 
 export function createPersistentPtyClient(api: OpenCodeClient, options: PtyClientOptions) {
@@ -76,7 +74,6 @@ export function createPersistentPtyClient(api: OpenCodeClient, options: PtyClien
       url.searchParams.set("attachment_id", input.attachmentID)
       url.searchParams.set("takeover", String(input.takeover ?? false))
       url.searchParams.set("input_protocol", "1")
-      if (input.role) url.searchParams.set("role", input.role)
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
 
       const socket = options.openSocket?.(url) ?? new WebSocket(url)

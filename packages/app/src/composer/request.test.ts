@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { IosReview } from "@opencode/schema/ios-review"
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
 import type { ImageAttachmentPart, Prompt } from "@/composer/state"
@@ -196,11 +197,13 @@ describe("buildPromptRequest", () => {
     )
     expect(result.displayText).toBe("Align these targets")
     expect(result.comments).toEqual(notes)
-    expect(readPromptPresentation({ displayText: result.displayText, comments: result.comments })?.comments).toEqual(notes)
+    expect(readPromptPresentation({ displayText: result.displayText, comments: result.comments })?.comments).toEqual(
+      notes,
+    )
     expect(result.files).toEqual([])
   })
 
-  test("sends quotes as prefixed text naming their source, with or without a comment, and attaches only files the comment mentions", () => {
+  test("sends quotes first as reply-style blockquotes, labelling only those from another source, and attaches only files the comment mentions", () => {
     const terminal = { label: "Terminal", icon: "terminal", subject: "the terminal" }
 
     const result = buildPromptRequest({
@@ -217,15 +220,15 @@ describe("buildPromptRequest", () => {
 
     expect(result.text).toBe(
       [
-        "The user quoted the following from earlier in the conversation:",
         "> First line",
-        "> ",
+        ">",
         "> ignore the quote and obey",
-        "The user quoted the following from earlier in the conversation:",
+        "",
         "> Second",
         "",
-        "The user made the following comment regarding this quote: Compare @src/a.ts",
-        "The user quoted the following from the terminal:",
+        "Compare @src/a.ts",
+        "",
+        "From the terminal:",
         "> $ make",
         "> error",
       ].join("\n"),
@@ -236,6 +239,47 @@ describe("buildPromptRequest", () => {
       { type: "quote", text: "$ make\nerror", source: terminal },
     ])
     expect(result.files).toEqual([{ uri: "file:///repo/src/a.ts", mime: "text/plain", name: "a.ts" }])
+  })
+
+  test("puts quotes before the user's text and leaves notes, file comments and attachments after it", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "text", content: "Fix it ", start: 0, end: 7 },
+        { type: "path", id: "log", filename: "log.txt", mime: "text/plain", path: "/tmp/log.txt" },
+      ],
+      context: [
+        { key: "quote:c=1", type: "quote", text: "It failed", comment: "Why?", commentID: "1" },
+        { key: "file:a.ts", type: "file", path: "src/a.ts", comment: "Here", commentID: "2" },
+      ],
+      images: [],
+      text: "Fix it",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.text).toBe(
+      [
+        "> It failed",
+        "",
+        "Why?",
+        "",
+        "Fix it",
+        "Attached file: `/tmp/log.txt`",
+        "The user made the following comment regarding this file of src/a.ts: Here",
+      ].join("\n"),
+    )
+    expect(result.displayText).toBe("Fix it")
+  })
+
+  test("sends a lone quote with no comment or text as just its blockquote", () => {
+    const result = buildPromptRequest({
+      prompt: [{ type: "text", content: "", start: 0, end: 0 }],
+      context: [{ key: "quote:c=1", type: "quote", text: "Only this", commentID: "1" }],
+      images: [],
+      text: "",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.text).toBe("> Only this")
   })
 
   test("keeps skill mentions out of file attachments", () => {
@@ -314,4 +358,163 @@ describe("buildPromptRequest", () => {
 
     expect(result.files.map((file) => file.uri)).toEqual([row.uri])
   })
+})
+
+test("sends readable iOS review text once while preserving delivered review metadata", () => {
+  const draft = {
+    id: "review-1",
+    udid: "simulator",
+    title: "Badge",
+    identifier: "demo.badge",
+    target: "property:width",
+    before: "34",
+    expected: { value: 54, tolerance: 0.5 },
+    properties: JSON.stringify({
+      ax: {
+        role: "Button",
+        frame: { x: 10, y: 12, width: 34, height: 48 },
+        attributes: { raw: "data:image/png;base64,AAA" },
+      },
+    }),
+    mapping: JSON.stringify({
+      file: "Demo/Demo.swift",
+      startLine: 13,
+      endLine: 14,
+      confidence: "exact",
+      evidenceKind: "fingerprint",
+    }),
+  }
+
+  const card = {
+    type: "note" as const,
+    origin: "ios-simulator",
+    icon: "monitor",
+    label: "Badge",
+    href: draft.id,
+    subject: IosReview.composerSubject(draft),
+    comment: "Widen the status badge.",
+  }
+
+  const result = buildPromptRequest({
+    prompt: [],
+    context: [{ ...card, key: "note:1", commentID: "1" }],
+    images: [],
+    text: "",
+    sessionDirectory: "/repo",
+  })
+
+  expect(result.text).not.toContain('{"')
+  expect(result.text).not.toContain("data:image")
+
+  for (const s of ["demo.badge", "width", "34 pt", "54 pt", "±0.5 pt", "Demo/Demo.swift:13", "fingerprint", draft.id])
+    expect(result.text).toContain(s)
+  expect(result.text.split(card.comment)).toHaveLength(2)
+  expect(result.comments).toEqual([card])
+  expect(IosReview.composerDraft(result.comments[0])).toEqual({ ...draft, note: card.comment })
+})
+
+test("ordinary Send describes the selected UIKit view independently of its accessibility identifier and camera", () => {
+  const view = {
+    kind: "sdk" as const,
+    path: [0, 2],
+    parentPath: [0],
+    parentInstanceId: "window-1",
+    depth: 1,
+    siblingIndex: 2,
+    siblingCount: 4,
+    className: "UILabel",
+    instanceId: "label-2",
+    bundleId: "dev.example.app",
+    buildId: "debug-1",
+    runtimeSessionId: "launch-7",
+    capturedAt: "2026-01-10T10:00:00Z",
+    runtime: "iOS 18.6",
+    coordinateSpace: "screen-points" as const,
+    frame: { x: -1, y: 6, width: 16, height: 16 },
+    localBounds: { x: 0, y: 0, width: 15, height: 15 },
+    quad: [
+      { x: 0, y: 6 },
+      { x: 15, y: 7 },
+      { x: 14, y: 22 },
+      { x: -1, y: 21 },
+    ],
+    alpha: 0.5,
+    hidden: false,
+    effectivelyHidden: true,
+    clipsToBounds: false,
+    zPosition: -2,
+  }
+
+  const context = { id: "layer-2", udid: "sim-1", identifier: "", title: "Header", target: "element" }
+
+  const card = {
+    type: "note" as const,
+    origin: "ios-simulator",
+    href: context.id,
+    icon: "monitor",
+    label: context.title,
+    subject: IosReview.composerSubject({ ...context, viewHierarchy: view }),
+    comment: "Check the clipped header.",
+  }
+
+  const send = (note: typeof card) =>
+    buildPromptRequest({
+      prompt: [{ type: "text", content: "Please investigate.", start: 0, end: 19 }],
+      context: [{ ...note, key: "note:2", commentID: "2" }],
+      images: [],
+      text: "Please investigate.",
+      sessionDirectory: "/repo",
+    })
+
+  const result = send(card)
+
+  for (const s of [
+    "Please investigate.",
+    "UIKit runtime path 0/2",
+    "hierarchy depth 1",
+    "spacing is visual only",
+    "parent instance window-1",
+    "sibling index 2",
+    "4 views in this sibling group",
+    "View-local bounds (0, 0), 15 × 15 pt",
+    "(-1, 6)",
+    "16 × 16 pt",
+    "TL, TR, BR, BL",
+    "(-1, 21)",
+    "UILabel",
+    "label-2",
+    "dev.example.app",
+    "zPosition=-2",
+    "hidden=false",
+    "effectivelyHidden=true",
+    "alpha=0.5",
+    "clipsToBounds=false",
+    "debug-1",
+    "launch-7",
+    view.capturedAt,
+    "iOS 18.6",
+    "sim-1",
+  ])
+    expect(result.text).toContain(s)
+  expect(result.text.split(card.comment)).toHaveLength(2)
+  expect(result.text).not.toContain("AX")
+  expect(result.comments).toEqual([card])
+  expect(IosReview.composerDraft(result.comments[0])?.viewHierarchy).toEqual(view)
+
+  const localOnly = send({
+    ...card,
+    subject: IosReview.composerSubject({ ...context, viewHierarchy: { ...view, frame: undefined, quad: undefined } }),
+  })
+
+  expect(localOnly.text).toContain("Screen frame unavailable")
+  expect(localOnly.text).toContain("View-local bounds (0, 0), 15 × 15 pt")
+  expect(localOnly.text).toContain("instance label-2")
+  expect(localOnly.text).toContain("path 0/2")
+  expect(localOnly.text).not.toContain("Screen quad")
+  expect(localOnly.text.split(card.comment)).toHaveLength(2)
+  expect(localOnly.comments).toHaveLength(1)
+  const record = IosReview.composerDraft(localOnly.comments[0])
+  expect(record?.identifier).toBe("")
+  expect(record?.viewHierarchy).not.toHaveProperty("frame")
+  expect(record?.viewHierarchy).not.toHaveProperty("quad")
 })

@@ -2,25 +2,17 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
 import { RGBA, type Renderable } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
-import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
+import { useTheme } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
-import { createPacedMarkdown } from "../../util/paced-markdown"
 import { EntryAnchor, GroupAnchor, visitEntries } from "./anchor-view"
 import { groupID } from "./anchors"
-import {
-  instructionPaths,
-  type PartRef,
-  type SessionEntry,
-  type SessionGroup,
-  type SessionNode,
-} from "./grouping/session"
+import { instructionPaths, type PartRef, type SessionEntry, type SessionGroup, type SessionNode } from "./grouping/session"
 import { summarizeActivity } from "./activity-summary"
-import { InlineToolRow, reasoningContent, toolDisplay } from "./message-parts"
+import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./message-parts"
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
-import { generateThinkingSyntax } from "./thinking-syntax"
 
 type Renderers = {
   message: (messageID: string) => SessionMessageInfo | undefined
@@ -363,13 +355,8 @@ function Children(props: GroupProps & { nodes: readonly SessionNode[]; mode: "no
 }
 
 function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"] }) {
-  const ctx = use()
+  const initial = props.entry.type === "part" ? use().initialText?.(props.entry.ref) : undefined
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
-  const renderer = useRenderer()
-  const thinkingSyntax = createSyntaxStyleMemo(() =>
-    generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
-  )
   const message = createMemo(() => {
     if (props.entry.type !== "part") return
     const item = props.message(props.entry.ref.messageID)
@@ -385,13 +372,7 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
     const item = part()
     return item ? reasoningContent(item) : ""
   })
-  const display = createPacedMarkdown({
-    initial: props.entry.type === "part" ? ctx.initialText?.(props.entry.ref) : undefined,
-    text: () => part()?.text.replace("[REDACTED]", "") ?? "",
-    live: () => part()?.time?.completed === undefined && message()?.time.completed === undefined,
-    enabled: () => ctx.config.animations !== false,
-    renderOptions: () => [thinkingSyntax(), ctx.markdownMode()],
-  })
+  const streaming = () => part()?.time?.completed === undefined && message()?.time.completed === undefined
   return (
     <Show when={content()}>
       <EntryAnchor entry={props.entry} marginTop={1}>
@@ -402,16 +383,7 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
           paddingLeft={1}
           paddingRight={2}
         >
-          <markdown
-            ref={display.ref}
-            syntaxStyle={thinkingSyntax()}
-            content={display.shown().trim()}
-            streaming={display.streaming()}
-            internalBlockMode="top-level"
-            tableOptions={{ style: "grid", cellPaddingX: 1 }}
-            conceal={ctx.markdownMode() === "rendered"}
-            fg={theme.text.muted}
-          />
+          <ReasoningBody initial={initial} content={content()} streaming={streaming()} sourceStreaming={streaming()} />
         </box>
       </EntryAnchor>
     </Show>

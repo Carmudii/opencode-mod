@@ -5,7 +5,7 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import legal from "./legal.svg"
 import anomalyBrush from "./anomaly-brush.svg"
 import { AnimatedWordmark } from "./animated-wordmark"
@@ -41,7 +41,6 @@ const illustrators = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"] as cons
 
 export function SettingsAbout(props: { active: boolean }) {
   const language = useLanguage()
-  const showToast = useToast()
   const platform = usePlatform()
   const dialog = useDialog()
   const [copyState, setCopyState] = createSignal(INITIAL_ABOUT_COPY_STATE)

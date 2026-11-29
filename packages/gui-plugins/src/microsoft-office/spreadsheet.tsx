@@ -2,6 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Loader } from "@opencode/ui/loader"
+import { showToast } from "@opencode/ui/toast"
 import {
   cellAtPoint,
   extendTo,
@@ -165,7 +166,7 @@ function SpreadsheetWorkbook(props: { opened: Opened }) {
       return
     }
 
-    ctx.toast.show({ title: ctx.t("sheet.openFailed") })
+    showToast({ title: ctx.t("sheet.openFailed") })
   }
 
   const requestShow = (attempt: number, sheet: number, timeoutMs: number) => {
@@ -1024,10 +1025,10 @@ function SpreadsheetGrid(props: {
     }
 
     if ((clipped.bottom - clipped.top + 1) * (clipped.right - clipped.left + 1) > copyLimit)
-      return ctx.toast.show({ title: ctx.t("sheet.copyTooLarge") })
+      return showToast({ title: ctx.t("sheet.copyTooLarge") })
 
     const failed = () => {
-      if (!controller.signal.aborted) ctx.toast.show({ title: ctx.t("sheet.copyFailed") })
+      if (!controller.signal.aborted) showToast({ title: ctx.t("sheet.copyFailed") })
     }
 
     void props.client.call("copy", { sheet: sheet(), range: clipped }, { signal: controller.signal }).then(

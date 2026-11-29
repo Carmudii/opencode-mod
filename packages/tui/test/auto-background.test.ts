@@ -407,16 +407,19 @@ test("dispose cancels scheduled work and makes further updates inert", async () 
   expect(f.time.size()).toBe(0)
 })
 
-test.each(["resolve", "reject"] as const)("a request that %ss after disposal cannot retry or report", async (outcome) => {
-  const response = Promise.withResolvers<void>()
-  const f = fixture(() => response.promise)
-  f.update()
-  await f.time.advance(3_000)
-  f.controller.dispose()
-  if (outcome === "resolve") response.resolve()
-  if (outcome === "reject") response.reject(new Error("Disposed request"))
-  await f.time.advance(60_000)
-  expect(f.calls).toEqual([3_000])
-  expect(f.errors).toEqual([])
-  expect(f.time.size()).toBe(0)
-})
+test.each(["resolve", "reject"] as const)(
+  "a request that %ss after disposal cannot retry or report",
+  async (outcome) => {
+    const response = Promise.withResolvers<void>()
+    const f = fixture(() => response.promise)
+    f.update()
+    await f.time.advance(3_000)
+    f.controller.dispose()
+    if (outcome === "resolve") response.resolve()
+    if (outcome === "reject") response.reject(new Error("Disposed request"))
+    await f.time.advance(60_000)
+    expect(f.calls).toEqual([3_000])
+    expect(f.errors).toEqual([])
+    expect(f.time.size()).toBe(0)
+  },
+)

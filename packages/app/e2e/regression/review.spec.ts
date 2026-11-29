@@ -4,219 +4,11 @@ import { base64Encode } from "@opencode/util/encode"
 import { SERVER, holdRoute, project, provider, session } from "../utils/app"
 import { browseFiles, openFileLauncher, openReviewLauncher, reviewTabs } from "../utils/side-panel"
 import { mockOpenCodeServer } from "../utils/mock-server"
-import { selectSession } from "../utils/session-navigation"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { readFile } from "node:fs/promises"
 
 test.use({ viewport: { width: 1440, height: 900 } })
-
-test("review recovers a selected file omitted from an oversized Git diff", async ({ page }) => {
-  const file = "src/CashDiaryListResponse.swift"
-
-  const detail = {
-    ...fileDiff(file, { additions: 17, deletions: 0, status: "added" }),
-    patch: `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,17 @@\n${Array.from({ length: 17 }, (_, index) => `+let value${index} = ${index}\n`).join("")}`,
-  }
-
-  const requests: string[] = []
-  await openSession(page, {
-    name: "ReviewOversized",
-    vcsDiff: ({ path }) => {
-      if (path) requests.push(path)
-
-      return path === file ? [detail] : [{ ...detail, patch: "" }]
-    },
-  })
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  const panel = page.locator("#review-panel")
-  await openReviewLauncher(panel)
-  await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("CashDiaryListResponse.swift")
-  await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toHaveCount(17)
-  await expect(panel.locator("diffs-container")).toContainText("let value16 = 16")
-  expect(requests).toContain(file)
-})
-
-test("review follows workspace edits through exact diffs and newly created files", async ({ page }) => {
-  const root = "C:/OpenCode/ReviewFileEdits"
-  const file = "docs/[notes]#%.md"
-  const added = "docs/new.md"
-  const current = { text: "# First draft", created: false }
-  const requests: { path: string; text: string }[] = []
-
-  const workspace = await openSession(page, {
-    name: "ReviewFileEdits",
-    directory: `${root}/docs`,
-    project: { directory: root },
-    locationProject: () => ({ directory: root, canonical: root }),
-    vcsDiff: ({ path }) => {
-      if (path) requests.push({ path, text: current.text })
-
-      return [
-        {
-          ...fileDiff(file),
-          // Equal counts and summary rows must still invalidate the selected file's cached patch.
-          patch:
-            path === file
-              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-# Original\n+${current.text}\n`
-              : "",
-        },
-        ...(current.created ? [fileDiff(added, { status: "added" })] : []),
-      ]
-    },
-    fileContent: () => ({ content: current.text }),
-  })
-
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  const panel = page.locator("#review-panel")
-  const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
-
-  await openReviewLauncher(panel)
-  await expect(code).toHaveText("# First draft")
-
-  current.text = "# Second draft"
-  await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
-  await expect(code).toHaveText("# Second draft")
-  // Opening the side panel also refreshes; count only requests serving the edited content.
-  expect(requests.filter((request) => request.text === current.text)).toEqual([{ path: file, text: current.text }])
-
-  current.text = "# Third draft"
-  await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
-  await expect(code).toHaveText("# Third draft")
-
-  // New, unselected files must appear without relying on an explicit file-tab watch or a reload.
-  current.created = true
-  await workspace.push([filesystemEvent(root, `${root}/${added}`, "add")])
-  await expect(panel.getByRole("treeitem", { name: "new.md", exact: true })).toBeVisible()
-  await expect(code).toHaveText("# Third draft")
-})
-
-for (const source of ["listed", "loaded"] as const) {
-  test(`review keeps the comment caret while workspace changes refresh its diff (${source})`, async ({ page }) => {
-    const root = "C:/OpenCode/ReviewCommentFocus"
-    const file = "src/example.ts"
-    const current = { text: "export const value = 'first'" }
-    const workspace = await openSession(page, {
-      name: "ReviewCommentFocus",
-      seed: {
-        panes: { ses_reviewcommentfocus: { review: true } },
-        storage: reviewTabs(root, "ses_reviewcommentfocus"),
-      },
-      vcsDiff: ({ path }) => [
-        {
-          ...fileDiff(file),
-          patch:
-            source === "listed" || path === file
-              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const value = 'before'\n+${current.text}\n`
-              : "",
-        },
-      ],
-    })
-    const panel = page.locator("#review-panel")
-    const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
-    await expect(code).toHaveText(current.text)
-    await code.hover()
-    await panel.getByRole("button", { name: "Comment", exact: true }).click()
-    const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
-    const comment = editor.getByRole("textbox")
-    await expect(comment).toBeFocused()
-    await page.keyboard.type("Please check")
-    await expect(comment).toHaveValue("Please check")
-    await page.keyboard.press("ArrowLeft")
-
-    current.text = "export const value = 'second'"
-    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
-    await expect(code).toHaveText(current.text)
-    await expect(comment).toBeFocused()
-    await page.keyboard.type(" this")
-    await expect(comment).toHaveValue("Please chec thisk")
-    await expect(workspace.editor).toHaveText("")
-    await page.screenshot({ path: test.info().outputPath("review-comment-focus.png"), animations: "disabled" })
-
-    // A later refresh must not take focus back when the user chooses the chat composer.
-    await workspace.editor.fill("Chat draft")
-    current.text = "export const value = 'third'"
-    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
-    await expect(code).toHaveText(current.text)
-    await expect(workspace.editor).toBeFocused()
-    await page.keyboard.type(" stays here")
-    await expect(workspace.editor).toHaveText("Chat draft stays here")
-    await expect(comment).toHaveValue("Please chec thisk")
-  })
-}
-
-test("review keeps the file header while loading and retries an unavailable diff", async ({ page }) => {
-  const file = "src/[cash]#%.swift"
-  const detail = fileDiff(file)
-  const arrived = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const requests: string[] = []
-  let available = false
-  await openSession(page, {
-    name: "ReviewUnavailable",
-    vcsDiff: async ({ path, context, directory }) => {
-      if (path || context !== undefined || directory !== "C:/OpenCode/ReviewUnavailable") {
-        requests.push(path ?? directory)
-        arrived.resolve()
-        await release.promise
-
-        if (available) return [detail]
-      }
-
-      return [{ ...detail, patch: "" }]
-    },
-  })
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  const panel = page.locator("#review-panel")
-  await openReviewLauncher(panel)
-  await arrived.promise
-
-  try {
-    await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("[cash]#%.swift")
-    await expect(panel.getByText("Loading diff…", { exact: true })).toBeVisible()
-  } finally {
-    release.resolve()
-  }
-
-  await expect(panel.getByText("This diff could not be loaded.", { exact: true })).toBeVisible()
-  const before = requests.length
-  available = true
-  await panel.getByRole("alert").getByRole("button", { name: "Try again", exact: true }).click()
-  await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
-    "export const value = 'after'",
-  )
-  expect(requests.length).toBeGreaterThan(before)
-  await expect(panel.getByText("This diff could not be loaded.", { exact: true })).toHaveCount(0)
-})
-
-test("review shares bounded last-turn diffs across selected files", async ({ page }) => {
-  const diffs = [fileDiff("src/alpha.ts"), fileDiff("src/beta.ts")]
-  const requests: number[] = []
-  await openSession(page, {
-    name: "ReviewSharedTurn",
-    vcsDiff: diffs,
-    sessionDiff: ({ context }) => {
-      if (context !== undefined) requests.push(context)
-
-      return context === 3 ? diffs : diffs.map((diff) => ({ ...diff, patch: "" }))
-    },
-  })
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  const panel = page.locator("#review-panel")
-  await openReviewLauncher(panel)
-  await page.getByRole("button", { name: "Git changes", exact: true }).click()
-  await page.getByRole("option", { name: "Last turn changes", exact: true }).click()
-
-  for (const name of ["alpha.ts", "beta.ts"]) {
-    await panel.getByRole("treeitem", { name, exact: true }).click()
-    await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(name)
-    await expect(panel.locator('diffs-container [data-line-type="change-addition"][data-line]')).toContainText(
-      "export const value = 'after'",
-    )
-  }
-
-  expect(requests).toEqual([3])
-})
 
 test("review toggle shows its tooltip with the side panel open or closed", async ({ page }) => {
   await openSession(page, {
@@ -245,6 +37,59 @@ test("review toggle shows its tooltip with the side panel open or closed", async
   await expect(tooltip).toBeVisible()
 })
 
+test("review rings stay visible on the mode trigger and file tree, and none surrounds the diff", async ({ page }) => {
+  await openSession(page, {
+    name: "ReviewModeFocus",
+    vcsDiff: [fileDiff("alpha.ts"), fileDiff("beta.ts")],
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+
+  const panel = page.getByRole("complementary", { name: "Review and files" })
+
+  await openReviewLauncher(panel)
+
+  const tree = panel.getByRole("button", { name: "Toggle file tree", exact: true })
+
+  const mode = panel.getByRole("button", { name: "Git changes", exact: true })
+
+  await expect(mode).toBeVisible()
+  await tree.press("Tab")
+  await expect(mode).toBeFocused()
+  await expect(mode).toHaveCSS("outline-offset", "-2px")
+
+  const alpha = panel.getByRole("treeitem", { name: "alpha.ts", exact: true })
+
+  const beta = panel.getByRole("treeitem", { name: "beta.ts", exact: true })
+
+  await alpha.press("ArrowDown")
+  await expect(beta).toHaveCSS("outline-style", "solid")
+  await expect(beta).toHaveCSS("outline-offset", "-2px")
+
+  await tree.click()
+  await expect(tree).toHaveAttribute("aria-expanded", "false")
+  await tree.press("Tab")
+  await expect(mode).toBeFocused()
+  await expect(mode).toHaveCSS("outline-offset", "-2px")
+
+  const diff = panel.locator('[data-component="file"][data-mode="diff"]')
+
+  // The diff has no ring, so it is not a Tab stop: Tab passes over it in both directions.
+  await expect(diff).toHaveAttribute("tabindex", "-1")
+  await mode.focus()
+  await page.keyboard.press("Tab")
+  await expect(diff).not.toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(mode).toBeFocused()
+
+  // It still takes focus so the keyboard can scroll and search it, without a ring around the whole viewer. A click on a diff line opens the comment editor, so focus it directly.
+  await diff.focus()
+  await expect(diff).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(diff).toBeFocused()
+  await expect(diff).toHaveCSS("outline-style", "none")
+  await expect.poll(() => diff.evaluate((element) => getComputedStyle(element, "::after").outlineStyle)).toBe("none")
+})
+
 for (const view of ["desktop", "mobile"] as const) {
   test(`offers Git initialization for a project without VCS (${view})`, async ({ page }) => {
     if (view === "mobile") await page.setViewportSize({ width: 390, height: 844 })
@@ -263,6 +108,14 @@ for (const view of ["desktop", "mobile"] as const) {
 
     if (view === "desktop") await openReviewLauncher(panel)
     await expect(panel.getByText("Track, review, and undo changes in this project")).toBeVisible()
+
+    if (view === "desktop") {
+      const toggle = panel.getByRole("button", { name: "Toggle file tree" })
+
+      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+      await expect(panel.getByText("No changed files. Use Open file to browse the workspace.")).toBeVisible()
+    }
+
     await expect(panel.getByRole("button", { name: "Git changes" })).toHaveCount(0)
     const init = panel.getByRole("button", { name: "Create Git repository" })
     await init.click()
@@ -299,15 +152,15 @@ test("Git initialization belongs to its session and refreshes after a session sw
   await request.arrived
   await expect(pending).toBeDisabled()
 
-  await selectSession(page, workspace.sessions[1]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
   await expect(pending).toHaveCount(0)
 
-  await selectSession(page, workspace.sessions[0]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(pending).toBeDisabled()
-  await selectSession(page, workspace.sessions[1]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
 
@@ -322,7 +175,7 @@ test("Git initialization belongs to its session and refreshes after a session sw
   await expect(init).toHaveCount(0)
   await expect(page.getByText("Request failed", { exact: true })).toHaveCount(0)
 
-  await selectSession(page, workspace.sessions[0]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(panel.getByRole("button", { name: "Git changes", exact: true })).toBeVisible()
   await expect(pending).toHaveCount(0)
@@ -331,7 +184,7 @@ test("Git initialization belongs to its session and refreshes after a session sw
 test("a rejected Git init releases its session's button without showing an error in another session", async ({
   page,
 }) => {
-  const workspace = await openSession(page, {
+  await openSession(page, {
     name: "ReviewInitFailure",
     project: { vcs: undefined },
     sessions: [
@@ -343,19 +196,18 @@ test("a rejected Git init releases its session's button without showing an error
       storage: reviewTabs("C:/OpenCode/ReviewInitFailure", "ses_init_failure_a", "ses_init_failure_b"),
     },
   })
-
   const request = await holdRoute(page, (url) => url.pathname === "/api/vcs/init", { method: "POST" })
   const init = page.locator("#review-panel").getByRole("button", { name: "Create Git repository", exact: true })
   await init.click()
   await request.arrived
-  await selectSession(page, workspace.sessions[1]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Beta" }).click()
   await expectSessionTitle(page, "Initialize Beta")
   await expect(init).toBeEnabled()
   const response = page.waitForResponse((item) => new URL(item.url()).pathname === "/api/vcs/init")
   request.release()
   expect((await response).status()).toBe(501)
   await expect(page.getByText("Request failed", { exact: true })).toHaveCount(0)
-  await selectSession(page, workspace.sessions[0]!)
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "Initialize Alpha" }).click()
   await expectSessionTitle(page, "Initialize Alpha")
   await expect(init).toBeEnabled()
 })
@@ -662,13 +514,19 @@ test("context closes the side region only when its button opened it", async ({ p
   await panel.getByRole("button", { name: /^Review/ }).click()
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
   await context.click()
+  // Under a New tab view Context is not what the region shows, so its button shows it rather than closing it unseen.
+  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
+  await expect(newTab).toHaveAttribute("aria-selected", "true")
+  await contextButton.click()
+  await expect(newTab).toHaveCount(0)
+  await expect(context).toHaveAttribute("aria-selected", "true")
   await contextButton.click()
   await expect(context).toHaveCount(0)
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
 })
 
-test("context hides free-model cost but keeps paid-model zero cost", async ({ page }) => {
+test("context hides zero cost for Go and free models but keeps paid-model cost", async ({ page }) => {
   const cases = [
     { id: "ses_context_free", title: "Free model", model: "free", cost: 0, usage: false, text: "0" },
     { id: "ses_context_paid", title: "Paid model", model: "paid", cost: 0, usage: false, text: "0·$0.00" },
@@ -677,24 +535,48 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
     { id: "ses_context_mixed", title: "Previously paid", model: "free", cost: 1.25, usage: true, text: "2k·$1.25" },
     { id: "ses_context_unknown", title: "Unknown pricing", model: "missing", cost: 0, usage: false, text: "0·$0.00" },
     { id: "ses_context_output", title: "Output pricing", model: "output", cost: 0, usage: false, text: "0·$0.00" },
+    {
+      id: "ses_context_go",
+      title: "Covered by Go",
+      providerID: "opencode-go",
+      model: "paid",
+      cost: 0,
+      usage: true,
+      text: "2k",
+    },
+    {
+      id: "ses_context_go_spend",
+      title: "Go with charges",
+      providerID: "opencode-go",
+      model: "paid",
+      cost: 0.38,
+      usage: true,
+      text: "2k·$0.38",
+    },
     // The root's model is free, but its subagent spent on a paid model: the family total shows.
     { id: "ses_context_family", title: "Paid subagent", model: "free", cost: 0, usage: true, text: "2k·$1.25" },
     // A completed compaction resets the context until the next reply reports usage, as in the TUI.
     { id: "ses_context_compacted", title: "Compacted", model: "paid", cost: 1.25, usage: true, text: "0·$1.25" },
   ]
 
+  const catalog = provider(
+    { id: "free", name: "Free", cost: { input: 0, output: 0 } },
+    { id: "paid", name: "Paid", cost: { input: 1, output: 3 } },
+    { id: "output", name: "Output", cost: { input: 0, output: 1 } },
+  )
+
   await openSession(page, {
     name: "ContextPricing",
-    provider: provider(
-      { id: "free", name: "Free", cost: { input: 0, output: 0 } },
-      { id: "paid", name: "Paid", cost: { input: 1, output: 3 } },
-      { id: "output", name: "Output", cost: { input: 0, output: 1 } },
-    ),
+    provider: {
+      ...catalog,
+      all: [...catalog.all, { ...catalog.all[0], id: "opencode-go", name: "OpenCode Go" }],
+      connected: [...catalog.connected, "opencode-go"],
+    },
     sessions: [
       ...cases.map((item) => ({
         id: item.id,
         title: item.title,
-        model: { id: item.model, providerID: "opencode" },
+        model: { id: item.model, providerID: item.providerID ?? "opencode" },
         cost: item.cost,
       })),
       {
@@ -713,7 +595,7 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
                 id: `msg_${item.id}`,
                 type: "assistant",
                 agent: "build",
-                model: { id: item.model, providerID: "opencode" },
+                model: { id: item.model, providerID: item.providerID ?? "opencode" },
                 tokens: { input: 1500, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
                 content: [{ type: "text", text: "Done." }],
                 time: { created: 1, completed: 2 },
@@ -726,6 +608,7 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
                       status: "completed" as const,
                       reason: "manual" as const,
                       summary: "Current state",
+                      recent: "",
                       time: { created: 3 },
                     },
                   ]
@@ -738,9 +621,18 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
   const button = page.getByRole("button", { name: "Toggle session context", exact: true })
 
   for (const item of cases) {
-    await selectSession(page, item)
+    await page.locator("[data-titlebar-tab-slot]", { hasText: item.title }).click()
     await expectSessionTitle(page, item.title)
     await expect(button).toHaveText(item.text)
+
+    if (item.providerID === "opencode-go") {
+      await button.click()
+      const panel = page.locator('[data-slot="session-usage-content"]')
+
+      await expect(panel.getByText("OpenCode Go", { exact: true })).toBeVisible()
+      await expect(panel.getByText("Total Cost", { exact: true })).toBeVisible({ visible: item.cost > 0 })
+      await button.click()
+    }
   }
 })
 
@@ -1131,6 +1023,12 @@ test("artifact actions copy and download content, switch source, and follow the 
   const table = 'name,role\n"Jensen, Oliver",Researcher\nIsabella,Support'
   const broken = '<svg xmlns="http://www.w3.org/2000/svg"><rect'
 
+  const code = "export function greet(name: string) {\n  return `Hello, ${name}!`\n}\n"
+
+  // Chromium writes CRLF to the Windows clipboard.
+  const clipboardText = () =>
+    page.evaluate(() => navigator.clipboard.readText()).then((text) => text.replace(/\r\n/g, "\n"))
+
   const notes = [
     "---",
     "description: Release checklist",
@@ -1166,6 +1064,8 @@ test("artifact actions copy and download content, switch source, and follow the 
 
       if (path === "broken.svg") return { content: broken }
 
+      if (path === "src/greet.ts") return { content: code }
+
       return { type: "binary", content: "AAEC", encoding: "base64" }
     },
     pageMessages: () => ({
@@ -1178,7 +1078,7 @@ test("artifact actions copy and download content, switch source, and follow the 
           content: [
             {
               type: "text",
-              text: "---\ndescription: Chat heading\n---\n\n[Vector](vector.svg) [Table](data.csv) [Notes](notes.md) [Binary](sample.bin) [Broken](broken.svg)",
+              text: "---\ndescription: Chat heading\n---\n\n[Vector](vector.svg) [Table](data.csv) [Notes](notes.md) [Binary](sample.bin) [Broken](broken.svg) [Code](src/greet.ts)",
             },
           ],
           time: { created: 1, completed: 2 },
@@ -1295,10 +1195,7 @@ test("artifact actions copy and download content, switch source, and follow the 
   expect(surface.y - bar.y - bar.height).toBe(1)
   await expect(panel.getByRole("group", { name: "Preview controls", exact: true })).toHaveCount(0)
   await copy.click()
-  // Chromium writes CRLF to the Windows clipboard.
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()).then((text) => text.replace(/\r\n/g, "\n")))
-    .toBe(notes)
+  await expect.poll(clipboardText).toBe(notes)
   await page.getByRole("button", { name: "Dismiss", exact: true }).click()
   await sourceAction.click()
   await expect(paper).toHaveCount(0)
@@ -1321,6 +1218,15 @@ test("artifact actions copy and download content, switch source, and follow the 
   await expect(panel.getByText("Couldn't load this file.", { exact: true })).toBeVisible()
   await toolbar.getByRole("button", { name: "View source", exact: true }).click()
   await expect(panel.locator("diffs-container")).toContainText(broken)
+
+  await page.getByRole("link", { name: "Code", exact: true }).click()
+  await expect(panel.locator('diffs-container [data-line="2"]')).toHaveText("return `Hello, ${name}!`")
+  await expect(toolbar.getByText("greet.ts", { exact: true })).toBeVisible()
+  await expect(toolbar.getByRole("button", { name: /^View (source|preview)$/ })).toHaveCount(0)
+  await copy.click()
+  await expect.poll(clipboardText).toBe(code)
+  await actions.click()
+  await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText(["Download", "Copy path"])
 })
 
 test("Markdown and DOCX sheets stay aligned when switching at wide and narrow preview widths", async ({ page }) => {
@@ -1910,9 +1816,9 @@ test("restores review state and the side-panel tab per session", async ({ page }
   const selectedFile = (file: string) =>
     expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(file)
 
-  const switchSession = async (session: (typeof sessions)[number]) => {
-    await selectSession(page, session)
-    await expectSessionTitle(page, session.title)
+  const switchSession = async (title: string) => {
+    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+    await expectSessionTitle(page, title)
   }
 
   // Each session selects a file other than the first, which the review would show without a stored selection.
@@ -1924,7 +1830,7 @@ test("restores review state and the side-panel tab per session", async ({ page }
   await panel.getByRole("treeitem", { name: "README.md" }).click()
   await selectedTab("README.md")
 
-  await switchSession(sessions[1]!)
+  await switchSession("Beta review state")
   await toggle.click()
   await openReviewLauncher(panel)
   await expect(review).toHaveAttribute("aria-selected", "true")
@@ -1935,30 +1841,30 @@ test("restores review state and the side-panel tab per session", async ({ page }
   await page.getByRole("button", { name: "Toggle session context" }).click()
   await selectedTab("Context")
 
-  await switchSession(sessions[2]!)
+  await switchSession("Gamma review state")
   await toggle.click()
   await openFileLauncher(panel)
   await selectedTab("Open file")
 
-  await switchSession(sessions[0]!)
+  await switchSession("Alpha review state")
   await selectedTab("README.md")
   await review.click()
   await selectedFile("gamma.ts")
   await panel.getByRole("tab", { name: "README.md", exact: true }).click()
-  await switchSession(sessions[1]!)
+  await switchSession("Beta review state")
   await selectedTab("Context")
-  await switchSession(sessions[2]!)
+  await switchSession("Gamma review state")
   await selectedTab("Open file")
 
   await page.reload()
   await expectSessionTitle(page, "Gamma review state")
   await selectedTab("Open file")
-  await switchSession(sessions[1]!)
+  await switchSession("Beta review state")
   await selectedTab("Context")
   await review.click()
   await expect(page.getByRole("button", { name: "Branch changes" })).toBeVisible()
   await selectedFile("beta.ts")
-  await switchSession(sessions[0]!)
+  await switchSession("Alpha review state")
   await selectedTab("README.md")
   await panel.getByRole("tab", { name: "README.md", exact: true }).press("Home")
   await expect(review).toHaveAttribute("aria-selected", "true")
@@ -2151,7 +2057,7 @@ test("a large file whose full diff fails to load says so, and loads on Try again
   // The listing leaves the patch out, as the server does for a large file; the bounded request carries it.
   await openSession(page, {
     name: "ReviewDetailFailure",
-    vcsDiff: (input) => [fileDiff("big.ts", { loaded: input.context === 3 })],
+    vcsDiff: (input) => [fileDiff("big.ts", { loaded: input.context === "3" })],
   })
   const full = { failing: true }
   await page.route(/\/api\/vcs\/diff\?.*context=3/, (route) => {
@@ -2204,189 +2110,6 @@ test("a failed file search offers a retry instead of no results", async ({ page 
   await expect(failure).toHaveCount(0)
 })
 
-test("nested folders and submodules reuse the root location and reveal files while open", async ({ page }) => {
-  const arrived = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const moduleFile = "library/src/value.ts"
-  const current = { text: "export const value = 'changed'" }
-  const requests: { directory: string | null; folder: string | null; path: string | null }[] = []
-
-  page.on("request", (request) => {
-    const url = new URL(request.url())
-
-    if (request.method() !== "GET" || url.pathname !== "/api/vcs/diff") return
-
-    requests.push({
-      directory: url.searchParams.get("location[directory]"),
-      folder: url.searchParams.get("experimental.folder"),
-      path: url.searchParams.get("path"),
-    })
-  })
-
-  const workspace = await openSession(page, {
-    name: "ReviewFolderLocation",
-    vcsDiff: async ({ directory, folder, path }) => {
-      if (path === moduleFile)
-        return [
-          {
-            ...fileDiff(moduleFile),
-            patch: `diff --git a/${moduleFile} b/${moduleFile}\n--- a/${moduleFile}\n+++ b/${moduleFile}\n@@ -1 +1 @@\n-export const value = 'base'\n+${current.text}\n`,
-          },
-        ]
-      if (folder === "library") return [{ ...fileDiff(moduleFile), patch: "" }]
-      // Answer both request shapes so the assertions below expose a changed location, not missing fixture data.
-      if (folder === "untracked/workflows" || directory.endsWith("/untracked/workflows")) {
-        arrived.resolve()
-        await release.promise
-
-        return [
-          fileDiff("untracked/workflows/ci.yaml", { status: "added", deletions: 0 }),
-          fileDiff("untracked/workflows/release.yaml", { status: "added", deletions: 0 }),
-        ]
-      }
-
-      if (folder === "untracked" || directory.endsWith("/untracked")) {
-        return [
-          fileDiff("untracked/README.md", { status: "added" }),
-          fileDiff("untracked/workflows/", { status: "added" }),
-        ]
-      }
-
-      return [
-        fileDiff("src/alpha.ts"),
-        fileDiff("untracked/", { status: "added" }),
-        { file: "library/", status: "modified", patch: "", additions: 0, deletions: 0 },
-      ]
-    },
-  })
-
-  const panel = page.locator("#review-panel")
-  const folder = panel.getByRole("treeitem", { name: "untracked", exact: true })
-  const nested = panel.getByRole("treeitem", { name: "workflows", exact: true })
-  const children = panel.getByRole("treeitem", { name: /^(ci|release)\.yaml$/ })
-
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  await openReviewLauncher(panel)
-  await expect(panel.getByRole("treeitem", { name: "alpha.ts", exact: true })).toBeVisible()
-  await folder.click()
-  await expect(folder).toHaveAttribute("aria-expanded", "true")
-  await expect(nested).toBeVisible()
-
-  try {
-    await nested.click()
-    await arrived.promise
-    await expect(nested).toHaveAttribute("aria-expanded", "true")
-    await expect(children).toHaveCount(0)
-  } finally {
-    release.resolve()
-  }
-
-  await expect(children).toHaveCount(2)
-  await expect(panel.getByRole("treeitem", { name: "ci.yaml", exact: true })).toBeVisible()
-  await expect(panel.getByRole("treeitem", { name: "release.yaml", exact: true })).toBeVisible()
-  await expect(folder).toHaveAttribute("aria-expanded", "true")
-  await expect(nested).toHaveAttribute("aria-expanded", "true")
-  expect(requests.filter((request) => request.folder !== null || request.directory !== workspace.directory)).toEqual([
-    { directory: workspace.directory, folder: "untracked", path: null },
-    { directory: workspace.directory, folder: "untracked/workflows", path: null },
-  ])
-  expect([...new Set(requests.map((request) => request.directory))]).toEqual([workspace.directory])
-
-  await panel.getByRole("treeitem", { name: "library", exact: true }).click()
-  await panel.getByRole("treeitem", { name: "value.ts", exact: true }).click()
-  const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
-  await expect(code).toHaveText(current.text)
-  expect(requests).toContainEqual({ directory: workspace.directory, folder: null, path: moduleFile })
-  current.text = "export const value = 'refreshed'"
-  await workspace.push([filesystemEvent(workspace.directory, `${workspace.directory}/${moduleFile}`, "change")])
-  await expect(code).toHaveText(current.text)
-  await page.screenshot({ path: test.info().outputPath("review-submodule.png"), animations: "disabled" })
-})
-
-test("a nested untracked folder shows loading, reveals its files, and reopens without fetching again", async ({
-  page,
-}) => {
-  const names = Array.from({ length: 10 }, (_, index) => `job-${String(index + 1).padStart(2, "0")}.yaml`)
-  const arrived = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const requests: { directory: string; folder: string }[] = []
-
-  const workspace = await openSession(page, {
-    name: "ReviewFolderLoading",
-    vcsDiff: async ({ directory, folder }) => {
-      if (folder === "untracked/workflows") {
-        requests.push({ directory, folder })
-        arrived.resolve()
-        await release.promise
-
-        return names.map((name) => fileDiff(`untracked/workflows/${name}`, { status: "added", deletions: 0 }))
-      }
-
-      if (folder === "untracked") {
-        requests.push({ directory, folder })
-
-        return [
-          fileDiff("untracked/README.md", { status: "added" }),
-          fileDiff("untracked/workflows/", { status: "added" }),
-        ]
-      }
-
-      return [fileDiff("src/alpha.ts"), fileDiff("untracked/", { status: "added" })]
-    },
-  })
-
-  const panel = page.locator("#review-panel")
-  const folder = panel.getByRole("treeitem", { name: "untracked" })
-  const nested = panel.getByRole("treeitem", { name: "workflows" })
-  const children = panel.getByRole("treeitem", { name: /^job-\d{2}\.yaml$/ })
-  const loading = nested.getByText("Loading", { exact: true })
-
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  await openReviewLauncher(panel)
-  await expect(panel.getByRole("treeitem", { name: "alpha.ts" })).toBeVisible()
-  await folder.click()
-  await expect(folder).toHaveAttribute("aria-expanded", "true")
-  await expect(nested).toBeVisible()
-
-  try {
-    await nested.click()
-    await arrived.promise
-    await expect(nested).toHaveAttribute("aria-expanded", "true")
-    await expect(children).toHaveCount(0)
-    await page.screenshot({ path: test.info().outputPath("nested-folder-loading-held.png"), animations: "disabled" })
-    await expect(loading).toBeVisible()
-  } finally {
-    release.resolve()
-  }
-
-  await expect(loading).toHaveCount(0)
-  await expect(children).toHaveCount(10)
-
-  for (const name of names) {
-    await expect(panel.getByRole("treeitem", { name, exact: true })).toBeVisible()
-  }
-
-  await expect(nested.getByText("10", { exact: true })).toBeVisible()
-  await page.screenshot({ path: test.info().outputPath("nested-folder-loading-ready.png"), animations: "disabled" })
-
-  await nested.click()
-  await expect(nested).toHaveAttribute("aria-expanded", "false")
-  await expect(children).toHaveCount(0)
-  await nested.click()
-  await expect(nested).toHaveAttribute("aria-expanded", "true")
-  await expect(children).toHaveCount(10)
-
-  for (const name of names) {
-    await expect(panel.getByRole("treeitem", { name, exact: true })).toBeVisible()
-  }
-
-  await expect(loading).toHaveCount(0)
-  expect(requests).toEqual([
-    { directory: workspace.directory, folder: "untracked" },
-    { directory: workspace.directory, folder: "untracked/workflows" },
-  ])
-})
-
 // An untracked folder whose listing failed used to look empty, and opening it again never asked the server again.
 test("an untracked folder that cannot load says so, and loads once it is opened again", async ({ page }) => {
   const workspace = await openSession(page, {
@@ -2402,12 +2125,8 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   await page.route(/\/api\/vcs\/diff\?/, (route) => {
     const query = new URL(route.request().url()).searchParams
 
-    if (
-      !listing.failing ||
-      query.get("location[directory]") !== workspace.directory ||
-      query.get("experimental.folder") !== "untracked"
-    )
-      return route.fallback()
+    if (!listing.failing || query.get("experimental.folder") !== "untracked") return route.fallback()
+    expect(query.get("location[directory]")).toBe(workspace.directory)
     listing.failures += 1
 
     return route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, json: {} })
@@ -2564,6 +2283,9 @@ for (const direction of ["ltr", "rtl"] as const) {
 
     const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
     const panel = page.locator("#review-panel")
+    // Once the panel settles open, its strip shows its own copy of the toggle in place of the header's. Actions wait
+    // for that copy: one that starts on the header's copy as they swap keeps waiting for it to show again.
+    const settled = panel.getByRole("button", { name: "Toggle review", exact: true })
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     const closed = (await toggle.boundingBox())!
     const header = (await page.locator("[data-session-title]").boundingBox())!
@@ -2601,6 +2323,7 @@ for (const direction of ["ltr", "rtl"] as const) {
         .toBe(closed.y + closed.height / 2)
     }
 
+    await expect(settled).toBeVisible()
     await toggle.press("Enter")
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     await expect(toggle).toBeFocused()
@@ -2613,7 +2336,10 @@ for (const direction of ["ltr", "rtl"] as const) {
       await expect(toggle).toHaveAttribute("aria-expanded", String(opened))
       await expect(panel).toHaveAttribute("aria-hidden", String(!opened))
 
-      if (opened) await expect(() => expectHeaderClearOfToggle(page, toggle)).toPass()
+      if (opened) {
+        await expect(settled).toBeVisible()
+        await expect(() => expectHeaderClearOfToggle(page, toggle)).toPass()
+      }
     }
 
     await expect(panel).toBeHidden()
@@ -2661,8 +2387,68 @@ async function expectHeaderClearOfToggle(page: Page, toggle: Locator) {
   expect(Math.abs(geometry.row - geometry.panels)).toBeLessThanOrEqual(1)
 
   const clip = (await toggle.boundingBox())!
-  // Header contents must make no difference to the pixels behind the fixed toggle.
+  // Header contents must make no difference to the pixels behind the toggle, which sits in the strip's last slot.
   expect(await page.screenshot({ clip })).toEqual(
-    await page.screenshot({ clip, style: ".session-review-v2-tabs-bar { visibility: hidden !important; }" }),
+    await page.screenshot({
+      clip,
+      style: `.session-review-v2-tabs-bar * { visibility: hidden !important; }
+        .session-review-v2-tabs-bar [data-slot="session-review-panel-toggle"] * { visibility: visible !important; }`,
+    }),
   )
+}
+
+for (const source of ["listed", "loaded"] as const) {
+  test(`review keeps the comment caret while workspace changes refresh its diff (${source})`, async ({ page }) => {
+    const root = "C:/OpenCode/ReviewCommentFocus"
+    const file = "src/example.ts"
+    const current = { text: "export const value = 'first'" }
+
+    const workspace = await openSession(page, {
+      name: "ReviewCommentFocus",
+      seed: {
+        panes: { ses_reviewcommentfocus: { review: true } },
+        storage: reviewTabs(root, "ses_reviewcommentfocus"),
+      },
+      vcsDiff: ({ path }) => [
+        {
+          ...fileDiff(file),
+          patch:
+            source === "listed" || path === file
+              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const value = 'before'\n+${current.text}\n`
+              : "",
+        },
+      ],
+    })
+
+    const panel = page.locator("#review-panel")
+    const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
+    await expect(code).toHaveText(current.text)
+    await code.hover()
+    await panel.getByRole("button", { name: "Comment", exact: true }).click()
+    const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+    const comment = editor.getByRole("textbox")
+    await expect(comment).toBeFocused()
+    await page.keyboard.type("Please check")
+    await expect(comment).toHaveValue("Please check")
+    await page.keyboard.press("ArrowLeft")
+
+    current.text = "export const value = 'second'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(comment).toBeFocused()
+    await page.keyboard.type(" this")
+    await expect(comment).toHaveValue("Please chec thisk")
+    await expect(workspace.editor).toHaveText("")
+    await page.screenshot({ path: test.info().outputPath("review-comment-focus.png"), animations: "disabled" })
+
+    // A later refresh must not take focus back when the user chooses the chat composer.
+    await workspace.editor.fill("Chat draft")
+    current.text = "export const value = 'third'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(workspace.editor).toBeFocused()
+    await page.keyboard.type(" stays here")
+    await expect(workspace.editor).toHaveText("Chat draft stays here")
+    await expect(comment).toHaveValue("Please chec thisk")
+  })
 }

@@ -5,7 +5,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import { useTabs } from "@/shell/tabs/tabs"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { useWorkspaceLocation } from "@/workspaces/location"
 
 export function createDraftMcpControls(input: { draftID: string; worktree: () => string; preparing: () => boolean }) {
@@ -14,7 +14,6 @@ export function createDraftMcpControls(input: { draftID: string; worktree: () =>
   const server = useServer()
   const sdk = useServerSDK()
   const language = useLanguage()
-  const showToast = useToast()
 
   const key = (worktree: string) => JSON.stringify([server.key, location().directory, worktree])
   const target = createMemo(() => key(input.worktree()))

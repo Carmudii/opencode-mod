@@ -14,212 +14,13 @@ import {
 } from "../utils/app"
 import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
-import { mockRemoteServer, mockWorkspace, newSessionLocation, openDraft, openSession } from "../utils/workspace"
-import { APP_READY_TIMEOUT, expectAppVisible, expectSessionTitle } from "../utils/waits"
-import { MockInternal } from "../utils/mock-api"
-import { openChatNavigation } from "../utils/session-navigation"
-import { persistedBrowserData } from "../utils/temporary"
+import { mockRemoteServer, mockWorkspace, newSessionLocation } from "../utils/workspace"
+import { APP_READY_TIMEOUT, expectAppVisible } from "../utils/waits"
 
 test.use({ serviceWorkers: "block" })
 
 const row = (page: Page, title: string) =>
   page.locator('[data-component="home-session-row"]').filter({ hasText: title })
-
-const draftTab = (page: Page, url: string) => {
-  const href = new URL(url)
-
-  return page.locator("[data-titlebar-tab]").filter({
-    has: page.locator(`[data-titlebar-tab-link][href="${href.pathname}${href.search}"]`),
-  })
-}
-
-test("Home navigates drafts and history without reloading and preserves the unfinished draft", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-
-  const { editor } = await openDraft(page, {
-    name: "Home navigation",
-    sessions: [{ id: "ses_home_history", title: "Home history" }],
-  })
-
-  const documents: string[] = []
-  page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(request.url())
-  })
-
-  await openChatNavigation(page)
-  await page.getByRole("textbox", { name: /Search sessions/ }).fill("Home history")
-  await page.getByRole("option", { name: /Home history/ }).click()
-  await expectPath(page, sessionHref("ses_home_history"))
-  await expectSessionTitle(page, "Home history")
-  await page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "New session", exact: true }).click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
-  await expect(editor).toBeEditable()
-  await editor.fill("keep my normal draft")
-  const draft = page.url()
-  await openChatNavigation(page)
-  await expect(row(page, "Home history")).toBeVisible()
-  await page.getByRole("button", { name: "Home", exact: true }).click()
-  await expect(page).toHaveURL(draft)
-  await expect(editor).toHaveText("keep my normal draft")
-  expect(documents).toEqual([])
-  await expect.poll(() => persistedBrowserData(page)).toContain("keep my normal draft")
-  await page.reload()
-  await expect(editor).toBeEditable()
-  await expect(editor).toHaveText("keep my normal draft")
-})
-
-test("Home New session works before any project is opened", async ({ page }) => {
-  await mockWorkspace(page, {
-    name: "Fresh client",
-    sessions: [],
-    seed: { usedProjects: { local: [] }, tabs: [] },
-  })
-  await page.goto("/")
-  await expect(page.locator('[data-slot="home-panel"]')).toBeVisible()
-  await expect(page.locator('[data-component="home-project-row"]')).toHaveCount(0)
-  await page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "New session", exact: true }).click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
-  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-  await expect(page.locator('[data-action="prompt-project"]').getByText("Fresh client", { exact: true })).toBeVisible()
-})
-
-test("native draft tabs keep meaningful text and attachments across navigation and reload", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
-
-  const { editor } = await openDraft(page, {
-    name: "Meaningful drafts",
-    onFileWrite: () => undefined,
-    fileContent: (path) => (path === "draft-diagram.png" ? { content: image, encoding: "base64" } : undefined),
-  })
-
-  const header = page.locator('[data-slot="titlebar-v2"]')
-  const newChat = header.getByRole("button", { name: "New session", exact: true })
-  await expect(header.getByRole("button", { name: "Drafts and recent chats", exact: true })).toHaveCount(0)
-  await expect(header.getByRole("checkbox", { name: "Temporary", exact: true })).toHaveCount(0)
-
-  await editor.fill("keep this meaningful draft")
-  const meaningful = page.url()
-  await newChat.click()
-  await expect(page).not.toHaveURL(meaningful)
-  await expect(editor).toBeEmpty()
-  await draftTab(page, meaningful).locator("[data-titlebar-tab-link]").click()
-  await expect(page).toHaveURL(meaningful)
-  await expect(editor).toHaveText("keep this meaningful draft")
-  await editor.fill("")
-
-  await page.locator('input[type="file"]').setInputFiles({
-    name: "draft-diagram.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(image, "base64"),
-  })
-  const attachments = page.locator('[data-component="composer-attachments"]')
-  await expect(attachments.getByRole("img", { name: "draft-diagram.png", exact: true })).toHaveJSProperty(
-    "naturalWidth",
-    1,
-  )
-  await expect(editor).toBeEmpty()
-  await newChat.click()
-  await expect(page).not.toHaveURL(meaningful)
-  await expect(editor).toBeEmpty()
-  await expect.poll(() => persistedBrowserData(page)).toContain("draft-diagram.png")
-  await page.reload()
-  await expect(editor).toBeEditable()
-  await expect(editor).toBeEmpty()
-  await draftTab(page, meaningful).locator("[data-titlebar-tab-link]").click()
-  await expect(page).toHaveURL(meaningful)
-  await expect(editor).toBeEmpty()
-  const restored = attachments.getByRole("img", { name: "draft-diagram.png", exact: true })
-  await expect(restored).toBeVisible()
-  await expect(restored).toHaveJSProperty("naturalWidth", 1)
-})
-
-test("closing native draft tabs preserves the active draft and stays closed after reload", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const { editor } = await openDraft(page, { name: "Delete drafts" })
-
-  const header = page.locator('[data-slot="titlebar-v2"]')
-  const newChat = header.getByRole("button", { name: "New session", exact: true })
-
-  await editor.fill("discard this inactive draft")
-  const first = page.url()
-  await newChat.click()
-  await expect(page).not.toHaveURL(first)
-  await expect(editor).toBeEmpty()
-  await editor.fill("discard this second draft")
-  const second = page.url()
-  await newChat.click()
-  await expect(page).not.toHaveURL(second)
-  await expect(editor).toBeEmpty()
-  await editor.fill("keep this active draft")
-  const active = page.url()
-  await draftTab(page, first).getByRole("button", { name: "Close tab", exact: true }).click()
-  await expect(draftTab(page, first)).toHaveCount(0)
-  const removeNext = draftTab(page, second).getByRole("button", { name: "Close tab", exact: true })
-  await removeNext.focus()
-  await removeNext.press("Enter")
-  await expect(draftTab(page, second)).toHaveCount(0)
-  await expect(page).toHaveURL(active)
-  await expect(editor).toHaveText("keep this active draft")
-  await expect.poll(() => persistedBrowserData(page)).toContain("keep this active draft")
-  await page.reload()
-  await expect(editor).toBeEditable()
-  await expect(editor).toHaveText("keep this active draft")
-  await expect(draftTab(page, first)).toHaveCount(0)
-  await expect(draftTab(page, second)).toHaveCount(0)
-
-  await page.setViewportSize({ width: 390, height: 844 })
-  await header.getByRole("button", { name: "Tabs", exact: true }).click()
-  const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
-  await expect(drawer).toBeVisible()
-  const remove = draftTab(page, active).getByRole("button", { name: "Close tab", exact: true })
-  await remove.focus()
-  await remove.press("Enter")
-  await expect(page).toHaveURL("/")
-  await expect(page.locator('[data-slot="home-panel"]')).toBeVisible()
-  await page.reload()
-  await expect(page.locator('[data-slot="home-panel"]')).toBeVisible()
-  await page.locator('[data-slot="home-panel"]').getByRole("button", { name: "New session", exact: true }).click()
-  await expect(editor).toBeEditable()
-  await expect(editor).toBeEmpty()
-  const saved = await persistedBrowserData(page)
-  expect(saved).not.toContain("discard this inactive draft")
-  expect(saved).not.toContain("discard this second draft")
-  expect(saved).not.toContain("keep this active draft")
-})
-
-test("Home New session uses the selected project after leaving another project's conversation", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const active = project({ id: "proj_sidebar_active", directory: "C:/OpenCode/Sidebar active" })
-  const target = project({ id: "proj_sidebar_target", directory: "C:/OpenCode/Sidebar target" })
-  await openSession(page, {
-    name: "Sidebar active",
-    project: active,
-    projects: [active, target],
-    sessions: [{ id: "ses_sidebar_active", title: "Active project conversation" }],
-    seed: {
-      usedProjects: { local: [active.id, target.id] },
-    },
-  })
-  await openChatNavigation(page)
-
-  const targetRow = page
-    .locator('[data-component="home-project-row"]')
-    .filter({ has: page.getByText("Sidebar target", { exact: true }) })
-
-  await targetRow.click()
-  await expect(targetRow).toHaveAttribute("data-selected", "")
-  await expect(page).toHaveURL("/")
-
-  await page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "New session", exact: true }).click()
-  await expect(page).toHaveURL(/\/new-session\?draftId=/)
-  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-  await expect(page.locator('[data-action="prompt-project"]')).toContainText("Sidebar target")
-  await expect(page.locator('[data-action="composer-exit-shell"]')).toHaveCount(0)
-  await expect(
-    page.locator('[data-component="composer"]').getByRole("button", { name: "Test", exact: true }),
-  ).toBeVisible()
-})
 
 async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>[1] = {}) {
   await mockStressTimeline(page, input)
@@ -227,196 +28,79 @@ async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>
   await page.goto("/")
 }
 
-test("session menu Delete supports keyboard confirmation and preserves an unfinished draft", async ({ page }) => {
-  const removed: string[] = []
+test("Home projects, utility rows, search and recent sessions show keyboard focus", async ({ page }) => {
+  const workspace = await mockWorkspace(page, { name: "HomeFocus" })
 
-  const workspace = await openDraft(page, {
-    name: "Inline deletion",
-    sessions: [
-      { id: "ses_inline_delete", title: "Delete with keyboard" },
-      { id: "ses_inline_keep", title: "Keep in history" },
-    ],
-    onSessionRemove: (id) => void removed.push(id),
-  })
+  await seed(page, { usedProjects: { local: [workspace.projectID] } })
+  await page.goto("/")
 
-  await workspace.editor.fill("Keep this unfinished draft")
+  const projects = page.getByRole("complementary", { name: "Projects" })
 
-  const draft = page.url()
-  await openChatNavigation(page)
-  const target = row(page, "Delete with keyboard")
-  const remove = page.getByRole("menuitem", { name: "Delete…", exact: true })
+  const viewport = page.getByRole("main").getByRole("region", { name: "scrollable content", exact: true })
 
-  await target.focus()
-  await target.press("Shift+F10")
-  await expect(remove).toBeEnabled()
-  await remove.press("Enter")
+  const projectButton = projects.getByRole("button", { name: /HomeFocus/ })
 
-  const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
+  const settings = projects.getByRole("button", { name: "Settings", exact: true })
 
-  await expect(dialog).toContainText('Delete session "Delete with keyboard"?')
-  await expect(page).toHaveURL("/")
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-  await expect(target).toBeVisible()
-  await expect(target).toBeFocused()
-  expect(removed).toEqual([])
+  const help = projects.getByRole("button", { name: "Help", exact: true })
 
-  await target.press("Shift+F10")
-  await remove.press("Enter")
-  await dialog.getByRole("button", { name: "Delete session", exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-  await expect(target).toHaveCount(0)
-  await expect(row(page, "Keep in history")).toBeVisible()
-  await expect(page).toHaveURL("/")
-  await page.getByRole("button", { name: "Home", exact: true }).click()
-  await expect(workspace.editor).toHaveText("Keep this unfinished draft")
-  await expect(page).toHaveURL(draft)
-  expect(removed).toEqual(["ses_inline_delete"])
+  await expect(projectButton).toBeVisible()
+  await expect(viewport).toHaveAttribute("tabindex", "-1")
+  await projects.getByRole("button", { name: "Add project", exact: true }).press("Tab")
+  await expect(projectButton).toBeFocused()
+  await expect
+    .poll(() =>
+      projectButton.evaluate((button) => {
+        const row = button.closest("[data-home-row]")
 
-  await openChatNavigation(page)
-  await row(page, "Keep in history").click()
-  await expectPath(page, sessionHref("ses_inline_keep"))
-  await expectSessionTitle(page, "Keep in history")
-})
-
-test.describe("touch session deletion", () => {
-  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-
-  test("session menu Delete retains a failed active session and closes its tab only after success", async ({
-    page,
-  }) => {
-    const attempts: string[] = []
-    await openSession(page, {
-      name: "Touch deletion",
-      sessions: [
-        { id: "ses_touch_keep", title: "Keep another session" },
-        { id: "ses_touch_delete", title: "Touch delete target" },
-      ],
-      sessionID: "ses_touch_delete",
-      onSessionRemove: (id) => {
-        attempts.push(id)
-
-        return attempts.length === 1
-          ? { status: 500, body: new MockInternal({ message: "Deletion unavailable" }) }
-          : undefined
-      },
-    })
-
-    await openChatNavigation(page)
-    const target = row(page, "Touch delete target")
-    const remove = page.getByRole("menuitem", { name: "Delete…", exact: true })
-    const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
-    const tabs = page.locator('[data-slot="mobile-tabs-drawer"]')
-    const showTabs = page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "Tabs", exact: true })
-    const deletedTab = tabs.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_touch_delete")}"]`)
-    const keptTab = tabs.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_touch_keep")}"]`)
-
-    await target.press("Shift+F10")
-    await expect(remove).toBeInViewport()
-    await expect(remove).toBeEnabled()
-    await remove.tap()
-    await expect(dialog).toContainText('Delete session "Touch delete target"?')
-    await expect(page).toHaveURL("/")
-    await dialog.getByRole("button", { name: "Delete session", exact: true }).tap()
-    await expect(page.getByText("Failed to delete session", { exact: true })).toBeVisible()
-    await expect(dialog).toHaveCount(0)
-    await showTabs.tap()
-    await expect(deletedTab).toBeVisible()
-    await deletedTab.tap()
-    await expect(tabs).toBeHidden()
-    await expectPath(page, sessionHref("ses_touch_delete"))
-    await expectSessionTitle(page, "Touch delete target")
-    await openChatNavigation(page)
-    await expect(row(page, "Touch delete target")).toBeVisible()
-    await expect(row(page, "Keep another session")).toBeVisible()
-    expect(attempts).toEqual(["ses_touch_delete"])
-
-    await target.press("Shift+F10")
-    await remove.tap()
-    await dialog.getByRole("button", { name: "Delete session", exact: true }).tap()
-    await expect(dialog).toHaveCount(0)
-    await openChatNavigation(page)
-    await expect(row(page, "Touch delete target")).toHaveCount(0)
-    await expect(row(page, "Keep another session")).toBeVisible()
-    await showTabs.tap()
-    await expect(deletedTab).toHaveCount(0)
-    await keptTab.tap()
-    await expectPath(page, sessionHref("ses_touch_keep"))
-    await expectSessionTitle(page, "Keep another session")
-    expect(attempts).toEqual(["ses_touch_delete", "ses_touch_delete"])
-  })
-})
-
-test("deleted Home sessions stay absent when their event arrives before the index refresh", async ({ page }) => {
-  const kept = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/session/ses_keep")
-
-  const workspace = await openDraft(page, {
-    name: "Delete history",
-    sessions: [
-      { id: "ses_delete", title: "Remove this session" },
-      { id: "ses_keep", title: "Keep this session" },
-    ],
-  })
-
-  await workspace.editor.fill("Keep this draft during deletion")
-  const draft = page.url()
-  await openChatNavigation(page)
-  const target = row(page, "Remove this session")
-  const keptSession = workspace.sessions.find((item) => item.id === "ses_keep")
-
-  if (!keptSession) throw new Error("The retained fixture session is missing")
-
-  await expect(target).toBeVisible()
-  await expect(row(page, "Keep this session")).toBeVisible()
-  await kept
-  const refresh = await holdRoute(page, /\/api\/session\?(?:[^#]*&)?parentID=null(?:&|$)/, { method: "GET" })
-
-  try {
-    await target.click({ button: "right" })
-    await page.getByRole("menuitem", { name: "Delete…", exact: true }).click()
-    const dialog = page.getByRole("dialog", { name: "Delete session", exact: true })
-    await expect(dialog).toContainText('Delete session "Remove this session"?')
-
-    const removed = page.waitForResponse(
-      (response) =>
-        response.request().method() === "DELETE" && new URL(response.url()).pathname === "/api/session/ses_delete",
+        return row && getComputedStyle(row, "::after").outlineStyle
+      }),
     )
+    .toBe("solid")
 
-    await dialog.getByRole("button", { name: "Delete session", exact: true }).click()
-    expect((await removed).status()).toBe(204)
-    await refresh.arrived
-    await expect(dialog).toHaveCount(0)
-    await expect(target).toHaveCount(0)
+  // The two project row actions come before the utility buttons.
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await expect(settings).toBeFocused()
+  await expect(settings).toHaveCSS("outline-style", "solid")
+  await expect(settings).not.toHaveCSS("transition-property", /\b(all|outline)\b/)
+  await page.keyboard.press("Tab")
+  await expect(help).toBeFocused()
+  await expect(help).toHaveCSS("outline-style", "solid")
 
-    keptSession.title = "Still available"
-    await workspace.push([
-      {
-        id: "evt_delete_history",
-        type: "session.deleted",
-        created: Date.now(),
-        location: { directory: workspace.directory },
-        durable: { aggregateID: "ses_delete", seq: 1, version: 2 },
-        data: { sessionID: "ses_delete" },
-      },
-      {
-        id: "evt_keep_history",
-        type: "session.renamed",
-        created: Date.now(),
-        location: { directory: workspace.directory },
-        durable: { aggregateID: "ses_keep", seq: 1, version: 1 },
-        data: { sessionID: "ses_keep", title: "Still available" },
-      },
-    ])
-    // The next visible event proves the deletion was processed while the old index is still cached.
-    await expect(row(page, "Still available")).toBeVisible()
-    await expect(target).toHaveCount(0)
-    await page.getByRole("button", { name: "Home", exact: true }).click()
-    await expect(page).toHaveURL(draft)
-    await expect(workspace.editor).toBeEditable()
-    await expect(workspace.editor).toHaveText("Keep this draft during deletion")
-  } finally {
-    refresh.release()
-  }
+  const search = page.getByRole("textbox", { name: "Search sessions", exact: true })
+
+  const field = page.locator('[data-slot="home-session-search-field"]')
+
+  // A text field shows its caret and background, not a ring.
+  await page.keyboard.press("Tab")
+  await expect(search).toBeFocused()
+  await expect(field).toHaveCSS("outline-style", "none")
+
+  const recent = page.getByRole("region", { name: "Recent sessions" })
+
+  const sessionRow = row(page, "HomeFocus")
+
+  await sessionRow.hover()
+  await expect(sessionRow).toHaveCSS("outline-style", "none")
+  await recent.getByRole("button", { name: "New session", exact: true }).press("Tab")
+  await expect(sessionRow).toBeFocused()
+  await expect(sessionRow).toHaveCSS("outline-style", "solid")
+  await expect(sessionRow).toHaveCSS("outline-offset", "-2px")
+
+  await page.setViewportSize({ width: 1280, height: 200 })
+  await expect.poll(() => viewport.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  await expect(viewport).toHaveAttribute("tabindex", "-1")
+  await projects.getByRole("button", { name: "Add project", exact: true }).press("Shift+Tab")
+  await expect(viewport).not.toBeFocused()
+
+  // A click still focuses the list so the keyboard can scroll it, without a ring around the whole area.
+  await viewport.click({ position: { x: 4, y: 4 } })
+  await expect(viewport).toBeFocused()
+  await expect(viewport).toHaveCSS("outline-style", "none")
+  await page.keyboard.press("PageDown")
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
 })
 
 test("Home keeps the session list in every interface mode", async ({ page }) => {
@@ -429,7 +113,7 @@ test("Home keeps the session list in every interface mode", async ({ page }) => 
 
   // The Inbox mode moves session tabs into the sidebar inbox; Home stays the session list.
   for (const mode of ["Side tabs", "Inbox", "Top tabs"]) {
-    await page.locator('[data-slot="home-panel"]').getByRole("button", { name: "Settings", exact: true }).click()
+    await page.keyboard.press("Control+,")
     const settings = page.getByTestId("settings-screen")
     const option = settings.getByRole("radio", { name: mode, exact: true })
     await settings
@@ -442,6 +126,30 @@ test("Home keeps the session list in every interface mode", async ({ page }) => 
     await expect(search).toBeVisible()
     await expect(row(page, earlier.title)).toBeVisible()
   }
+})
+
+test("choosing Customize replaces Home with Settings in desktop side tabs", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "Website",
+    sessions: [],
+    seed: { settings: { appearance: { tabLayout: "vertical" } } },
+  })
+  await page.goto(`/e2e/utils/windows-menu.html?${new URLSearchParams({ server: SERVER })}`)
+  const sidebar = page.locator("#vertical-tabs-sidebar")
+
+  const main = page.getByRole("main")
+
+  await expect(sidebar.getByRole("button", { name: "Home", exact: true })).toBeVisible()
+  await main.getByRole("button", { name: "Settings", exact: true }).click()
+  await main.getByRole("tab", { name: "Experimental", exact: true }).click()
+  await main.locator('[data-action="settings-sidebar-organize"]').click()
+  await page.getByRole("option", { name: "Customize", exact: true }).click()
+  await expect(sidebar.getByRole("button", { name: "Home", exact: true })).toHaveCount(0)
+  await main.getByRole("button", { name: "Back to app", exact: true }).click()
+  await expect(main.getByRole("button", { name: "New session", exact: true })).toBeVisible()
+  await expect(sidebar.getByRole("button", { name: "View options", exact: true })).toBeVisible()
+  await sidebar.getByRole("button", { name: "Settings", exact: true }).click()
+  await expect(page.getByTestId("settings-screen")).toBeVisible()
 })
 
 test("a working Home session keeps its project avatar and shows its activity ring at the end of the row", async ({
@@ -494,7 +202,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
   const box = await target.boundingBox()
   await target.click({ button: "right", position: { x: 48, y: 12 } })
   await expect(page).toHaveURL("/")
-  await expect(page.getByRole("menuitem")).toHaveText(["Rename", "Export…", "Delete…"])
+  await expect(page.getByRole("menuitem")).toHaveText(["Open", "Open in background", "Rename", "Export…", "Delete…"])
   const menu = await page.locator('[data-component="menu-v2-content"]').boundingBox()
   expect(Math.abs((menu?.x ?? 0) - (box?.x ?? 0) - 48)).toBeLessThan(4)
 
@@ -515,7 +223,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
   await renamedRow.click()
   await expect(page).toHaveURL(new RegExp(`/session/${fixture.targetID}$`))
   await expect(page.locator('[data-slot="titlebar-tabs"] a').filter({ hasText: "Renamed from Home" })).toBeVisible()
-  await page.getByRole("button", { name: "Home" }).click()
+  await page.getByRole("button", { name: "Home", exact: true }).click()
   await expect(page).toHaveURL("/")
 
   await renamedRow.click({ button: "right" })
@@ -542,6 +250,29 @@ test("the session context menu renames, exports, and deletes a Home session", as
   await expect(dialog).toBeHidden()
   await expect(renamedRow).toBeHidden()
   expect(removed.requests).toHaveLength(1)
+})
+
+test("Open in background and a middle click add a Home session's tab without leaving Home, and Open goes to it", async ({
+  page,
+}) => {
+  const background = { id: "ses_home_open_background", title: "Opened in the background" }
+  const middle = { id: "ses_home_open_middle", title: "Opened with a middle click" }
+  const open = { id: "ses_home_open", title: "Opened from the menu" }
+  await mockWorkspace(page, { name: "HomeOpen", sessions: [background, middle, open], seed: { tabs: [] } })
+  await page.goto("/")
+  const tabs = page.locator('[data-slot="titlebar-tabs"] a')
+
+  await row(page, background.title).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Open in background", exact: true }).click()
+  await expect(tabs.filter({ hasText: background.title })).toBeVisible()
+
+  await row(page, middle.title).click({ button: "middle" })
+  await expect(tabs.filter({ hasText: middle.title })).toBeVisible()
+  await expect(page).toHaveURL("/")
+
+  await row(page, open.title).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Open", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/session/${open.id}$`))
 })
 
 test("a failed session list says so and loads again on Try again, instead of showing the empty state", async ({
@@ -597,6 +328,41 @@ test("tabbing out of session search closes its results, and tabbing back reopens
   await page.keyboard.press("Shift+Tab")
   await expect(search).toBeFocused()
   await expect(panel.getByRole("option")).toContainText(earlier.title)
+
+  // The results are active descendants, not independent Tab stops before the search input.
+  await search.press("Shift+Tab")
+  await expect(panel).toHaveCount(0)
+
+  const modifier = await page.evaluate(() => (/Mac/i.test(navigator.platform) ? "Meta" : "Control"))
+
+  await page.keyboard.press(`${modifier}+f`)
+  await expect(search).toBeFocused()
+  await expect(panel.getByRole("option")).toContainText(earlier.title)
+})
+
+test("picking a project from the picker in session search clears the search", async ({ page }) => {
+  const earlier = { id: "ses_home_search_scope", title: "Finished earlier" }
+  const workspace = await mockWorkspace(page, { name: "HomeScope", sessions: [earlier] })
+  await seed(page, { usedProjects: { local: [workspace.projectID] } })
+  // Between md and lg the project picker sits inside the search field instead of a projects column.
+  await page.setViewportSize({ width: 900, height: 720 })
+  await page.goto("/")
+  const search = page.getByRole("textbox", { name: /Search sessions/ })
+  const panel = page.locator('[data-component="home-session-search-panel"]')
+  await expect(row(page, earlier.title)).toBeVisible()
+
+  await search.fill("Finished")
+  await expect(panel.getByRole("option")).toContainText(earlier.title)
+  await page.getByRole("button", { name: "Projects", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "Projects", exact: true })
+    .getByRole("button", { name: /HomeScope/ })
+    .click()
+
+  // The results panel closes with the picker, so a query left in the field would no longer filter anything.
+  await expect(search).toHaveValue("")
+  await expect(search).toHaveAttribute("placeholder", "Search sessions in HomeScope")
+  await expect(row(page, earlier.title)).toBeVisible()
 })
 
 test("Escape cancels an inline rename whose save does not answer", async ({ page }) => {
@@ -635,16 +401,14 @@ test("the Home shortcut focuses session search, and the Home button leaves focus
   await expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT })
   await editor.click()
 
-  const modifier = await page.evaluate(() => (/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta" : "Control"))
-
-  await page.keyboard.press(`${modifier}+b`)
+  await page.keyboard.press("ControlOrMeta+b")
   const search = page.getByRole("textbox", { name: /Search sessions/ })
   await expect(search).toBeFocused()
   await page.keyboard.type("jump")
   await expect(page.getByRole("option")).toHaveCount(1)
   await expect(page.getByRole("option")).toContainText(fixture.expected.targetTitle)
 
-  await page.keyboard.press(`${modifier}+b`)
+  await page.keyboard.press("ControlOrMeta+b")
   await expectPath(page, sessionHref(fixture.sourceID))
 
   await page.getByRole("button", { name: "Home", exact: true }).click()

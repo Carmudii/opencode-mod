@@ -3,7 +3,6 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import {
   Command,
-  bindPlugin,
   createKeyed,
   MenuItem,
   Panel,
@@ -13,7 +12,6 @@ import {
   type Plugin,
   type SessionRef,
 } from "@opencode/plugin/gui"
-import { PersistentTerminals, type PersistentTerminalProps } from "./contract"
 import type Terminal from "./index"
 import { terminalToggleCommand } from "./index"
 import { createTerminalModel, type TerminalSession } from "./model"
@@ -28,17 +26,6 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
   const layout = ctx.layout
   const key = (id: string) => `${ctx.id}:${id}`
   const model = createTerminalModel({ storage: ctx.storage, layout, toast: ctx.toast, t: ctx.t, tab: key })
-
-  const PersistentTerminal = lazy(() => import("./persistent"))
-
-  ctx.provide(PersistentTerminals, {
-    list: (server, sessionID) => server.client.experimental.persistentPty.list({ sessionID }),
-    View: bindPlugin((props: PersistentTerminalProps) => (
-      <Suspense fallback={<div role="status">{ctx.t("loading")}</div>}>
-        <PersistentTerminal {...props} ghostty={model.ghostty} />
-      </Suspense>
-    )),
-  })
 
   onCleanup(model.dispose)
   ctx.add(Style, quoteStyles)
@@ -85,7 +72,7 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
     render: (input) => (
       <Show when={model.available(input.session.server)}>
         <Menu.Item onSelect={() => create(input.session, model.load(input.session))}>
-          <Icon name="outline-console" class="text-v2-icon-icon-muted" />
+          <Icon name="terminal" class="text-v2-icon-icon-muted" />
           {ctx.t("location.open")}
         </Menu.Item>
       </Show>

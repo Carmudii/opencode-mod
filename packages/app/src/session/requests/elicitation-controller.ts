@@ -3,8 +3,7 @@ import type { FormInfo, LocationRef } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
 import type { ServerSDK } from "@/runtime/server/client"
 import { ScopedKey } from "@/runtime/server/scope"
-import { usePlatform } from "@/runtime/platform/platform"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import {
   ELICITATION_REQUEST_TIMEOUT_MS,
   buildElicitationAnswer,
@@ -46,17 +45,12 @@ export function createElicitationDock(input: {
   request: () => FormInfo & { location?: LocationRef }
   onSubmit: () => void
 }) {
-  const platform = usePlatform()
-  const showToast = useToast()
   const serverSDK = input.sdk
   const cacheKey = ScopedKey.from(serverSDK.scope, untrack(input.request).id)
   const fields = createMemo(() => elicitationFields(input.request().fields))
 
   const [dockState, setDockState] = createSignal(
-    createElicitationDockState(
-      untrack(input.request).fields,
-      platform.temporary ? undefined : elicitationCache.get(cacheKey),
-    ),
+    createElicitationDockState(untrack(input.request).fields, elicitationCache.get(cacheKey)),
   )
 
   let timeout: ReturnType<typeof setTimeout> | undefined
@@ -71,8 +65,7 @@ export function createElicitationDock(input: {
     result.effects.forEach((effect) => {
       if (effect.type === "notify.submit") return input.onSubmit()
 
-      if (effect.type === "cache.save")
-        return platform.temporary ? undefined : elicitationCache.set(cacheKey, effect.draft)
+      if (effect.type === "cache.save") return elicitationCache.set(cacheKey, effect.draft)
 
       if (effect.type === "cache.delete") return elicitationCache.delete(cacheKey)
 

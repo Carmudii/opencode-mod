@@ -510,10 +510,10 @@ export function removePersisted(
     void platform.draftStore.removeItem(`${target.storage ?? "default"}:${target.key}`)
   }
 
-  const custom = platform?.storage
+  const desktop = platform?.platform === "desktop" ? platform.storage : undefined
 
   const open = (name: string | undefined): SyncStorage | AsyncStorage | undefined => {
-    if (custom) return custom(name)
+    if (desktop) return desktop(name)
 
     return localStorageView(name)
   }
@@ -553,7 +553,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
   }
 
   const store = createStore<S["Type"]>(Schema.decodeUnknownSync(Schema.toType(initialized))(initial))
-  const hasStorage = !!platform.storage
+  const isDesktop = platform.platform === "desktop" && !!platform.storage
   const draft = config.draft ? platform.draftStore : undefined
   const prefix = `${config.storage ?? "default"}:`
   // Only read after the first await of an async load, when `persist` below exists.
@@ -568,7 +568,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
       } satisfies AsyncStorage
     }
 
-    if (hasStorage) return platform.storage?.(config.storage)
+    if (isDesktop) return platform.storage?.(config.storage)
 
     return localStorageView(config.storage)
   })()
@@ -576,8 +576,8 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
   const workspaceAliases = config.workspaceStorageAliases ?? []
 
   const storage = (() => {
-    if (!hasStorage && !draft) {
-      // SAFETY: without custom storage or a draft store, `currentStorage` is one of the synchronous localStorage views.
+    if (!isDesktop && !draft) {
+      // SAFETY: without desktop storage or a draft store, `currentStorage` is one of the synchronous localStorage views.
       const current = currentStorage as LocalStorageView
 
       const sources: RelocationSource<SyncStorage>[] = [
@@ -611,27 +611,27 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
       return api
     }
 
-    // SAFETY: either the configured storage function or the draft branch above supplied this storage.
-    const current = toAsyncStorage(currentStorage as SyncStorage | AsyncStorage)
+    // SAFETY: with desktop storage or a draft store, `currentStorage` is that asynchronous storage.
+    const current = currentStorage as AsyncStorage
 
     const previousDraftStorage = draft
-      ? hasStorage
+      ? isDesktop
         ? platform.storage?.(config.storage)
         : localStorageView(config.storage)
       : undefined
 
-    const previousStorage = config.previousKey ? (hasStorage ? platform.storage?.() : localStorageView()) : undefined
+    const previousStorage = config.previousKey ? (isDesktop ? platform.storage?.() : localStorageView()) : undefined
 
     const relocationSources = [
       previousDraftStorage ? { storage: previousDraftStorage } : undefined,
       ...workspaceAliases.map((name) => ({
-        storage: hasStorage ? platform.storage?.(name) : localStorageView(name),
+        storage: isDesktop ? platform.storage?.(name) : localStorageView(name),
       })),
       previousStorage && config.previousKey ? { storage: previousStorage, key: config.previousKey } : undefined,
       ...(config.copyFrom ?? []).flatMap((copy) => [
         {
           storage: copy.storage
-            ? hasStorage
+            ? isDesktop
               ? platform.storage?.(copy.storage)
               : localStorageView(copy.storage)
             : current,
@@ -639,7 +639,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
           pick: copy.pick,
         },
         config.storage
-          ? { storage: hasStorage ? platform.storage?.() : localStorageView(), key: copy.key, pick: copy.pick }
+          ? { storage: isDesktop ? platform.storage?.() : localStorageView(), key: copy.key, pick: copy.pick }
           : undefined,
       ]),
     ].flatMap((source): RelocationSource<AsyncStorage>[] =>
@@ -676,7 +676,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
   })()
 
   const channel =
-    config.sync && !platform.temporary && typeof BroadcastChannel !== "undefined"
+    config.sync && typeof BroadcastChannel !== "undefined"
       ? new BroadcastChannel(`opencode.persist:${config.storage ?? "default"}:${config.key}`)
       : undefined
 
@@ -689,6 +689,8 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     storage,
     serialize,
     deserialize: Schema.decodeUnknownSync(json),
+    // Composer attachment edits must survive an immediate reload after Save or Remove.
+    immediateField: config.draft ? "context" : undefined,
     sync: channel ? messageSync(channel) : undefined,
     // Drafts take the encoded document itself so large text is externalized without the store
     // re-parsing the serialized form on every save.

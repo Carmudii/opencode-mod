@@ -18,6 +18,7 @@ describe("stream cadence", () => {
     const resumed = transitionStreamCadence(active, { type: "frame", at: 5000, pending: 200 })
     expect(normal.status).toBe("running")
     expect(resumed.status).toBe("running")
+
     if (normal.status !== "running" || resumed.status !== "running") throw new Error("Missing frame budget")
     expect(resumed.budget).toBe(normal.budget)
     expect(resumed.budget).toBeLessThan(200)

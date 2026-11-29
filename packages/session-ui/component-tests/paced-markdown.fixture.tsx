@@ -15,22 +15,27 @@ export function delayMarkdownProjection(text: string) {
   const requested = Promise.withResolvers<void>()
   const rendered = Promise.withResolvers<void>()
   let release = () => {}
+
   Worker.prototype.postMessage = function (
     message: MarkdownWorkerRequest,
     transfer?: Transferable[] | StructuredSerializeOptions,
   ) {
     const send = () => post.call(this, message, Array.isArray(transfer) ? { transfer } : transfer)
+
     if (message.type !== "project" || message.text !== text) return send()
     Worker.prototype.postMessage = post
+
     const receive = (event: MessageEvent<MarkdownWorkerResponse>) => {
       if (event.data.id !== message.id) return
       this.removeEventListener("message", receive)
       rendered.resolve()
     }
+
     this.addEventListener("message", receive)
     release = send
     requested.resolve()
   }
+
   return { requested: requested.promise, rendered: rendered.promise, release: () => release() }
 }
 
@@ -44,14 +49,17 @@ export function mountPacedMarkdown(
   document.body.appendChild(host)
   let finishParts!: (parts: string[], completed?: boolean) => void
   let setActive!: (active: boolean) => void
+
   const dispose = render(() => {
     const content = (text: string) =>
       options.reasoning ? { type: "reasoning" as const, text, time: { created: 2 } } : { type: "text" as const, text }
+
     const [text, setText] = createSignal(initial)
     const [streaming, setStreaming] = createSignal(!options.completed)
     const [activity, setActivity] = createStore({ active: true })
     setActive = (active) => setActivity("active", active)
     const scheduler = createTextRevealScheduler(() => activity.active)
+
     const [document, setDocument] = createStore<SessionDocument>({
       sessionID: "paced-timeline",
       status: { type: options.completed ? "idle" : "busy" },
@@ -68,6 +76,7 @@ export function mountPacedMarkdown(
         },
       ],
     })
+
     finishParts = (parts, completed = true) => {
       setDocument("messages", 1, {
         content: parts.map(content),
@@ -75,14 +84,19 @@ export function mountPacedMarkdown(
       })
       setDocument("status", { type: completed ? "idle" : "busy" })
     }
+
     const [frames, setFrames] = createSignal<string[]>([])
+
     const observer = new MutationObserver(() => {
       const value =
         host.querySelector(timeline ? '[data-slot="text-part-body"]' : '[data-testid="typed-output"]')?.textContent ??
         ""
+
       setFrames((previous) => (previous.at(-1) === value ? previous : [...previous, value]))
     })
+
     onCleanup(() => observer.disconnect())
+
     return (
       <DialogProvider>
         <label>
@@ -130,7 +144,11 @@ export function mountPacedMarkdown(
               }
             >
               <CurrentSessionProviders document={document}>
-                <SessionTimeline document={document} reasoningMode={options.reasoning ? "full" : undefined} />
+                <SessionTimeline
+                  document={document}
+                  active={activity.active}
+                  reasoningMode={options.reasoning ? "full" : undefined}
+                />
               </CurrentSessionProviders>
             </Show>
           </div>
@@ -139,6 +157,7 @@ export function mountPacedMarkdown(
       </DialogProvider>
     )
   }, host)
+
   return {
     finishParts,
     setActive,

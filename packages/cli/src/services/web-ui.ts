@@ -20,7 +20,6 @@ export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
       if (
         url.pathname === "/api" ||
         url.pathname.startsWith("/api/") ||
-        /^\/temporary\/[^/]+\/api(?:\/|$)/.test(url.pathname) ||
         url.pathname.startsWith("/auth/") ||
         url.pathname === "/openapi.json"
       )

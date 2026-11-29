@@ -27,8 +27,7 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
   const connected = () => serverSDK.connection.status() === "connected"
 
-  // Enabling a connection replaces result entries; getters must read the current array.
-  const queries = useQueries(() => ({
+  const [configQuery, pathQuery] = useQueries(() => ({
     queries: [
       { ...loadGlobalConfigQuery(serverSDK.scope), enabled: connected() },
       { ...loadPathQuery(serverSDK.scope, null, serverSDK.api.location), enabled: connected() },
@@ -39,7 +38,6 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
     project: [],
     provider_auth: {},
     get path() {
-      const pathQuery = queries[1]
       const EMPTY = { state: "", config: "", worktree: "", directory: "", home: "" }
 
       if (pathQuery.isPending) return EMPTY
@@ -47,7 +45,6 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
       return pathQuery.data ?? EMPTY
     },
     get config() {
-      const configQuery = queries[0]
       if (configQuery.isPending) return {}
 
       return configQuery.data ?? {}

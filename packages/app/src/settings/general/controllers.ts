@@ -22,7 +22,7 @@ import { createSoundPreviewController } from "./behavior"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { errorMessage } from "@/shell/layout/helpers"
 import {
   createOptimisticSettingState,
@@ -100,7 +100,6 @@ export function createOptimisticSetting<T, M, S>(options: {
 
 export function createServerShellController(server: Accessor<ServerConnection.Any>) {
   const language = useLanguage()
-  const showToast = useToast()
 
   // Reads again for the controller a server's new credentials start; a server without one keeps the last value.
   const setting = createOptimisticSetting({

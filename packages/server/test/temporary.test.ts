@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createServer } from "node:http"
+import { OpenCode } from "@opencode/client"
 import { NodeHttpServer } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -19,6 +20,7 @@ import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 import { createRoutes } from "../src/routes"
+import { startServer } from "./fixture/server"
 
 const SessionResponse = Schema.Struct({ data: Schema.toEncoded(Session.Info) })
 const SessionsResponse = Schema.Struct({ data: Schema.Array(Schema.toEncoded(Session.Info)) })
@@ -84,6 +86,17 @@ const setup = (network = false, replacements: LayerNode.Replacements = []) =>
       })
     const json = (url: string, init?: RequestInit) =>
       request(url, init).pipe(Effect.flatMap((response) => Effect.promise(() => response.json() as Promise<unknown>)))
+    const waitForCatalog = (basePath: string, group: "integration" | "provider", id: string) =>
+      json(`${basePath}/api/${group}?location[directory]=${encodeURIComponent(root.path)}`).pipe(
+        Effect.map(
+          Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) })),
+        ),
+        Effect.repeat({
+          while: (catalog) => !catalog.data.some((entry) => entry.id === id),
+          schedule: Schedule.spaced("25 millis"),
+        }),
+        Effect.timeout("5 seconds"),
+      )
     const create = () =>
       json("/api/temporary", { method: "POST" }).pipe(Effect.map(Schema.decodeUnknownSync(Temporary.Lease)))
     const session = (basePath: string, title: string) =>
@@ -99,8 +112,32 @@ const setup = (network = false, replacements: LayerNode.Replacements = []) =>
         Effect.map(Schema.decodeUnknownSync(SessionsResponse)),
         Effect.map((response) => response.data.map((session) => session.id)),
       )
-    return { root: root.path, scope, base: transport.base, request, json, create, session, list }
+    return { root: root.path, scope, base: transport.base, request, json, create, session, list, waitForCatalog }
   })
+
+it.live("exposes typed leases and authenticated child requests through the normal process dispatcher", () =>
+  Effect.gen(function* () {
+    const root = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-lease-client-")))
+    const server = yield* startServer(root.path)
+    const client = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+    yield* Effect.promise(async () => {
+      const lease = await client.temporary.create()
+      const url = new URL(lease.basePath + "/api/info", server.base)
+      expect((await fetch(url)).status).toBe(401)
+      const child = OpenCode.make({ baseUrl: new URL(lease.basePath, server.base).href, headers: server.headers })
+      expect(await child.server.info()).toMatchObject({ version: "test-version" })
+      const session = await child.session.create({ title: "lease-only", location: { directory: root.path } })
+      expect((await child.session.list()).data.map((item) => item.id)).toContain(session.id)
+      expect((await client.session.list()).data.map((item) => item.id)).not.toContain(session.id)
+      const renewed = await client.temporary.heartbeat({ id: lease.id })
+      expect(renewed.id).toBe(lease.id)
+      expect(renewed.expiresAt).toBeGreaterThanOrEqual(lease.expiresAt)
+      await client.temporary.close({ id: lease.id })
+      expect((await fetch(url, { headers: server.headers })).status).toBe(404)
+      expect(await client.server.info()).toMatchObject({ version: "test-version" })
+    })
+  }),
+)
 
 it.live("isolates temporary history from other leases and the normal database, then revokes and cleans it", () =>
   Effect.gen(function* () {
@@ -187,6 +224,13 @@ it.live("requires parent authorization for management and every temporary namesp
       },
       401,
     )
+    yield* server.request(
+      `${lease.basePath}/api/info`,
+      {
+        headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" },
+      },
+      403,
+    )
     yield* server.request(`${lease.basePath}/api/info`)
   }),
 )
@@ -216,6 +260,8 @@ it.live("reads parent database credentials without permitting account or global 
     expect(yield* server.json(`${lease.basePath}/api/credential`)).toEqual({ data: [credential] })
     const query = `?location[directory]=${encodeURIComponent(server.root)}`
     for (const basePath of ["", lease.basePath]) {
+      yield* server.waitForCatalog(basePath, "integration", "openai")
+      yield* server.waitForCatalog(basePath, "provider", "temporary_fixture")
       expect(yield* server.json(`${basePath}/api/integration${query}`)).toMatchObject({
         data: expect.arrayContaining([
           expect.objectContaining({
@@ -323,6 +369,7 @@ it.live("admits API-key and external credentials with unused OAuth before and af
     })
     const lease = yield* server.create()
     const query = `?location[directory]=${encodeURIComponent(server.root)}`
+    yield* server.waitForCatalog(lease.basePath, "integration", key.integrationID)
     for (const late of [false, true]) {
       if (late)
         yield* create({

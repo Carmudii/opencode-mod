@@ -35,6 +35,8 @@ import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Image } from "@opencode/core/image"
+import { makeReview } from "@opencode/core/ios-review"
+import { Workspace } from "@opencode/schema/workspace"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Snapshot } from "@opencode/core/snapshot"
@@ -42,6 +44,7 @@ import { Skill } from "@opencode/core/skill"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { Config } from "@opencode/core/config"
+import { Flag } from "@opencode/core/flag"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { SessionStored } from "@opencode/core/session/stored"
@@ -79,7 +82,7 @@ const execution = Layer.succeed(
 const mediaDirectory = "/media"
 // A location whose instance fails to boot, the way a bad config or unreadable directory does: as a defect.
 const brokenDirectory = "/broken"
-const mediaBlob = Config.testLayer([
+const mediaBlob = Flag.testLayer([
   new Document({
     type: "document",
     info: new Info({ experimental: new ConfigExperimental.Info({ media_blob: true }) }),
@@ -90,16 +93,20 @@ const locations = makeGlobalNode({
   layer: Layer.effect(
     LocationServiceMap.Service,
     Effect.gen(function* () {
+      const app = yield* App.Service
       const bus = yield* Bus.Service
       return yield* LayerMap.make(
         (ref: Location.Ref) =>
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
           Layer.mergeAll(
-            // Every real instance has its own config, so the caller's never shows through.
-            ref.directory === mediaDirectory ? mediaBlob : Config.testLayer([]),
             ref.directory === brokenDirectory ? Layer.effectDiscard(Effect.die("instance boot failed")) : Layer.empty,
-            LayerNode.compile(LayerNode.group([PluginHooks.node, Skill.node]), {
-              replacements: [Bus.node.replace(Layer.succeed(Bus.Service, bus))],
+            // Every real instance has its own config and flags, so the caller's never show through.
+            LayerNode.compile(LayerNode.group([App.node, Config.node, Flag.node, PluginHooks.node, Skill.node]), {
+              replacements: [
+                App.node.replace(Layer.succeed(App.Service, app)),
+                Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+                Config.node.replace(ref.directory === mediaDirectory ? mediaBlob : Config.testLayer([])),
+              ],
             }),
             Layer.mock(Image.Service, {
               normalize: (resource, content) =>
@@ -118,7 +125,7 @@ const locations = makeGlobalNode({
       )
     }),
   ),
-  deps: [Bus.node],
+  deps: [App.node, Bus.node],
 })
 const harness = (channel?: string) =>
   testEffect(
@@ -128,6 +135,7 @@ const harness = (channel?: string) =>
         Bus.node,
         SessionProjector.node,
         SessionStore.node,
+        SessionInbox.node,
         Session.node,
         SessionTransfer.node,
       ]),
@@ -144,6 +152,24 @@ const devIt = harness("dev")
 const sessionID = Session.ID.make("ses_prompt_test")
 const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 const messageID = SessionMessage.ID.create()
+
+function simulatorNote(id: string, comment: string) {
+  const context = {
+    id,
+    udid: "test-phone",
+    bundleId: "dev.example.app",
+    identifier: "save",
+    title: "Save",
+    target: "property:width",
+    before: "34",
+    properties: JSON.stringify({ ax: { frame: { x: 12, y: 13, width: 34, height: 44 } } }),
+    accessibilityPath: { kind: "full" as const, path: [0, 1] },
+    screen: { width: 393, height: 852 },
+    expected: { value: 54 },
+  }
+  const subject = "the selected iOS Simulator component\n" + JSON.stringify(context)
+  return { context, card: { type: "note", origin: "ios-simulator", href: id, subject, comment } }
+}
 
 const setup = Effect.gen(function* () {
   const { db } = yield* Database.Service
@@ -288,18 +314,6 @@ describe("Session.prompt", () => {
     }).pipe(Effect.ensuring(Effect.sync(() => activeSessions.clear()))),
   )
 
-  it.effect("delegates execution continuation through SessionExecution", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-      yield* session.resume(sessionID)
-      expect(executionCalls).toEqual([sessionID])
-      expect(wakeCalls).toEqual([])
-    }),
-  )
-
   it.effect("delegates process-local interruption through SessionExecution", () =>
     Effect.gen(function* () {
       yield* setup
@@ -359,6 +373,155 @@ describe("Session.prompt", () => {
         type: "user",
         payload: { text: "Fix the failing tests" },
         delivery: "steer",
+      })
+    }),
+  )
+
+  it.effect("delivers simulator review notes with the user message and preserves later edits and deletions", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const reviews = makeReview(db)
+      const first = simulatorNote(crypto.randomUUID(), "Increase the Save width.")
+      const second = simulatorNote(crypto.randomUUID(), "Keep this label visible.")
+      const unrelated = simulatorNote(crypto.randomUUID(), "An ordinary note")
+      const metadata = {
+        displayText: "Please keep my draft.",
+        comments: [
+          { ...unrelated.card, origin: "review" },
+          { ...unrelated.card, href: first.card.href },
+          { ...unrelated.card, subject: "the selected iOS Simulator component\n{" },
+          { ...unrelated.card, comment: " " },
+          first.card,
+          second.card,
+          first.card,
+        ],
+      }
+      const input = { sessionID, id: messageID, text: "Please keep my draft.", metadata }
+      wakeCalls.length = 0
+      yield* session.prompt(input)
+      expect((yield* reviews.list(sessionID)).comments).toEqual([])
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      expect((yield* reviews.list(sessionID)).comments).toHaveLength(2)
+      for (const { context, card } of [first, second]) {
+        expect(yield* reviews.get(sessionID, card.href)).toMatchObject({
+          ...context,
+          note: card.comment,
+          revision: 1,
+          status: "OPEN",
+        })
+      }
+      expect(wakeCalls).toEqual([sessionID])
+      expect(yield* session.messages({ sessionID })).toMatchObject([{ id: messageID, text: input.text, metadata }])
+      yield* reviews.mutate(
+        sessionID,
+        "/project",
+        {
+          id: first.card.href,
+          revision: 1,
+          action: { type: "edit", note: "Edited on the board" },
+        },
+        "developer",
+      )
+      const third = simulatorNote(crypto.randomUUID(), "Another selected target")
+      yield* session.prompt({
+        sessionID,
+        text: "Follow up",
+        metadata: { comments: [first.card, third.card] },
+        resume: false,
+      })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      expect(yield* reviews.get(sessionID, first.card.href)).toMatchObject({ note: "Edited on the board", revision: 2 })
+      expect((yield* reviews.get(sessionID, third.card.href)).note).toBe(third.card.comment)
+      yield* reviews.mutate(
+        sessionID,
+        "/project",
+        { id: second.card.href, revision: 1, action: { type: "delete" } },
+        "developer",
+      )
+      yield* session.prompt({ ...input, resume: false })
+      yield* session.messages({ sessionID })
+      yield* session.log({ sessionID }).pipe(Stream.runDrain)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(0)
+      expect((yield* reviews.list(sessionID)).comments.map((row) => row.id).sort()).toEqual(
+        [first.card.href, third.card.href].sort(),
+      )
+    }),
+  )
+
+  it.effect("registers only the delivered local replacement of a queued simulator note", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const reviews = makeReview(db)
+      const { card } = simulatorNote(crypto.randomUUID(), "Original")
+      const input = {
+        sessionID,
+        text: "Queued",
+        delivery: "queue" as const,
+        resume: false,
+        metadata: { comments: [card] },
+      }
+      const original = yield* session.prompt(input)
+      const edited = { ...card, comment: "Edited before delivery" }
+      yield* session.prompt({ ...input, metadata: { comments: [edited] } })
+      yield* session.cancelInbox({ sessionID, inboxID: original.id })
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(0)
+      expect((yield* reviews.list(sessionID)).comments).toEqual([])
+      yield* SessionInbox.promote(db, bus, sessionID, "input")
+      expect((yield* reviews.get(sessionID, card.href)).note).toBe(edited.comment)
+
+      const other = simulatorNote(crypto.randomUUID(), "Another selection")
+      const moved = yield* session.prompt({ ...input, metadata: { comments: [other.card] } })
+      yield* db
+        .update(SessionTable)
+        .set({ workspace_id: Workspace.ID.create() })
+        .where(eq(SessionTable.id, sessionID))
+        .run()
+      yield* SessionInbox.promote(db, bus, sessionID, "input")
+      expect((yield* session.messages({ sessionID })).find((message) => message.id === moved.id)).toMatchObject({
+        text: input.text,
+        metadata: { comments: [other.card] },
+      })
+      expect((yield* reviews.list(sessionID)).comments.map((row) => row.id)).toEqual([card.href])
+    }),
+  )
+
+  it.effect("delivers chat verbatim at the simulator review limit and ignores synthetic or text-only notes", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const reviews = makeReview(db)
+      const { card } = simulatorNote(crypto.randomUUID(), "Synthetic only")
+      yield* session.synthetic({ sessionID, text: "Synthetic", metadata: { comments: [card] }, resume: false })
+      yield* session.prompt({ sessionID, text: card.subject + "\n" + card.comment, resume: false })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      expect((yield* reviews.list(sessionID)).comments).toEqual([])
+
+      const selected = Array.from({ length: 129 }, () => simulatorNote(crypto.randomUUID(), "One target").card)
+      const metadata = { comments: [...Array(128).fill({ type: "quote", text: "Unrelated" }), ...selected] }
+      const sent = yield* session.prompt({ sessionID, text: "Keep all chat comments.", metadata, resume: false })
+      const overflow = yield* session.prompt({
+        sessionID,
+        text: "Keep this message too.",
+        metadata: { comments: [card] },
+        resume: false,
+      })
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(2)
+      expect(new Set((yield* reviews.list(sessionID)).comments.map((review) => review.id))).toEqual(
+        new Set(selected.slice(0, 128).map((review) => review.href)),
+      )
+      const history = yield* session.messages({ sessionID })
+      expect(history.find((item) => item.id === sent.id)).toMatchObject({ text: sent.payload.text, metadata })
+      expect(history.find((item) => item.id === overflow.id)).toMatchObject({
+        text: overflow.payload.text,
+        metadata: { comments: [card] },
       })
     }),
   )
@@ -706,12 +869,18 @@ describe("Session.prompt", () => {
     }),
   )
 
-  devIt.effect("imports media into blobs by default on a dev-channel server with no config", () =>
+  devIt.effect("admits and imports media into blobs by default on a dev-channel server with no config", () =>
     Effect.gen(function* () {
       yield* setup
       const { db } = yield* Database.Service
       const session = yield* Session.Service
       const transfer = yield* SessionTransfer.Service
+      const prompted = yield* session.prompt({
+        sessionID,
+        text: "Inspect this image",
+        files: [{ uri: `data:image/png;base64,${pngBase64}`, name: "shot.png" }],
+        resume: false,
+      })
       const imported = yield* transfer.import({
         data: {
           info: { ...(yield* session.get(sessionID)), id: Session.ID.make("ses_import_dev") },
@@ -721,6 +890,13 @@ describe("Session.prompt", () => {
       })
 
       const hash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+      const inboxRow = yield* db
+        .select()
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.id, prompted.id))
+        .get()
+        .pipe(Effect.orDie)
+      expect(inboxRow?.payload).toMatchObject({ files: [{ uri: SessionStored.ref(hash), mime: "image/png" }] })
       expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([{ hash }])
       expect(yield* session.messages({ sessionID: imported.id, order: "asc" })).toEqual(mediaMessages("ses_import_dev"))
     }),
@@ -825,11 +1001,15 @@ describe("Session.prompt", () => {
       yield* setup
       const session = yield* Session.Service
       const uri = `data:video/mp2t;base64,${Buffer.from("export const value = 1\n").toString("base64")}`
+      const notes = Buffer.from("BMW service schedule\n").toString("base64")
 
       const message = yield* session.prompt({
         sessionID,
         text: "Inspect this",
-        files: [{ uri, name: "main.ts" }],
+        files: [
+          { uri, name: "main.ts" },
+          { uri: `data:;base64,${notes}`, name: "notes" },
+        ],
         resume: false,
       })
 
@@ -840,6 +1020,7 @@ describe("Session.prompt", () => {
           source: { type: "inline" },
           name: "main.ts",
         },
+        { data: notes, mime: "text/plain", source: { type: "inline" }, name: "notes" },
       ])
     }),
   )
@@ -955,26 +1136,6 @@ describe("Session.prompt", () => {
       expect(second.id).not.toBe(first.id)
       expect(yield* session.messages({ sessionID })).toEqual([])
       expect(yield* admittedCount).toBe(2)
-    }),
-  )
-
-  it.effect("returns the original recorded message when the ID is retried", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      const input = {
-        sessionID,
-        id: messageID,
-        text: "Fix the failing tests",
-        resume: false,
-      }
-
-      const first = yield* session.prompt(input)
-      const retried = yield* session.prompt(input)
-
-      expect(retried).toEqual(first)
-      expect(yield* session.messages({ sessionID })).toEqual([])
-      expect(yield* admittedCount).toBe(1)
     }),
   )
 
@@ -1258,24 +1419,6 @@ describe("Session.prompt", () => {
       wakeCalls.length = 0
 
       yield* session.prompt({ sessionID, text: "Run by default" })
-
-      expect(executionCalls).toEqual([])
-      expect(wakeCalls).toEqual([sessionID])
-    }),
-  )
-
-  it.effect("starts execution when resume is explicitly true", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-
-      yield* session.prompt({
-        sessionID,
-        text: "Run explicitly",
-        resume: true,
-      })
 
       expect(executionCalls).toEqual([])
       expect(wakeCalls).toEqual([sessionID])

@@ -16,7 +16,7 @@ const info = {
   output: { head: 0, tail: 128 },
 }
 
-const attached = (fields: { inputProtocol?: number; role?: "observer" | "controller" } = {}) =>
+const attached = (fields: { inputProtocol?: number } = {}) =>
   JSON.stringify({
     type: "attached",
     inputProtocol: 1,
@@ -34,7 +34,7 @@ const encode = (text: string) => new TextEncoder().encode(text)
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 // A terminal that finishes each write only when the test says so, like ghostty-web finishing on the next frame.
-function setup(options: { reply?: string; manualControl?: boolean } = {}) {
+function setup(options: { reply?: string } = {}) {
   const log: string[] = []
   const sent: Uint8Array[] = []
   const failures: TerminalFailure[] = []
@@ -42,7 +42,6 @@ function setup(options: { reply?: string; manualControl?: boolean } = {}) {
 
   const connection = terminalConnection({
     attachmentID: "attachment-1",
-    manualControl: options.manualControl,
     write: (data, done) => {
       log.push(`write ${new TextDecoder().decode(data)}`)
 
@@ -145,45 +144,6 @@ describe("terminalConnection", () => {
       persistentPtyFrame({ cols: 120, rows: 40 }),
       persistentPtyFrame({ cols: 100, rows: 30 }),
     ])
-  })
-
-  test("manual control keeps an Activity observer passive before replay and after control is revoked", async () => {
-    const terminal = setup({ manualControl: true })
-    terminal.connection.size({ cols: 120, rows: 40 })
-    terminal.connection.interact()
-    terminal.connection.input("before replay")
-    terminal.connection.message(attached({ role: "observer" }))
-    terminal.connection.message(replayComplete)
-    await terminal.drain()
-    terminal.connection.interact()
-    terminal.connection.input("observer input")
-    terminal.connection.size({ cols: 100, rows: 30 })
-
-    expect(terminal.sent).toEqual([])
-
-    terminal.connection.takeControl()
-    expect(terminal.sent).toEqual([persistentPtyFrame({ cols: 100, rows: 30 })])
-
-    terminal.connection.message(
-      JSON.stringify({ type: "controller_changed", attachmentID: "attachment-1", generation: 2 }),
-    )
-    terminal.connection.input("ls\r")
-
-    expect(terminal.sent).toEqual([
-      persistentPtyFrame({ cols: 100, rows: 30 }),
-      persistentPtyFrame({ cols: 100, rows: 30 }),
-      persistentPtyFrame({ cols: 100, rows: 30 }, encode("ls\r")),
-    ])
-
-    terminal.connection.message(
-      JSON.stringify({ type: "controller_changed", attachmentID: "attachment-2", generation: 3 }),
-    )
-    terminal.connection.interact()
-    terminal.connection.input("revoked input")
-    terminal.connection.size({ cols: 80, rows: 24 })
-
-    expect(terminal.sent).toHaveLength(3)
-    terminal.connection.dispose()
   })
 
   test("reports a disconnect when the socket closes, but not after the shell exited", () => {

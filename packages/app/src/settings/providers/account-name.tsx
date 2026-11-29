@@ -1,6 +1,6 @@
 import { InlineInput } from "@opencode/ui/inline-input"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { createInlineRename } from "@/settings/rename"
 
 export function AccountNameInput(props: {
@@ -10,7 +10,6 @@ export function AccountNameInput(props: {
   onClose: () => void
 }) {
   const language = useLanguage()
-  const showToast = useToast()
   let input: HTMLInputElement | undefined
 
   // Like session title editing, clicking away keeps the typed name.
@@ -37,7 +36,7 @@ export function AccountNameInput(props: {
       readOnly={rename.saving()}
       aria-busy={rename.saving() || undefined}
       class={`field-sizing-content rounded-[6px] px-1 py-1 ${props.class ?? ""}`}
-      style={{ "--inline-input-shadow": "none", "text-align": "start" }}
+      style={{ "text-align": "start" }}
       onInput={(event) => rename.input(event.currentTarget.value)}
       data-owns-escape
       onKeyDown={rename.keyDown}

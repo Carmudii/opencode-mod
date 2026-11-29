@@ -1,40 +1,11 @@
 import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
-import { createMemoryDraftStore } from "@/runtime/persistence/memory-drafts"
+import { basePath } from "./base-path"
 import type { Platform } from "./platform"
 
-export function createWebPlatform(version: string, options: { temporary?: boolean } = {}) {
-  const temporary = options.temporary === true
-  const memory = new Map<string, string>()
-  const abort = temporary ? new AbortController() : undefined
-  const drafts = temporary ? createMemoryDraftStore() : undefined
-
+export function createWebPlatform(version: string) {
   const platform: Platform = {
     platform: "web",
-    temporary,
-    storage: temporary
-      ? (name = "default") => ({
-          getItem: (key) => memory.get(JSON.stringify([name, key])) ?? null,
-          setItem: (key, value) => {
-            if (abort?.signal.aborted) return
-            memory.set(JSON.stringify([name, key]), value)
-          },
-          removeItem: (key) => {
-            memory.delete(JSON.stringify([name, key]))
-          },
-        })
-      : undefined,
-    draftStore: drafts ?? createBrowserDraftStore(),
-    fetch: abort
-      ? Object.assign(
-          async (resource: RequestInfo | URL, init?: RequestInit) => {
-            abort.signal.throwIfAborted()
-            const request = new Request(resource, init)
-
-            return globalThis.fetch(new Request(request, { signal: AbortSignal.any([request.signal, abort.signal]) }))
-          },
-          { preconnect() {} },
-        )
-      : undefined,
+    draftStore: createBrowserDraftStore(),
     version,
     openExternal(value) {
       if (!URL.canParse(value)) return
@@ -45,8 +16,6 @@ export function createWebPlatform(version: string, options: { temporary?: boolea
     },
     restart: async () => window.location.reload(),
     async notify(title, description, onClick) {
-      if (temporary) return
-
       if (!("Notification" in window)) return
 
       const permission =
@@ -74,12 +43,6 @@ export function createWebPlatform(version: string, options: { temporary?: boolea
   return {
     platform,
     currentServerUrl: getCurrentServerUrl(),
-    dispose() {
-      if (!abort || abort.signal.aborted) return
-      abort.abort()
-      drafts?.dispose()
-      memory.clear()
-    },
   }
 }
 
@@ -95,5 +58,6 @@ function getCurrentServerUrl() {
     return `http://${host}:${import.meta.env.VITE_OPENCODE_SERVER_PORT ?? "4096"}`
   }
 
-  return location.origin
+  // A build under a base path reaches the server through the same prefix.
+  return location.origin + basePath
 }

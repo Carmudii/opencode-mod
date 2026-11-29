@@ -17,7 +17,7 @@ export const HomeServersSchema = Schema.Struct({
   collapsed: Persistence.record(Persistence.fallback(Schema.Boolean, () => false)),
 })
 
-export function createHomeProjectsController(home: HomeController, beforeNavigate?: () => void) {
+export function createHomeProjectsController(home: HomeController) {
   const platform = usePlatform()
 
   const pickDirectory = useDirectoryPicker()
@@ -68,16 +68,9 @@ export function createHomeProjectsController(home: HomeController, beforeNavigat
       remove: (conn: ServerConnection.Any) => serverManagement.connection.remove(ServerConnection.key(conn)),
       canHide: (conn: ServerConnection.Any) => serverManagement.connection.canHide(ServerConnection.key(conn)),
       hide: (conn: ServerConnection.Any) => serverManagement.connection.setHidden(ServerConnection.key(conn), true),
-      edit: (...args: Parameters<typeof actions.editServer>) => {
-        beforeNavigate?.()
-        return actions.editServer(...args)
-      },
-      authenticate: (...args: Parameters<typeof actions.authenticate>) => {
-        beforeNavigate?.()
-        return actions.authenticate(...args)
-      },
+      edit: actions.editServer,
+      authenticate: actions.authenticate,
       focus: (conn: ServerConnection.Any) => {
-        beforeNavigate?.()
         if (actions.authenticate(conn, (next) => home.selection.focusServer(next))) return
         home.selection.focusServer(conn)
       },
@@ -85,29 +78,18 @@ export function createHomeProjectsController(home: HomeController, beforeNavigat
     project: {
       list: home.project.list,
       select: (conn: ServerConnection.Any, directory: string) => {
-        beforeNavigate?.()
         if (actions.authenticate(conn, (next) => home.project.select(next, directory))) return
         home.project.select(conn, directory)
       },
       add: home.project.add,
-      openNewSession: (...args: Parameters<typeof actions.openNewSession>) => {
-        beforeNavigate?.()
-        return actions.openNewSession(...args)
-      },
+      openNewSession: actions.openNewSession,
       canImportSession: actions.canImportSession,
       importingSession: actions.importingSession,
-      importSession: (...args: Parameters<typeof actions.importSession>) => {
-        beforeNavigate?.()
-        return actions.importSession(...args)
-      },
-      edit: (...args: Parameters<typeof actions.edit>) => {
-        beforeNavigate?.()
-        return actions.edit(...args)
-      },
+      importSession: actions.importSession,
+      edit: actions.edit,
       hasUnread: actions.hasUnread,
       clearNotifications: actions.clearNotifications,
       choose: (conn: ServerConnection.Any) => {
-        beforeNavigate?.()
         if (actions.authenticate(conn, (next) => choose(next))) return
 
         if (isServerFailed(home.server.health(conn))) return
@@ -118,10 +100,7 @@ export function createHomeProjectsController(home: HomeController, beforeNavigat
       reveal: actions.reveal,
     },
     utility: {
-      settings: () => {
-        beforeNavigate?.()
-        openSettings()
-      },
+      settings: openSettings,
       help: () => platform.openExternal("https://opencode.ai/desktop-feedback"),
     },
   }

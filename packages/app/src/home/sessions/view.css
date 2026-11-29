@@ -1,28 +1,3 @@
-.home-sessions-compact .home-session-group-compact {
-  top: 0;
-  padding-inline: 8px;
-}
-
-.home-sessions-compact [aria-current="page"] {
-  background: var(--v2-background-bg-layer-03);
-}
-
-.home-sessions-compact [data-slot="home-session-labels"] {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-  text-align: start;
-}
-
-.home-sessions-compact [data-slot="home-session-labels"] > * {
-  max-width: 100%;
-  flex: none;
-  font-size: 13px;
-  line-height: var(--line-height-compact);
-}
-
 @media (max-width: 767px) {
   [data-component="home-session-row-container"][data-project-name="true"],
   [data-component="home-session-row-container"][data-project-name="true"] [data-component="home-session-row"],
@@ -98,5 +73,29 @@
     animation: none;
     mask-image: none;
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-component="home-session-search-row"][aria-selected="true"] {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  [data-component="home-session-search-row"][aria-selected="true"] * {
+    color: inherit;
+  }
+}
+
+[data-component="home-session-row"]:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Keyboard focus scrolls a row clear of the sticky search and its 28px date header (from 68/108px), with 4px to spare. */
+[data-component="home-session-row"] {
+  scroll-margin-top: 100px;
+
+  @media (width >= 48rem) {
+    scroll-margin-top: 140px;
   }
 }

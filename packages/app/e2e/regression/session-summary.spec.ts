@@ -3,7 +3,6 @@ import { SERVER, holdRoute, seed, sessionHref } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import { fixture, installStressSessionTabs, mockStressTimeline, pageMessages } from "../utils/session-fixture"
-import { selectSession } from "../utils/session-navigation"
 import { fileDiff, openSession } from "../utils/workspace"
 
 const cors = { "access-control-allow-origin": "*" }
@@ -35,10 +34,7 @@ for (const custom of [false, true]) {
     )
 
     for (const id of [fixture.sourceID, fixture.targetID, fixture.sourceID]) {
-      await selectSession(page, {
-        id,
-        title: id === fixture.sourceID ? fixture.expected.sourceTitle : fixture.expected.targetTitle,
-      })
+      await page.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`).click()
       const messages = id === fixture.sourceID ? fixture.expected.sourceMessageIDs : fixture.expected.targetMessageIDs
       await expect(
         page.locator(`[data-timeline-row="UserMessage"][data-message-id="${messages.at(-1)}"]`),
@@ -284,9 +280,6 @@ test("the details follow the routed session when it moves to another worktree", 
       data: { sessionID: fixture.targetID, location: { directory: `${root}/other` }, projectID: fixture.project.id },
     },
   ])
-  await expect(page.locator('[data-slot="session-timeline-notice"][data-type="location-switched"]')).toContainText(
-    `${root}/other`,
-  )
   await expect(trigger.locator('[data-slot="session-location-worktree"]')).toHaveText("other")
   await trigger.click()
   await expect(location("other")).toBeVisible()
@@ -474,14 +467,8 @@ for (const direction of ["ltr", "rtl"] as const) {
     await page.keyboard.press("Escape")
     await expect(summary).toBeHidden()
 
-    const mac = await page.evaluate(() => /(Mac|iPod|iPhone|iPad)/.test(navigator.platform))
     await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-    // Open while Review moves the anchor; a pointer click would wait for the trigger to stop moving.
-    await page.keyboard.press(mac ? "Meta+Shift+Y" : "Control+Shift+Y")
-    await expect(summary).toBeVisible()
-    await page.locator('[data-slot="session-chat-panel"]').evaluate(async (panel) => {
-      await Promise.all(panel.getAnimations().map((animation) => animation.finished))
-    })
+    await trigger.click()
     await expectAlignedWithHeader(page, direction)
     expect(warnings).toEqual([])
   })
@@ -1076,10 +1063,9 @@ async function expectAlignedWithHeader(page: Page, direction: "ltr" | "rtl") {
       const header = (await page.locator("[data-session-title]").boundingBox())!
       const menu = (await summary.boundingBox())!
 
-      // The full-width web panel can reach the popover's 16px viewport collision boundary.
       return direction === "ltr"
-        ? Math.abs(Math.min(header.x + header.width - 12, page.viewportSize()!.width - 16) - menu.x - menu.width)
-        : Math.abs(menu.x - Math.max(header.x + 12, 16))
+        ? Math.abs(header.x + header.width - menu.x - menu.width - 12)
+        : Math.abs(menu.x - header.x - 12)
     })
     .toBeLessThanOrEqual(1)
 }

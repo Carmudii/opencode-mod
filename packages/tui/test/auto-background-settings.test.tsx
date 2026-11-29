@@ -6,7 +6,6 @@ import { Schema } from "effect"
 import path from "node:path"
 import { onMount } from "solid-js"
 import { DialogConfig } from "../src/component/dialog-config"
-import { DialogExperiments } from "../src/component/dialog-experiments"
 import { ConfigProvider, Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { ThemeProvider } from "../src/context/theme"
@@ -16,16 +15,12 @@ import { emptyThemeSource, tmpdir } from "./fixture/fixture"
 import { TestTuiContexts } from "./fixture/tui-environment"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
 
-async function renderSettings(root: string, service: Interface, screen: "settings" | "experiments", setting = "Auto-background commands") {
+async function renderSettings(root: string, service: Interface, setting = "Auto-background commands") {
   const config = createTuiResolvedConfig(await service.get())
 
   function OpenDialog() {
     const dialog = useDialog()
-    onMount(() =>
-      dialog.replace(() =>
-        screen === "settings" ? <DialogConfig current="experimental.auto_background" /> : <DialogExperiments />,
-      ),
-    )
+    onMount(() => dialog.replace(() => <DialogConfig current="experimental.auto_background" />))
     return null
   }
 
@@ -49,10 +44,12 @@ async function renderSettings(root: string, service: Interface, screen: "setting
   )
   app.renderer.start()
   try {
-    await app.waitForFrame((frame) => frame.includes(setting))
-    await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
+    await app.waitForFrame(
+      (frame) =>
+        frame.toLowerCase().includes("settings") && app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
     await app.mockInput.typeText(setting)
-    await app.renderOnce()
+    await app.waitForFrame((frame) => frame.includes(setting) && frame.includes("Session") && !frame.includes("Theme"))
     return app
   } catch (error) {
     app.renderer.destroy()
@@ -61,7 +58,7 @@ async function renderSettings(root: string, service: Interface, screen: "setting
 }
 
 test.each([undefined, { other_experiment: true }])(
-  "Settings and Experiments persist auto-background without replacing unrelated config (%j)",
+  "Settings persists auto-background without replacing unrelated config (%j)",
   async (experimental) => {
     await using tmp = await tmpdir()
     const file = path.join(tmp.path, "cli.json")
@@ -85,9 +82,8 @@ test.each([undefined, { other_experiment: true }])(
       },
     }
 
-    const settings = await renderSettings(tmp.path, service, "settings")
+    const settings = await renderSettings(tmp.path, service)
     try {
-      expect(settings.captureCharFrame()).toContain("Settings")
       expect(settings.captureCharFrame()).toContain("Session")
       expect(settings.captureCharFrame()).toMatch(/Auto-background commands[^\n]*\boff\b/)
       settings.mockInput.pressArrow("right")
@@ -108,24 +104,9 @@ test.each([undefined, { other_experiment: true }])(
       settings.renderer.destroy()
     }
 
-    // A new provider must restore the saved value, including in the other native menu.
-    const experiments = await renderSettings(tmp.path, service, "experiments")
+    const restored = await renderSettings(tmp.path, service)
     try {
-      expect(experiments.captureCharFrame()).toContain("Experiments")
-      expect(experiments.captureCharFrame()).toMatch(/Auto-background commands[^\n]*\bon\b/)
-      experiments.mockInput.pressEnter()
-      await experiments.waitForFrame((frame) => /Auto-background commands[^\n]*\boff\b/.test(frame))
-      expect(await Bun.file(file).json()).toEqual({
-        ...initial,
-        experimental: { ...experimental, auto_background: false },
-      })
-    } finally {
-      experiments.renderer.destroy()
-    }
-
-    const restored = await renderSettings(tmp.path, service, "settings")
-    try {
-      expect(restored.captureCharFrame()).toMatch(/Auto-background commands[^\n]*\boff\b/)
+      expect(restored.captureCharFrame()).toMatch(/Auto-background commands[^\n]*\bon\b/)
     } finally {
       restored.renderer.destroy()
     }
@@ -156,7 +137,7 @@ test("Settings edits seconds in the global config from a project and restores th
       return value
     },
   }
-  const settings = await renderSettings(project, service, "settings", "Auto-background delay")
+  const settings = await renderSettings(project, service, "Auto-background delay")
   try {
     expect(settings.captureCharFrame()).toMatch(/Auto-background delay[^\n]*\b5 s\b/)
     settings.mockInput.pressArrow("right")
@@ -173,13 +154,13 @@ test("Settings edits seconds in the global config from a project and restores th
   } finally {
     settings.renderer.destroy()
   }
-  const restored = await renderSettings(project, service, "settings", "Auto-background delay")
+  const restored = await renderSettings(project, service, "Auto-background delay")
   try {
     expect(restored.captureCharFrame()).toMatch(/Auto-background delay[^\n]*\b6 s\b/)
   } finally {
     restored.renderer.destroy()
   }
-  const enabled = await renderSettings(project, service, "settings")
+  const enabled = await renderSettings(project, service)
   try {
     enabled.mockInput.pressArrow("right")
     await enabled.waitForFrame((frame) => /Auto-background commands[^\n]*\bon\b/.test(frame))
@@ -191,33 +172,42 @@ test("Settings edits seconds in the global config from a project and restores th
   }
 })
 
-test.each([{ seconds: 1, direction: "left" }, { seconds: 3600, direction: "right" }] as const)(
-  "Settings clamps delay at $seconds seconds", async ({ seconds, direction }) => {
-    await using tmp = await tmpdir()
-    let updates = 0
-    const service: Interface = {
-      get: async () => ({ session: { auto_background_delay: seconds } }),
-      update: async () => { updates++; throw new Error("The bound must not persist an out-of-range value") },
-    }
-    const settings = await renderSettings(tmp.path, service, "settings", "Auto-background delay")
-    try {
-      settings.mockInput.pressArrow(direction)
-      await settings.renderOnce()
-      expect(updates).toBe(0)
-      expect(settings.captureCharFrame()).toMatch(new RegExp(`Auto-background delay[^\\n]*\\b${seconds} s\\b`))
-    } finally {
-      settings.renderer.destroy()
-    }
+test.each([
+  { seconds: 1, direction: "left" },
+  { seconds: 3600, direction: "right" },
+] as const)("Settings clamps delay at $seconds seconds", async ({ seconds, direction }) => {
+  await using tmp = await tmpdir()
+  let updates = 0
+  const service: Interface = {
+    get: async () => ({ session: { auto_background_delay: seconds } }),
+    update: async () => {
+      updates++
+      throw new Error("The bound must not persist an out-of-range value")
+    },
+  }
+  const settings = await renderSettings(tmp.path, service, "Auto-background delay")
+  try {
+    settings.mockInput.pressArrow(direction)
+    await settings.renderOnce()
+    expect(updates).toBe(0)
+    expect(settings.captureCharFrame()).toMatch(new RegExp(`Auto-background delay[^\\n]*\\b${seconds} s\\b`))
+  } finally {
+    settings.renderer.destroy()
+  }
+})
+
+test.each([0, -1, 1.5, 3601, Infinity, NaN, "5", true])(
+  "schema rejects invalid auto-background seconds: %s",
+  (value) => {
+    expect(() => Schema.decodeUnknownSync(Info)({ session: { auto_background_delay: value } })).toThrow()
   },
 )
 
-test.each([0, -1, 1.5, 3601, Infinity, NaN, "5", true])("schema rejects invalid auto-background seconds: %s", (value) => {
-  expect(() => Schema.decodeUnknownSync(Info)({ session: { auto_background_delay: value } })).toThrow()
-})
-
 test.each([1, 5, 3600])("schema accepts %s seconds and preserves the boolean experiment gate", (value) => {
-  expect(Schema.decodeUnknownSync(Info)({
-    session: { auto_background_delay: value },
-    experimental: { auto_background: false },
-  })).toEqual({ session: { auto_background_delay: value }, experimental: { auto_background: false } })
+  expect(
+    Schema.decodeUnknownSync(Info)({
+      session: { auto_background_delay: value },
+      experimental: { auto_background: false },
+    }),
+  ).toEqual({ session: { auto_background_delay: value }, experimental: { auto_background: false } })
 })

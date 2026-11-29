@@ -29,9 +29,12 @@ function SessionAutoBackground(props: { sessionID: string }) {
   const data = useData()
   const toast = useToast()
   const shortcut = Keymap.useShortcut("session.background")
-  const enabled = () => process.env.OPENCODE_AUTO_BACKGROUND_DISABLED !== "1" && config.data.experimental?.auto_background === true
+  const enabled = () =>
+    process.env.OPENCODE_AUTO_BACKGROUND_DISABLED !== "1" && config.data.experimental?.auto_background === true
   const [hydrated, setHydrated] = createSignal(false)
-  const family = createMemo(() => [...new Set([props.sessionID, ...data.session.family(props.sessionID)])].sort().join("\n"))
+  const family = createMemo(() =>
+    [...new Set([props.sessionID, ...data.session.family(props.sessionID)])].sort().join("\n"),
+  )
   createEffect(() => {
     const active = enabled()
     const connected = client.connection.status() === "connected"
@@ -47,38 +50,45 @@ function SessionAutoBackground(props: { sessionID: string }) {
       if (stale) return
       const ref = data.session.get(props.sessionID)?.location ?? location
       await Promise.all([
-        ...family().split("\n").flatMap((id) => [
-          data.session.permission.sync(id),
-          data.session.form.sync(id),
-        ]),
+        ...family()
+          .split("\n")
+          .flatMap((id) => [data.session.permission.sync(id), data.session.form.sync(id)]),
         data.session.form.sync("global", ref),
       ])
       if (!stale) setHydrated(true)
     }).catch(() => {
-      if (!stale) toast.show({
-        variant: "warning",
-        title: "Auto-background is waiting for session state",
-        message: "Reconnect or use the manual background shortcut.",
-      })
+      if (!stale)
+        toast.show({
+          variant: "warning",
+          title: "Auto-background is waiting for session state",
+          message: "Reconnect or use the manual background shortcut.",
+        })
     })
-    onCleanup(() => { stale = true })
+    onCleanup(() => {
+      stale = true
+    })
   })
   const controller = createAutoBackground({
     background: () => client.api.session.background({ sessionID: props.sessionID }),
-    onError: () => toast.show({
-      variant: "warning",
-      title: "Auto-background could not move running work",
-      message: shortcut() ? `Press ${shortcut()} to try manually.` : "Use Background blocking tools to try manually.",
-    }),
+    onError: () =>
+      toast.show({
+        variant: "warning",
+        title: "Auto-background could not move running work",
+        message: shortcut() ? `Press ${shortcut()} to try manually.` : "Use Background blocking tools to try manually.",
+      }),
   })
   createEffect(() => {
     const session = data.session.get(props.sessionID)
     controller.update({
       enabled: enabled() && client.connection.status() === "connected" && hydrated(),
       delay: (config.data.session.auto_background_delay ?? 5) * 1_000,
-      blocked: family().split("\n").some((id) =>
-        (data.session.permission.list(id)?.length ?? 0) > 0 || (data.session.form.list(id)?.length ?? 0) > 0,
-      ) || (data.session.form.list("global", session?.location)?.length ?? 0) > 0,
+      blocked:
+        family()
+          .split("\n")
+          .some(
+            (id) =>
+              (data.session.permission.list(id)?.length ?? 0) > 0 || (data.session.form.list(id)?.length ?? 0) > 0,
+          ) || (data.session.form.list("global", session?.location)?.length ?? 0) > 0,
       candidates: autoBackgroundCandidates(data.session.message.list(props.sessionID)),
     })
   })

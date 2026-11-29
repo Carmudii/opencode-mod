@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test"
-import { createComputed, createRoot } from "solid-js"
+import { createComputed, createMemo, createRoot, createSignal } from "solid-js"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { ServerScope } from "@/runtime/server/scope"
 import { createComposerState, type ComposerStore } from "@/composer/state"
 import { createComposerEditorActions } from "@/composer/editor/actions"
+import { commentContextItem } from "@/composer/comment-note"
 import { flushPersisted } from "@/runtime/persistence/persist"
+import { createComposerNotes } from "@/runtime/plugin/composer-notes"
 
 function setup(read: () => string | null | Promise<string | null> = () => null) {
   return createRoot((dispose) => {
@@ -198,4 +200,61 @@ test("composer-write-batch: disposing the owner saves pending edits", async () =
   value.dispose()
   expect(value.writes).toHaveLength(1)
   expect(value.writes[0].prompt).toEqual([{ type: "text", content: "unsaved", start: 0, end: 7 }])
+})
+
+test("the plugin sees only its attached notes and the chip ID that the current draft can edit", async () => {
+  const loading = Promise.withResolvers<string>()
+  const value = setup(() => loading.promise)
+
+  const saved = {
+    type: "note" as const,
+    origin: "example",
+    commentID: "persisted-chip",
+    href: "saved-target",
+    label: "Target",
+    title: "Save",
+    subtitle: "Toolbar",
+    subject: "the saved target",
+    comment: "First comment",
+  }
+
+  const note = { ...saved, icon: "select-element", live: { subject: "temporary target" } }
+  const [child, setChild] = createSignal(false)
+
+  const view = createRoot((dispose) => {
+    const notes = createComposerNotes(value.state, child)
+
+    return { pending: createMemo(() => notes("example")), dispose }
+  })
+
+  try {
+    expect(view.pending()).toEqual([])
+    loading.resolve(JSON.stringify({ prompt: [], context: { items: [note] } }))
+    await value.state.ready.promise
+    expect(view.pending()).toEqual([saved])
+    value.state.context.add({ ...note, origin: "another-plugin", commentID: "other" })
+    value.state.context.add({ type: "file", path: "notes.md" })
+    const second = { ...saved, commentID: "second", comment: "Second comment" }
+    value.state.context.add({ ...second, icon: "select-element" })
+    expect(view.pending()).toEqual([saved, second])
+    value.state.context.removeComment(saved.commentID)
+    expect(view.pending()).toEqual([second])
+    setChild(true)
+    expect(view.pending()).toEqual([])
+    setChild(false)
+    expect(view.pending()).toEqual([second])
+
+    const restored = commentContextItem(note)
+
+    if (restored.type !== "note") throw new Error("Expected the restored comment to be a note")
+
+    value.state.context.replace([restored])
+    expect(view.pending()).toEqual([{ ...saved, commentID: restored.commentID }])
+    expect(view.pending()[0].commentID).not.toBe(saved.commentID)
+    value.state.context.updateComment(view.pending()[0].commentID, { comment: "Edited after undo" })
+    expect(view.pending()[0].comment).toBe("Edited after undo")
+  } finally {
+    view.dispose()
+    value.dispose()
+  }
 })

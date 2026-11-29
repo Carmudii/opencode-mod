@@ -1,10 +1,10 @@
 import {
   CodeRenderable,
+  MarkdownRenderable,
   StyledText,
   TextRenderable,
   TextTableRenderable,
-  type OnDisplayChunksCallback,
-  type MarkdownRenderable,
+  type MarkdownInlineSpan,
   type Renderable,
   type TextChunk,
   type TextTableContent,
@@ -29,13 +29,16 @@ type Leaf = {
   limit: number
   table?: TextTableContent
   applied?: StyledText | TextTableContent
-  previous?: OnDisplayChunksCallback
+  shownCode?: string
 }
 
 const capabilitySubscriptions = new WeakMap<
   ReturnType<typeof useRenderer>,
   { callbacks: Set<() => void>; listener: () => void }
 >()
+
+// HTML numeric character references use the Windows-1252 replacements in the C1 range.
+const c1Characters = new TextDecoder("windows-1252").decode(Uint8Array.from({ length: 32 }, (_, i) => 128 + i))
 
 /** Parse the authoritative Markdown first; reveal only the native renderer's final styled glyphs. */
 export function createPacedMarkdown(
@@ -54,23 +57,9 @@ export function createPacedMarkdown(
   const leaves = new Map<Renderable, Leaf>()
   const visibility = new Map<Renderable, { original: boolean; applied: boolean }>()
   let ordered: Leaf[] = []
-  let collecting = false
-  let scheduled = false
-  let disposed = false
-
-  function changed() {
-    if (collecting || scheduled || disposed) return
-    scheduled = true
-    queueMicrotask(() => {
-      scheduled = false
-      if (!disposed) sync()
-    })
-  }
-
   function sync() {
     const root = node()
     if (!root || root.isDestroyed) return
-    collecting = true
     const seen = new Set<Renderable>()
     const next: Leaf[] = []
     function visit(item: Renderable) {
@@ -88,20 +77,8 @@ export function createPacedMarkdown(
         if (!leaf) {
           leaf = { node: item, chunks: [], text: "", limit: 0 }
           leaves.set(item, leaf)
-          if (item instanceof CodeRenderable) {
-            const current = leaf
-            current.previous = item.onDisplayChunks
-            item.onDisplayChunks = (chunks, context) => {
-              current.chunks = current.previous?.(chunks, context) ?? chunks
-              const text = current.chunks.map((chunk) => chunk.text).join("")
-              if (text !== current.text) {
-                current.text = text
-                changed()
-              }
-              return cut(current.chunks, current.limit)
-            }
-          }
         }
+        if (item instanceof CodeRenderable && item.content !== leaf.shownCode) leaf.text = item.content
         if (item instanceof TextRenderable && item.content !== leaf.applied) leaf.chunks = item.chunks
         if (item instanceof TextTableRenderable && item.content !== leaf.applied) {
           leaf.table = item.content
@@ -131,9 +108,8 @@ export function createPacedMarkdown(
         root.content = content
       }
       visit(root)
-      for (const [item, leaf] of leaves) {
+      for (const item of leaves.keys()) {
         if (seen.has(item)) continue
-        if (!item.isDestroyed && item instanceof CodeRenderable) item.onDisplayChunks = leaf.previous
         leaves.delete(item)
       }
       for (const item of visibility.keys()) if (!seen.has(item)) visibility.delete(item)
@@ -159,7 +135,6 @@ export function createPacedMarkdown(
           ),
         )
       setRevision((value) => value + 1)
-      collecting = false
     })
   }
 
@@ -197,7 +172,9 @@ export function createPacedMarkdown(
       const changed = leaf.limit !== limit
       leaf.limit = limit
       if (leaf.node instanceof CodeRenderable) {
-        if (changed) leaf.node.refreshDisplay()
+        const shown = leaf.text.slice(0, limit)
+        if (leaf.node.content !== shown) leaf.node.content = shown
+        leaf.shownCode = shown
       } else if (leaf.node instanceof TextRenderable) {
         if (!changed && leaf.applied && leaf.node.content === leaf.applied) continue
         leaf.applied = new StyledText(cut(leaf.chunks, limit))
@@ -231,10 +208,9 @@ export function createPacedMarkdown(
     if (root) show(root)
   })
   onCleanup(() => {
-    disposed = true
     for (const [item, leaf] of leaves) {
       if (item.isDestroyed) continue
-      if (item instanceof CodeRenderable) item.onDisplayChunks = leaf.previous
+      if (item instanceof CodeRenderable) item.content = leaf.text
       else if (item instanceof TextRenderable) item.content = new StyledText([...leaf.chunks])
       else if (item instanceof TextTableRenderable && leaf.table) item.content = leaf.table
     }
@@ -242,7 +218,57 @@ export function createPacedMarkdown(
     leaves.clear()
     visibility.clear()
   })
-  return { ref: setNode, shown: input.text, streaming: () => display()?.streaming() ?? input.live() }
+  const ref = (root: MarkdownRenderable) => {
+    // Native-bound prose bypasses TextRenderable.chunks. Ask Markdown to expose its parsed
+    // spans, preserving any existing session-link hook and its original filter.
+    const hook = root.inlineHook
+    const filter = root.inlineHookFilter
+    root.inlineHook = (spans, context) => {
+      // In an unfinished table row OpenTUI can leave a complete link as a literal "[label" with no target.
+      // Parse just that cell with a line ending so the rest of the row can keep streaming.
+      if (
+        context.tableCell &&
+        context.conceal &&
+        root.streaming &&
+        context.source.endsWith(")") &&
+        context.source.includes("](") &&
+        spans.some((span) => !span.code && !span.link && span.text.includes("["))
+      ) {
+        // Compare the native cell with and without its terminating newline. Only replace the changed
+        // suffix; preceding links can depend on reference definitions in the surrounding document.
+        const versions: MarkdownInlineSpan[][] = []
+        const row = `| ${context.source} |`
+        const cell = new MarkdownRenderable(renderer, {
+          content: `| |\n| - |\n${row}\n${row}`,
+          streaming: true,
+          syntaxStyle: context.syntaxStyle,
+          fg: root.fg,
+          bg: root.bg,
+          extensions: root.extensions,
+          inlineHook(parsed, part) {
+            if (part.tableCell && part.source === context.source) versions.push(parsed)
+            return parsed
+          },
+        })
+        cell.destroyRecursively()
+        const [complete, partial] = versions
+        if (complete && partial) spans = completedLink(spans, partial, complete)
+      }
+      if (context.conceal && context.source.includes("&#"))
+        spans = spans.map((span) => {
+          if (span.code) return span
+          // Native spans omit source offsets. Preserve a literal control when its origin is ambiguous.
+          const text = span.text.replace(/[\u0080-\u009f]/g, (c) =>
+            context.source.includes(c) ? c : c1Characters[c.charCodeAt(0) - 128],
+          )
+          return text === span.text ? span : { ...span, text }
+        })
+      return hook && (!filter || filter.some((part) => context.source.includes(part))) ? hook(spans, context) : spans
+    }
+    root.inlineHookFilter = undefined
+    setNode(root)
+  }
+  return { ref, shown: input.text, streaming: input.live }
 }
 
 function subscribeCapabilities(renderer: ReturnType<typeof useRenderer>, callback: () => void) {
@@ -263,8 +289,24 @@ function subscribeCapabilities(renderer: ReturnType<typeof useRenderer>, callbac
   }
 }
 
-function cut(chunks: readonly TextChunk[], length: number): TextChunk[] {
-  const result: TextChunk[] = []
+function completedLink(current: MarkdownInlineSpan[], partial: MarkdownInlineSpan[], complete: MarkdownInlineSpan[]) {
+  const preview = partial.map((s) => s.text).join("")
+  const actual = current.map((s) => s.text).join("")
+  let offset = 0
+  for (const [i, span] of complete.entries()) {
+    if (!preview.startsWith(span.text, offset)) {
+      const tail = preview.slice(offset)
+      if (tail && actual.endsWith(tail) && complete.slice(i).some((s) => s.link))
+        return [...cut(current, actual.length - tail.length), ...complete.slice(i)]
+      break
+    }
+    offset += span.text.length
+  }
+  return current
+}
+
+function cut<T extends { text: string }>(chunks: readonly T[], length: number): T[] {
+  const result: T[] = []
   for (const chunk of chunks) {
     if (length <= 0) break
     const text = chunk.text.slice(0, length)

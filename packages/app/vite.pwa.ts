@@ -13,44 +13,57 @@ export function onDemandAsset(path: string) {
   return officeAsset.test(path)
 }
 
-export function serviceWorker(directory: string) {
+export function serviceWorker() {
   return VitePWA({
     strategies: "generateSW",
     registerType: "prompt",
     injectRegister: false,
     manifest: false,
+    integration: {
+      // The fallback and denylist follow Vite's resolved `base`, such as `/opencode/` for `vite build --base=/opencode/`.
+      configureOptions(config, options) {
+        const directory = resolve(config.root, config.build.outDir)
+        const prefix = config.base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+        options.workbox = {
+          ...options.workbox,
+          globDirectory: directory,
+          manifestTransforms: [
+            async (entries) => ({
+              manifest: await Promise.all(
+                entries
+                  .filter((entry) => !onDemandAsset(entry.url))
+                  .map(async (entry) => ({
+                    ...entry,
+                    // Verify the bytes emitted by this build, including when Vite overrides outDir.
+                    integrity: `sha256-${createHash("sha256")
+                      .update(await readFile(resolve(directory, entry.url)))
+                      .digest("base64")}`,
+                  })),
+              ),
+              warnings: [],
+            }),
+          ],
+          navigateFallback: `${config.base}index.html`,
+          // Pairing links must reach the server so it can set the session cookie.
+          navigateFallbackDenylist: [
+            new RegExp(`^${prefix}(?:api|auth)(?:/|$)`),
+            new RegExp(`^${prefix}(?:_assets|assets)(?:/|$)`),
+          ],
+        }
+      },
+    },
     workbox: {
       // Workbox runs after Sentry's upload and cleanup, so do not publish an unuploaded map.
       sourcemap: false,
-      globDirectory: directory,
       clientsClaim: false,
       // Keep each open tab on its complete build until all old clients close.
       skipWaiting: false,
       inlineWorkboxRuntime: true,
-      navigateFallback: "/index.html",
-      // Pairing links must reach the server so it can set the session cookie.
-      navigateFallbackDenylist: [/^\/(?:api|auth)(?:\/|$)/, /^\/(?:_assets|assets)(?:\/|$)/],
       // Include lazy chunks and non-JS dependencies, not just the startup bundle.
       globPatterns: ["**/*"],
       globIgnores: ["**/*.map", "_headers", "_redirects"],
       maximumFileSizeToCacheInBytes: Number.MAX_SAFE_INTEGER,
-      manifestTransforms: [
-        async (entries) => ({
-          manifest: await Promise.all(
-            entries
-              .filter((entry) => !onDemandAsset(entry.url))
-              .map(async (entry) => ({
-              ...entry,
-              // A revision labels a cache entry; integrity rejects mixed deployments
-              // and HTML fallback responses instead of installing a broken build.
-              integrity: `sha256-${createHash("sha256")
-                .update(await readFile(resolve(directory, entry.url)))
-                .digest("base64")}`,
-            })),
-          ),
-          warnings: [],
-        }),
-      ],
     },
   })
 }

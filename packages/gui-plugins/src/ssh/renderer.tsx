@@ -1,4 +1,5 @@
-import { createRoot, createSignal, lazy, onCleanup, Suspense, untrack, type JSX } from "solid-js"
+import { showToast } from "@opencode/ui/toast"
+import { createMemo, createRoot, createSignal, lazy, on, onCleanup, Suspense, untrack, type JSX } from "solid-js"
 import { Command, createKeyed, MenuItem, Server, Style, type ServerEntry, type Plugin } from "@opencode/plugin/gui"
 import { onIdle } from "@opencode/plugin/gui/builtin"
 import { Ssh, type SshConfig, type SshItem } from "./contract"
@@ -37,8 +38,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const state = () => client()?.state()
 
+  // IPC updates rows in place; the controller observes list identity.
+  const items = createMemo(
+    on(
+      () => state()?.revision,
+      () => state()?.servers.slice() ?? [],
+    ),
+  )
+
   const ssh = createSshController({
-    items: () => state()?.servers ?? [],
+    items,
     api: client,
     // Resolves once main publishes the revision. Disabling the plugin, the attempt ending, or the main side going away
     // (a restarted main starts its revisions again) resolves it early.
@@ -58,7 +67,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           createKeyed(() => ipc().status !== "active" || (state()?.revision ?? 0) >= revision, done)
         }),
       ),
-    error: () => ctx.toast.show({ variant: "error", title: ctx.t("common.requestFailed") }),
+    error: () => showToast({ variant: "error", title: ctx.t("common.requestFailed") }),
     path: () => router.path(),
   })
 
@@ -90,7 +99,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const runAdd = (effect: SshAddEffect<DialogModule>) => {
     if (effect.type === "toast-failed")
-      return void ctx.toast.show({
+      return void showToast({
         variant: "error",
         title: ctx.t("common.requestFailed"),
         description: effect.error || undefined,

@@ -264,16 +264,10 @@ function provide(
   config: Layer.Layer<Config.Service> = configLayer,
   plugins?: LayerNode.Replacement,
   replacements: LayerNode.Replacements = [],
-  projectDirectory = directory,
 ) {
   const locationLayer = Layer.succeed(
     Location.Service,
-    Location.Service.of(
-      location(
-        { directory: AbsolutePath.make(directory) },
-        { vcs, projectDirectory: AbsolutePath.make(projectDirectory) },
-      ),
-    ),
+    Location.Service.of(location({ directory: AbsolutePath.make(directory) }, { vcs })),
   )
   const built = AppNodeBuilder.build(
     LayerNode.group([PluginSupervisor.node, LocationWatcher.node, LocationWatcherPolicy.node, Bus.node, Config.node]),
@@ -297,7 +291,6 @@ function withTmp<A, E, R>(
     config?: Layer.Layer<Config.Service>
     plugins?: LayerNode.Replacement
     replacements?: LayerNode.Replacements
-    subdirectory?: string
   },
 ) {
   return Effect.acquireRelease(
@@ -317,13 +310,12 @@ function withTmp<A, E, R>(
     Effect.flatMap(({ tmp, vcs }) =>
       f(tmp.path, vcs).pipe(
         provide(
-          options?.subdirectory ? path.join(tmp.path, options.subdirectory) : tmp.path,
+          tmp.path,
           vcs,
           options?.watcher,
           options?.config ?? configLayer,
           options?.plugins,
           options?.replacements,
-          tmp.path,
         ),
       ),
     ),
@@ -331,55 +323,7 @@ function withTmp<A, E, R>(
 }
 
 describe("LocationWatcher subscriptions", () => {
-  it.live("watches the worktree root for a location inside a subdirectory", () =>
-    Effect.gen(function* () {
-      const subscribed = yield* Deferred.make<Watcher.WatchInput>()
-      yield* withTmp(
-        (directory) =>
-          Effect.gen(function* () {
-            const input = yield* Deferred.await(subscribed)
-            expect(input.type).toBe("directory")
-            expect(input.path).toBe(directory)
-          }),
-        {
-          vcs: "git",
-          subdirectory: "src",
-          init: (directory) => fs.mkdir(path.join(directory, "src")),
-          watcher: Layer.succeed(
-            Watcher.Service,
-            Watcher.Service.of({
-              subscribe: (input) =>
-                Effect.gen(function* () {
-                  if (input.type === "directory") yield* Deferred.succeed(subscribed, input)
-                  return Stream.empty
-                }),
-            }),
-          ),
-        },
-      )
-    }),
-  )
-
-  it.live("does not recursively watch a location without a repository", () => {
-    const subscriptions: Watcher.WatchInput[] = []
-    const watcher = Layer.succeed(
-      Watcher.Service,
-      Watcher.Service.of({
-        subscribe: (input) => Effect.sync(() => subscriptions.push(input)).pipe(Effect.as(Stream.empty)),
-      }),
-    )
-    return withTmp(
-      () =>
-        Effect.gen(function* () {
-          const policy = yield* LocationWatcherPolicy.Service
-          yield* policy.reload()
-          expect(subscriptions).toEqual([])
-        }),
-      { watcher },
-    )
-  })
-
-  it.live("watches the Git worktree and exact branch metadata", () => {
+  it.live("watches only exact Git branch metadata", () => {
     const subscriptions: Watcher.WatchInput[] = []
     const watcher = Layer.succeed(
       Watcher.Service,
@@ -392,23 +336,17 @@ describe("LocationWatcher subscriptions", () => {
         Effect.gen(function* () {
           yield* LocationWatcher.Service
           yield* Effect.sync(() => subscriptions.length).pipe(
-            Effect.filterOrFail((count) => count === 2),
+            Effect.filterOrFail((count) => count > 0),
             Effect.retry(Schedule.spaced("10 millis")),
           )
-          expect(subscriptions).toEqual([
-            {
-              path: directory,
-              type: "directory",
-              ignore: [...new Set([...FSUtil.ignoreGlobs, ".hg", ".git", path.join(directory, ".git")])].toSorted(),
-            },
-            { path: path.join(directory, ".git", "HEAD"), type: "file" },
-          ])
+          yield* Effect.sleep("10 millis")
+          expect(subscriptions).toEqual([{ path: path.join(directory, ".git", "HEAD"), type: "file" }])
         }),
       { vcs: "git", watcher },
     )
   })
 
-  it.live("watches the Hg worktree and exact branch metadata", () => {
+  it.live("watches only exact Hg branch metadata", () => {
     const subscriptions: Watcher.WatchInput[] = []
     const watcher = Layer.succeed(
       Watcher.Service,
@@ -421,17 +359,11 @@ describe("LocationWatcher subscriptions", () => {
         Effect.gen(function* () {
           yield* LocationWatcher.Service
           yield* Effect.sync(() => subscriptions.length).pipe(
-            Effect.filterOrFail((count) => count === 2),
+            Effect.filterOrFail((count) => count > 0),
             Effect.retry(Schedule.spaced("10 millis")),
           )
-          expect(subscriptions).toEqual([
-            {
-              path: directory,
-              type: "directory",
-              ignore: [...new Set([...FSUtil.ignoreGlobs, ".hg", path.join(directory, ".hg")])].toSorted(),
-            },
-            { path: path.join(directory, ".hg", "branch"), type: "file" },
-          ])
+          yield* Effect.sleep("10 millis")
+          expect(subscriptions).toEqual([{ path: path.join(directory, ".hg", "branch"), type: "file" }])
         }),
       { vcs: "hg", watcher },
     )
@@ -473,17 +405,17 @@ describe("LocationWatcher subscriptions", () => {
             const policy = yield* LocationWatcherPolicy.Service
             const bus = yield* Bus.Service
             yield* Effect.sync(() => subscriptions.length).pipe(
-              Effect.filterOrFail((count) => count === 2),
+              Effect.filterOrFail((count) => count === 1),
               Effect.retry(Schedule.spaced("10 millis")),
             )
-            expect(counts.active).toBe(2)
+            expect(counts.active).toBe(1)
 
             entries.current = [new Document({ type: "document", info: new Info({ watcher: { ignore: [".git"] } }) })]
             yield* ConfigLocationWatcherPlugin.Plugin.effect(
               host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }),
             )
             yield* Effect.sync(() => counts.active).pipe(
-              Effect.filterOrFail((count) => count === 1),
+              Effect.filterOrFail((count) => count === 0),
               Effect.retry(Schedule.spaced("10 millis")),
             )
             expect(counts.released).toBe(1)
@@ -491,18 +423,18 @@ describe("LocationWatcher subscriptions", () => {
             entries.current = []
             yield* bus.publish(Event.Updated, {})
             yield* Effect.sync(() => subscriptions.length).pipe(
-              Effect.filterOrFail((count) => count === 3),
+              Effect.filterOrFail((count) => count === 2),
               Effect.retry(Schedule.spaced("10 millis")),
             )
-            expect(counts.active).toBe(2)
+            expect(counts.active).toBe(1)
 
             yield* policy.reload()
-            expect(subscriptions).toHaveLength(3)
+            expect(subscriptions).toHaveLength(2)
           }),
         { vcs: "git", watcher, config },
       )
       expect(counts.active).toBe(0)
-      expect(counts.released).toBe(3)
+      expect(counts.released).toBe(2)
     })
   })
 
@@ -525,25 +457,12 @@ describe("LocationWatcher subscriptions", () => {
             expect(policy.current()).toEqual([".hg"])
             yield* Deferred.succeed(release, undefined)
             const registration = yield* Fiber.join(update)
-            expect(subscriptions).toEqual([
-              {
-                path: directory,
-                type: "directory",
-                ignore: [...new Set([...FSUtil.ignoreGlobs, ".hg", path.join(directory, ".hg")])].toSorted(),
-              },
-            ])
+            expect(subscriptions).toEqual([])
 
             yield* registration.dispose
             yield* Deferred.await(subscribed)
             yield* policy.reload()
-            expect(subscriptions).toEqual([
-              {
-                path: directory,
-                type: "directory",
-                ignore: [...new Set([...FSUtil.ignoreGlobs, ".hg", path.join(directory, ".hg")])].toSorted(),
-              },
-              { path: path.join(directory, ".hg", "branch"), type: "file" },
-            ])
+            expect(subscriptions).toEqual([{ path: path.join(directory, ".hg", "branch"), type: "file" }])
             expect(released).toBe(0)
           }),
         {
@@ -573,7 +492,7 @@ describe("LocationWatcher subscriptions", () => {
           ),
         },
       )
-      expect(released).toBe(2)
+      expect(released).toBe(1)
     }),
   )
 
@@ -596,20 +515,11 @@ describe("LocationWatcher subscriptions", () => {
       deps: [LocationWatcherPolicy.node],
     })
     return withTmp(
-      (directory) =>
+      () =>
         Effect.gen(function* () {
           yield* LocationWatcher.Service
-          yield* Effect.sync(() => subscriptions.length).pipe(
-            Effect.filterOrFail((count) => count === 1),
-            Effect.retry(Schedule.spaced("10 millis")),
-          )
-          expect(subscriptions).toEqual([
-            {
-              path: directory,
-              type: "directory",
-              ignore: [...new Set([...FSUtil.ignoreGlobs, ".hg", ".git", path.join(directory, ".git")])].toSorted(),
-            },
-          ])
+          yield* Effect.sleep("50 millis")
+          expect(subscriptions).toEqual([])
         }),
       { vcs: "git", watcher, plugins: PluginSupervisor.node.replace(plugins) },
     )
@@ -678,157 +588,6 @@ function ready(file: string, eventFile = file) {
 }
 
 describeNative("LocationWatcher", () => {
-  it.live("watches a file force-added inside a directory ignored when the watcher started", () =>
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
-      const refreshed = yield* Deferred.make<void>()
-      const directories: Watcher.WatchInput[] = []
-      const watcher = Layer.effect(
-        Watcher.Service,
-        Effect.gen(function* () {
-          const service = yield* Watcher.Service
-          return Watcher.Service.of({
-            subscribe: (input, onReady) => {
-              if (input.type === "directory") directories.push(input)
-              return service.subscribe(
-                input,
-                Effect.gen(function* () {
-                  if (input.type === "directory")
-                    yield* Deferred.succeed(directories.length === 1 ? started : refreshed, undefined)
-                  if (onReady) yield* onReady
-                }),
-              )
-            },
-          })
-        }),
-      ).pipe(Layer.provide(AppNodeBuilder.build(Watcher.node)))
-      yield* withTmp(
-        (directory) =>
-          Effect.gen(function* () {
-            const fs = yield* FSUtil.Service
-            const file = path.join(directory, "generated", "source.ts")
-            yield* Deferred.await(started)
-            expect(directories).toHaveLength(1)
-            yield* Effect.promise(() => $`git add -f generated/source.ts`.cwd(directory).quiet())
-            yield* fs.writeFileString(file, "first tracked edit")
-            yield* Deferred.await(refreshed).pipe(Effect.timeout("5 seconds"))
-            expect(directories).toHaveLength(2)
-            expect(
-              yield* nextUpdate((event) => event.file === file, fs.writeFileString(file, "next edit")),
-            ).toMatchObject({ file })
-          }),
-        {
-          vcs: "git",
-          watcher,
-          init: async (directory) => {
-            await fs.mkdir(path.join(directory, "generated"))
-            await fs.writeFile(path.join(directory, ".gitignore"), "generated/\n")
-            await fs.writeFile(path.join(directory, "generated", "source.ts"), "initial")
-          },
-        },
-      )
-    }),
-  )
-
-  it.live("honors ignored output trees without losing tracked files or later re-included files", () =>
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
-      const reconfigured = yield* Deferred.make<void>()
-      const subscriptions: Watcher.WatchInput[] = []
-      const watcher = Layer.effect(
-        Watcher.Service,
-        Effect.gen(function* () {
-          const service = yield* Watcher.Service
-          return Watcher.Service.of({
-            subscribe: (input, onReady) => {
-              if (input.type === "directory") subscriptions.push(input)
-              return service.subscribe(
-                input,
-                Effect.gen(function* () {
-                  if (input.type === "directory")
-                    yield* Deferred.succeed(subscriptions.length === 1 ? started : reconfigured, undefined)
-                  if (onReady) yield* onReady
-                }),
-              )
-            },
-          })
-        }),
-      ).pipe(Layer.provide(AppNodeBuilder.build(Watcher.node)))
-      yield* withTmp(
-        (directory) =>
-          Effect.gen(function* () {
-            const fs = yield* FSUtil.Service
-            const bus = yield* Bus.Service
-            const events: WatcherEvent[] = []
-            yield* bus.subscribe(FileSystem.Event.Changed).pipe(
-              Stream.runForEach((event) => Effect.sync(() => events.push(event.data))),
-              Effect.forkScoped({ startImmediately: true }),
-            )
-            yield* Deferred.await(started)
-            expect(subscriptions).toHaveLength(1)
-            const tracked = path.join(directory, "Pods", "tracked.ts")
-            const ignored = path.join(directory, "Pods", "ignored.ts")
-            const output = path.join(directory, "DerivedData", "generated.ts")
-            yield* fs.writeFileString(ignored, "ignored edit")
-            yield* fs.writeFileString(output, "ignored output")
-            // FSEvents can coalesce a recently created fixture's first edit into an add; both invalidate its bytes.
-            expect(
-              yield* nextUpdate((event) => event.file === tracked, fs.writeFileString(tracked, "updated")),
-            ).toMatchObject({
-              file: tracked,
-            })
-            expect(events.filter((event) => event.file === ignored || event.file === output)).toEqual([])
-
-            yield* fs.writeFileString(path.join(directory, ".gitignore"), "Pods/\n")
-            yield* Deferred.await(reconfigured).pipe(Effect.timeout("5 seconds"))
-            expect(subscriptions).toHaveLength(2)
-            expect(
-              yield* nextUpdate((event) => event.file === output, fs.writeFileString(output, "included")),
-            ).toMatchObject({
-              file: output,
-            })
-          }),
-        {
-          vcs: "git",
-          watcher,
-          init: async (directory) => {
-            await fs.mkdir(path.join(directory, "Pods"))
-            await fs.mkdir(path.join(directory, "DerivedData"))
-            await fs.writeFile(path.join(directory, ".gitignore"), "Pods/\nDerivedData/\n")
-            await fs.writeFile(path.join(directory, "Pods", "tracked.ts"), "tracked")
-            await fs.writeFile(path.join(directory, "Pods", "ignored.ts"), "ignored")
-            await fs.writeFile(path.join(directory, "DerivedData", "generated.ts"), "generated")
-            await $`git add -f Pods/tracked.ts`.cwd(directory).quiet()
-          },
-        },
-      )
-    }),
-  )
-
-  it.live("publishes new and unselected workspace files without explicit file watches", () =>
-    withTmp(
-      (directory) =>
-        Effect.gen(function* () {
-          const fs = yield* FSUtil.Service
-          const file = path.join(directory, "unselected.ts")
-          yield* ready(path.join(directory, ".git", "HEAD"))
-          expect(yield* nextUpdate((event) => event.file === file, fs.writeFileString(file, "first"))).toEqual({
-            file,
-            event: "add",
-          })
-          expect(yield* nextUpdate((event) => event.file === file, fs.writeFileString(file, "second"))).toEqual({
-            file,
-            event: "change",
-          })
-          expect(yield* nextUpdate((event) => event.file === file, fs.remove(file))).toEqual({
-            file,
-            event: "unlink",
-          })
-        }),
-      { vcs: "git" },
-    ),
-  )
-
   it.live("limits file watches to the exact target", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

@@ -1,9 +1,16 @@
-import { useShowToast } from "@opencode/ui/toast"
-import { createMemo, For, onCleanup } from "solid-js"
 import { createKeyed, createLatest, usePlugin, type SessionRef } from "@opencode/plugin/gui"
+import { createMemo, For, onCleanup } from "solid-js"
 import type Activity from "./index"
-import { loadFamily } from "./model"
 import { backgroundCandidates, createBackgroundScheduler } from "./scheduler"
+
+function runningRoot(session: SessionRef) {
+  if (session.pending || !session.server.connected || !session.server.compatible) return false
+
+  const data = session.server.data.session
+  const root = data.get(session.id)
+
+  return !!root && !root.parentID && data.status(session.id) === "running"
+}
 
 export default function AutoBackground() {
   const ctx = usePlugin<typeof Activity>()
@@ -11,109 +18,137 @@ export default function AutoBackground() {
   const keys = createMemo(() =>
     ctx.sessions
       .list()
-      .flatMap((session) =>
-        session.server.data.session.status(session.id) === "running" &&
-        !session.server.data.session.get(session.id)?.parentID
-          ? [session.key]
-          : [],
-      ),
+      .filter(runningRoot)
+      .map((session) => session.key),
   )
 
   return (
     <For each={keys()}>
-      {(key) => {
-        const session = () => ctx.sessions.list().find((item) => item.key === key)
-
-        return <SessionBackground session={session} />
-      }}
+      {(key) => <SessionBackground session={() => ctx.sessions.list().find((session) => session.key === key)} />}
     </For>
   )
 }
 
 function SessionBackground(props: { session: () => SessionRef | undefined }) {
-  const showToast = useShowToast()
   const ctx = usePlugin<typeof Activity>()
+  const preferences = ctx.stores.background
 
-  const family = () => {
-    const session = props.session()
-
-    return session ? [...new Set([session.id, ...session.server.data.session.family(session.id)])].sort() : []
-  }
-
-  const ready = createLatest(
+  const scope = createMemo(
     () => {
       const session = props.session()
 
-      return session && !session.pending && session.server.connected && ctx.stores.background.value.enabled
-        ? { session, client: session.server.client, family: family().join("\n") }
-        : undefined
+      if (!session || !runningRoot(session)) return
+
+      const { client, data } = session.server
+      const location = data.session.get(session.id)?.location
+
+      if (!location) return
+
+      const family = [...new Set([session.id, ...data.session.family(session.id)])].sort()
+      const running = family.filter((id) => data.session.status(id) === "running").join("\n")
+
+      return { id: session.id, client, data, location, family, running, generation: Symbol() }
     },
-    async (input, signal) => {
-      const session = input.session
-      const sessions = await loadFamily(session.server, session.id, signal)
-
-      if (signal.aborted) return
-
-      if (sessions[0]?.parentID) return
-
-      await Promise.all(
-        sessions.flatMap((item) => [
-          session.server.data.session.permission.sync(item.id),
-          session.server.data.session.form.sync(item.id),
-          session.server.data.session.message.sync(item.id),
-        ]),
-      )
-
-      if (signal.aborted) return
-
-      await session.server.data.session.form.sync("global", session.location)
-
-      if (signal.aborted) return
-
-      return { key: session.key, client: input.client, family: family().join("\n") }
+    undefined,
+    {
+      equals: (a, b) =>
+        a === b ||
+        (!!a &&
+          !!b &&
+          a.id === b.id &&
+          a.client === b.client &&
+          a.data === b.data &&
+          a.location.directory === b.location.directory &&
+          a.running === b.running &&
+          a.family.join("\n") === b.family.join("\n")),
     },
   )
 
-  const controller = createBackgroundScheduler({
-    background: async () => {
-      const session = props.session()
+  const ready = createLatest(
+    () => (preferences.ready() && preferences.value?.enabled ? scope() : undefined),
+    async (current, signal) => {
+      const { client, data, id, location } = current
+      // The open-tab cache can lack descendants that already existed when this window connected.
+      const ids = new Set(current.family)
 
-      if (session) await session.server.client.session.background({ sessionID: session.id })
+      for (const parentID of ids) {
+        let cursor: string | undefined
+
+        do {
+          const page = await client.session.list({ parentID, order: "asc", limit: 100, cursor }, { signal })
+          signal.throwIfAborted()
+          page.data.forEach((child) => {
+            if (child.parentID === parentID) ids.add(child.id)
+          })
+          cursor = page.cursor.next ?? undefined
+        } while (cursor)
+      }
+
+      // Recheck requests on a new connection, family, or enable. Other host consumers share these reads.
+      // Idle descendants can outlive their worktrees. Only active sessions or cached requests need a read.
+      const members = Array.from(ids).filter(
+        (member) =>
+          member === id ||
+          data.session.status(member) === "running" ||
+          !!data.session.permission.list(member)?.length ||
+          !!data.session.form.list(member)?.length,
+      )
+
+      data.session.form.invalidate("global", location)
+      await Promise.all([
+        data.session.message.sync(id),
+        data.session.form.sync("global", location),
+        ...members.flatMap((member) => {
+          data.session.permission.invalidate(member)
+          data.session.form.invalidate(member)
+
+          return [data.session.permission.sync(member), data.session.form.sync(member)]
+        }),
+      ])
+      signal.throwIfAborted()
+
+      return { generation: current.generation, ids: Array.from(ids) }
     },
-    onError: () => showToast({ variant: "error", title: ctx.t("background.error") }),
-  })
+  )
 
-  onCleanup(controller.dispose)
-  // Updates an external timer, preserving its request/retry budget across tab and delay changes.
-  createKeyed(() => {
-    const session = props.session()
-    const data = session?.server.data
-    const ids = family()
-
-    const hydrated =
-      !ready.loading &&
-      !ready.error &&
-      ready.latest?.key === session?.key &&
-      ready.latest?.client === session?.server.client &&
-      ready.latest?.family === ids.join("\n")
+  const snapshot = createMemo(() => {
+    const current = scope()
+    const data = current?.data.session
+    const family = ready.latest
 
     return {
       enabled:
-        !!session &&
-        ctx.stores.background.value.enabled &&
-        session.server.connected &&
-        hydrated &&
-        !data?.session.get(session.id)?.parentID,
-      delay: ctx.stores.background.value.delay,
+        !!current &&
+        preferences.ready() &&
+        !!preferences.value?.enabled &&
+        !ready.loading &&
+        !ready.error &&
+        family?.generation === current.generation,
+      delay: preferences.value?.delay ?? 5,
       blocked:
-        ids.some((id) => !!data?.session.permission.list(id)?.length || !!data?.session.form.list(id)?.length) ||
-        !!data?.session.form.list("global", session?.location)?.length,
-      candidates: session && data ? backgroundCandidates(data.session.message.list(session.id)) : [],
+        !!data &&
+        (family?.ids.some((id) => !!data.permission.list(id)?.length || !!data.form.list(id)?.length) ||
+          !!data.form.list("global", current?.location)?.length),
+      candidates: current ? backgroundCandidates(current.data.session.message.list(current.id)) : [],
     }
-  }, controller.update)
+  })
+
+  const controller = createBackgroundScheduler({
+    background: async () => {
+      const current = scope()
+      const state = snapshot()
+
+      if (current && state.enabled && !state.blocked && state.candidates.length)
+        await current.client.session.background({ sessionID: current.id })
+    },
+    onError: () => ctx.toast.show({ variant: "error", title: ctx.t("background.error") }),
+  })
+
+  onCleanup(controller.dispose)
+  createKeyed(snapshot, controller.update)
   createKeyed(
     () => !!ready.error,
-    () => showToast({ variant: "error", title: ctx.t("background.waiting") }),
+    () => ctx.toast.show({ variant: "error", title: ctx.t("background.waiting") }),
   )
 
   return null

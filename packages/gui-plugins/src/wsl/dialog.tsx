@@ -6,6 +6,7 @@ import { Loader } from "@opencode/ui/loader"
 import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { TextInput } from "@opencode/ui/text-input"
 import { batch, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
+import { showToast } from "@opencode/ui/toast"
 import { createKeyed, usePlugin, type Context, type IpcClient } from "@opencode/plugin/gui"
 import type { Wsl, WslServersState } from "./contract"
 import {
@@ -469,7 +470,7 @@ function DialogWslSetup(props: {
 // A call that timed out has no cause; its toast says only that the request failed.
 function requestError(language: Context, cause: unknown) {
   console.error("WSL servers request failed", cause instanceof Error ? (cause.stack ?? cause.message) : String(cause))
-  language.toast.show({
+  showToast({
     variant: "error",
     title: language.t("common.requestFailed"),
     description: cause === undefined ? undefined : cause instanceof Error ? cause.message : String(cause),

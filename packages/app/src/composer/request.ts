@@ -34,7 +34,6 @@ type PromptRequest = {
     name?: string
     description?: string
     mention?: { start: number; end: number; text: string }
-    fallback?: { uri: string; description: string }
   }[]
   agents: { name: string; mention?: { start: number; end: number; text: string } }[]
   skills: { id: string; name: string; mention?: { start: number; end: number; text: string } }[]
@@ -192,25 +191,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     if (!comment && used.has(uri)) return []
     used.add(uri)
 
-    const preview = comment && item.commentOrigin === "review" && item.preview?.trim() ? item.preview : undefined
-    const file = {
-      uri,
-      mime: "text/plain",
-      name: item.name ?? getFilename(item.path),
-      description: item.description,
-      // Previews contain at most two lines. Use one only after the server rejects the original attachment.
-      fallback: preview
-        ? {
-            uri: `data:text/plain,${encodeURIComponent(preview)}`,
-            description: [
-              item.description,
-              `Saved Review preview of ${uri}. The original file could not be read; this preview may be incomplete.`,
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          }
-        : undefined,
-    }
+    const file = { uri, mime: "text/plain", name: item.name ?? getFilename(item.path), description: item.description }
 
     if (!comment) return [file]
 
@@ -237,17 +218,23 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     .map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
 
   return {
+    // Quotes lead, like an email reply, and the rest follows the user's own text.
     text: [
-      ...(text.trim() ? [text] : []),
-      ...attachments.map(formatAttachmentReference),
-      ...comments.map((comment) => {
-        if (comment.type === "note") return formatNoteComment(comment)
+      ...comments.flatMap((comment) => (comment.type === "quote" ? [formatQuoteComment(comment)] : [])),
+      [
+        ...(text.trim() ? [text] : []),
+        ...attachments.map(formatAttachmentReference),
+        ...comments.flatMap((comment) => {
+          if (comment.type === "note") return [formatNoteComment(comment)]
 
-        if (comment.type === "quote") return formatQuoteComment(comment)
+          if (comment.type === "quote") return []
 
-        return formatCommentNote(comment)
-      }),
-    ].join("\n"),
+          return [formatCommentNote(comment)]
+        }),
+      ].join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     displayText: text,
     files: [...files, ...context, ...inline],
     agents,

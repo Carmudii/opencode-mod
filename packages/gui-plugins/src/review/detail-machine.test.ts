@@ -181,11 +181,13 @@ describe("transitionReviewDetail", () => {
     }
 
     const latest = { ...next, version: 3 }
+
     const superseded = play(refreshing.state, needed(latest), {
       type: "fetch.succeeded",
       attempt: 2,
       diff: patch(next),
     })
+
     expect(reviewDetailView(superseded.state, latest)).toEqual({ status: "ready", diff: patch(nested) })
     const done = play(superseded.state, { type: "fetch.succeeded", attempt: 3, diff: patch(latest) })
     expect(reviewDetailView(done.state, latest)).toEqual({ status: "ready", diff: patch(latest) })

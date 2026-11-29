@@ -69,38 +69,6 @@ export interface FileTree {
 /** The file plugin provides this. */
 export const FileTree = Contract.define<FileTree, "file.tree">("file.tree")
 
-/** What the workspace media preview reads. */
-export interface FilePreviewProps {
-  /** The session screen whose current workspace file is read. */
-  readonly screen: SessionScreen
-  /** The session whose current checkout is previewed. */
-  readonly session: MountedSession
-  /** Literal workspace-relative or absolute file path, never a URL. Previews current contents, never a Git revision. */
-  readonly path: string
-  /** Reloads the preview when its caller refreshes the workspace changes. Omit it when no refresh counter is needed. */
-  readonly revision?: number
-}
-
-/** The file plugin's media and document viewer, without a second source editor. */
-export interface FilePreview {
-  /**
-   * Loads current workspace contents; missing, unreadable and unsupported files show an explicit fallback.
-   *
-   * @param props - The workspace file and reload revision.
-   * @returns The media or document viewer.
-   */
-  View(props: FilePreviewProps): JSX.Element
-}
-
-/**
- * The file plugin provides a current-workspace preview; it never reads a historical Git revision.
- *
- * @example
- * const preview = ctx.use(FilePreview)
- * // Render preview().value.View only while preview().status is "active".
- */
-export const FilePreview = Contract.define<FilePreview, "file.preview">("file.preview")
-
 /** What `OpenInApp.Button` opens. */
 export interface OpenInAppProps {
   /** The session screen whose workspace opens. */

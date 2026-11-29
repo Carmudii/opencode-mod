@@ -4,18 +4,21 @@ import { CurrentSessionProviders } from "../storybook/current-session-story"
 import { editThenTestDocument, reviewDiffs } from "../storybook/current-session-fixtures"
 import { File } from "./file"
 import { Button } from "@opencode/ui/button"
-import { SessionReviewFilePreviewV2 } from "../v2/components/session-review-file-preview-v2"
 import { SessionReview, type SessionReviewComment, type SessionReviewFocus } from "./session-review"
 
-function ReviewStory(props: { split?: boolean }) {
+type ReviewArgs = { split: boolean; empty: boolean; disableLineNumbers: boolean; overflow: "wrap" | "scroll" }
+
+function ReviewStory(props: ReviewArgs) {
   return (
     <CurrentSessionProviders document={editThenTestDocument}>
       <div class="mx-auto h-screen min-h-[620px] w-full max-w-[1100px] overflow-hidden bg-background-base">
         <SessionReview
           title="Changes in this Session"
-          diffs={reviewDiffs}
+          diffs={props.empty ? [] : reviewDiffs}
           open={reviewDiffs.map((diff) => diff.file)}
           split={props.split}
+          overflow={props.overflow}
+          disableLineNumbers={props.disableLineNumbers}
         />
       </div>
     </CurrentSessionProviders>
@@ -38,16 +41,19 @@ export default {
 }
 
 export const Unified = {
-  render: () => <ReviewStory />,
+  args: { split: false, empty: false, disableLineNumbers: false, overflow: "wrap" },
+  argTypes: { overflow: { options: ["wrap", "scroll"] } },
+  render: (args: ReviewArgs) => <ReviewStory {...args} />,
 }
 
 export const Split = {
-  render: () => <ReviewStory split />,
+  ...Unified,
+  args: { ...Unified.args, split: true },
 }
 
 export const UnifiedDark = {
+  ...Unified,
   globals: { theme: "dark" },
-  render: () => <ReviewStory />,
 }
 
 const commentFile = "src/review.ts"
@@ -212,51 +218,15 @@ export const LargeFile = {
     const padding = `// ${"unchanged ".repeat(70)}\n`.repeat(800)
     const before = { name: "large.ts", contents: `export const value = 'before'\n${padding}` }
     const after = { name: "large.ts", contents: `export const value = 'after'\n${padding}` }
-    const input = args.source === "metadata" ? { fileDiff: parseDiffFromFile(before, after) } : { before, after }
 
     return (
       <div class="h-screen overflow-auto bg-background-base">
-        <File mode="diff" {...input} diffStyle={args.split ? "split" : "unified"} />
+        <File
+          mode="diff"
+          {...(args.source === "metadata" ? { fileDiff: parseDiffFromFile(before, after) } : { before, after })}
+          diffStyle={args.split ? "split" : "unified"}
+        />
       </div>
-    )
-  },
-}
-
-export const PanelComments = {
-  args: { split: false },
-  render: (args: { split: boolean }) => {
-    const [state, setState] = createStore<{ comments: SessionReviewComment[]; refreshed: boolean }>({
-      comments: [],
-      refreshed: false,
-    })
-
-    const file = "src/review.ts"
-    const before = "export const first = 1\nexport const value = 'before'\nexport const last = 3\n"
-    const after = "export const first = 1\nexport const value = 'after'\nexport const last = 3\n"
-
-    return (
-      <CurrentSessionProviders document={editThenTestDocument}>
-        <div class="mx-auto h-full w-full max-w-[1100px] overflow-auto bg-background-base">
-          <button type="button" onClick={() => setState("refreshed", true)}>
-            Refresh diff
-          </button>
-          <SessionReviewFilePreviewV2
-            file={file}
-            diff={{
-              file,
-              before,
-              after: state.refreshed ? `${after}// Refreshed\n` : after,
-              additions: state.refreshed ? 2 : 1,
-              deletions: 1,
-            }}
-            diffStyle={args.split ? "split" : "unified"}
-            comments={state.comments}
-            onLineComment={(comment) =>
-              setState("comments", (comments) => [...comments, { id: `comment-${comments.length + 1}`, ...comment }])
-            }
-          />
-        </div>
-      </CurrentSessionProviders>
     )
   },
 }

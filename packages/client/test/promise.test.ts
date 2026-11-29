@@ -6,6 +6,7 @@ test("exposes every standard HTTP API group", () => {
 
   expect(Object.keys(client)).toEqual([
     "server",
+    "temporary",
     "location",
     "agent",
     "plugin",
@@ -30,6 +31,7 @@ test("exposes every standard HTTP API group", () => {
     "reference",
     "worktree",
     "vcs",
+    "git",
     "debug",
     "websearch",
     "config",
@@ -37,6 +39,21 @@ test("exposes every standard HTTP API group", () => {
     "voice",
     "migration",
     "usage",
+  ])
+  expect(Object.keys(client.temporary)).toEqual(["create", "heartbeat", "close"])
+  expect(Object.keys(client.git.workspace)).toEqual([
+    "status",
+    "stage",
+    "unstage",
+    "commit",
+    "branch",
+    "remote",
+    "fetch",
+    "pull",
+    "push",
+    "log",
+    "diff",
+    "stash",
   ])
   expect(Object.keys(client.debug)).toEqual(["heapDump", "location"])
   expect(Object.keys(client.debug.location)).toEqual(["list", "evict"])
@@ -46,7 +63,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.integration.oauth)).toEqual(["connect", "status", "complete", "cancel"])
   expect(Object.keys(client.integration.command)).toEqual(["connect", "status", "cancel"])
   expect(Object.keys(client.websearch)).toEqual(["providers", "query"])
-  expect(Object.keys(client.file)).toEqual(["read", "list", "find", "write", "watch", "unwatch"])
+  expect(Object.keys(client.file)).toEqual(["read", "list", "find", "mkdir", "write", "watch", "unwatch"])
   expect(Object.keys(client.mcp)).toEqual(["list", "resource", "add", "remove", "connect", "disconnect", "client"])
   expect(Object.keys(client.config)).toEqual(["get", "shells", "update"])
   expect(Object.keys(client.vcs)).toEqual(["init", "get", "base", "status", "branch", "diff"])
@@ -59,16 +76,25 @@ test("exposes every standard HTTP API group", () => {
     "integration",
     "mcp",
     "file",
+    "skill",
     "persistentPty",
+    "iosProject",
+    "iosPreview",
+    "iosReview",
+    "iosSimulator",
     "media",
-    "schedule",
+    "blob",
+    "automation",
     "artifacts",
     "job",
+    "machine",
+    "push",
     "migration",
     "usage",
     "config",
   ])
-  expect(Object.keys(client.experimental.job)).toEqual(["list"])
+  expect(Object.keys(client.experimental.job)).toEqual(["list", "cancel"])
+  expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",
@@ -82,9 +108,9 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
   expect(Object.keys(client.experimental.mcp)).toEqual(["add", "remove", "connect", "disconnect", "client"])
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
-  expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
+  expect(Object.keys(client.experimental.file)).toEqual(["mkdir", "write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
-  expect(Object.keys(client.experimental.schedule)).toEqual(["create", "list", "get", "pause", "resume", "delete"])
+  expect(Object.keys(client.experimental.automation)).toEqual(["create", "list", "get", "pause", "resume", "delete"])
   expect(client.experimental.persistentPty.read).toBeFunction()
 })
 
@@ -143,6 +169,7 @@ test("nests a method under client.experimental exactly when its route is experim
   // Pre-experimental paths kept as deprecated aliases until the next minor.
   expect(deprecated.toSorted()).toEqual([
     "config.update",
+    "file.mkdir",
     "file.unwatch",
     "file.watch",
     "file.write",
@@ -1050,7 +1077,14 @@ test("session methods use the public HTTP contract", async () => {
         })
       }
       if (url.includes("/prompt")) return Response.json(admission)
-      if (url.includes("/generate")) return Response.json({ data: { text: "A transient answer" } })
+      if (url.includes("/generate"))
+        return Response.json({
+          data: {
+            text: "A transient answer",
+            tokens: { input: 12, output: 3, reasoning: 0, cache: { read: 40, write: 0 } },
+            cost: 0.0001,
+          },
+        })
       if (url.includes("/synthetic")) return Response.json(syntheticAdmission)
       if (url.endsWith("/compact")) return Response.json(compactionAdmission)
       if (url.includes("/context")) return Response.json({ data: [] })
@@ -1098,6 +1132,7 @@ test("session methods use the public HTTP contract", async () => {
   expect(created.id).toBe("ses_test")
   expect(admitted.id).toBe("msg_test")
   expect(generated.text).toBe("A transient answer")
+  expect(generated.tokens.cache.read).toBe(40)
   expect(interrupted).toEqual({ interrupted: true })
   expect(synthetic).toMatchObject({ type: "synthetic", data: { text: "Completed" }, delivery: "queue" })
   expect(context).toEqual([])

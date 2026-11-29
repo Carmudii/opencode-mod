@@ -4,7 +4,6 @@ import {
   transitionConnection,
   type ConnectionEffect,
   type ConnectionEvent,
-  type ConnectionState,
   type TerminalFailure,
   type TerminalSize,
 } from "./connection-machine"
@@ -28,8 +27,6 @@ const DISPOSED: ConnectionEvent = { type: "disposed" }
 // binary output skips it and goes straight to the writer.
 export function terminalConnection(input: {
   attachmentID: string
-  manualControl?: boolean
-  onState?: (state: ConnectionState) => void
   write: (data: Uint8Array, done: VoidFunction) => void
   resize: (size: TerminalSize) => void
   send: (frame: Uint8Array<ArrayBuffer>) => void
@@ -54,7 +51,6 @@ export function terminalConnection(input: {
   const dispatch = (event: ConnectionEvent) => {
     const next = transitionConnection(current, event)
     current = next.state
-    input.onState?.(current)
     next.effects.forEach(run)
   }
 
@@ -94,15 +90,10 @@ export function terminalConnection(input: {
       dispatch({ type: "socket.message", text })
     },
     input(data: string) {
-      if (!writing && (!input.manualControl || (current.status === "live" && current.role === "controller")))
-        dispatch({ type: "input", data: encoder.encode(data) })
+      if (!writing) dispatch({ type: "input", data: encoder.encode(data) })
     },
     interact() {
-      if (!input.manualControl) dispatch(INTERACTED)
-    },
-    /** The explicit control action uses the native size frame without replacing the attachment. */
-    takeControl() {
-      if (current.status === "live") dispatch(INTERACTED)
+      dispatch(INTERACTED)
     },
     size(size: TerminalSize) {
       dispatch({ type: "size.changed", size })

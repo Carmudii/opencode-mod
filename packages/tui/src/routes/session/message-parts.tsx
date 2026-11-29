@@ -11,11 +11,12 @@ import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
+import { createPacedMarkdown } from "../../util/paced-markdown"
 import { Locale } from "../../util/locale"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
-import { createPacedMarkdown } from "../../util/paced-markdown"
+import { useSessionLinks } from "../../ui/session-link"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -48,11 +49,6 @@ export function ReasoningPart(props: {
   message: SessionMessageAssistant
 }) {
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
-  const renderer = useRenderer()
-  const thinkingSyntax = createSyntaxStyleMemo(() =>
-    generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
-  )
   const ctx = use()
   // Collapsed by default in hide mode: a single line throughout, so the
   // layout never shifts. Click to open the full markdown block, click to close.
@@ -63,13 +59,6 @@ export function ReasoningPart(props: {
     () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
   )
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
-  const display = createPacedMarkdown({
-    initial: props.initial,
-    text: () => props.part.text.replace("[REDACTED]", ""),
-    live: () => !isDone(),
-    enabled: () => ctx.config.animations !== false && (!inMinimal() || expanded()),
-    renderOptions: () => [thinkingSyntax(), ctx.markdownMode()],
-  })
   const duration = createMemo(() => {
     const end = props.part.time?.completed ?? props.message.time.completed
     const start = props.part.time?.created ?? props.message.time.created
@@ -108,20 +97,63 @@ export function ReasoningPart(props: {
               borderColor={theme.decrease(theme.background.base)}
               paddingLeft={inMinimal() ? 3 : 1}
             >
-              <markdown
-                ref={display.ref}
-                syntaxStyle={thinkingSyntax()}
-                content={display.shown().trim()}
-                streaming={display.streaming()}
-                internalBlockMode="top-level"
-                tableOptions={{ style: "grid", cellPaddingX: 1 }}
-                conceal={ctx.markdownMode() === "rendered"}
-                fg={theme.text.muted}
-              />
+              <ReasoningBody initial={props.initial} content={content()} streaming={!isDone()} sourceStreaming={true} />
             </box>
           </box>
         </Show>
       </box>
+    </Show>
+  )
+}
+
+/**
+ * Reasoning in the reasoning colors. Rendered mode draws it with OpenTUI's native Markdown, as answers are drawn, so
+ * none of it goes to the highlighter; source mode keeps the highlighted Markdown source.
+ */
+export function ReasoningBody(props: {
+  initial?: string
+  content: string
+  streaming: boolean
+  sourceStreaming: boolean
+}) {
+  const ctx = use()
+  const theme = useTheme()
+  const { currentSyntax: syntax } = useThemes()
+  const renderer = useRenderer()
+  const thinkingSyntax = createSyntaxStyleMemo(() =>
+    generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
+  )
+  const display = createPacedMarkdown({
+    initial: props.initial,
+    text: () => props.content,
+    live: () => props.streaming,
+    enabled: () => ctx.config.animations !== false,
+    renderOptions: () => [thinkingSyntax(), ctx.markdownMode()],
+  })
+  return (
+    <Show
+      when={ctx.markdownMode() === "rendered"}
+      fallback={
+        <code
+          filetype="markdown"
+          drawUnstyledText={false}
+          streaming={props.sourceStreaming}
+          syntaxStyle={thinkingSyntax()}
+          content={props.content}
+          conceal={false}
+          fg={theme.text.muted}
+        />
+      }
+    >
+      <markdown
+        ref={display.ref}
+        streaming={display.streaming()}
+        syntaxStyle={thinkingSyntax()}
+        content={props.content}
+        tableOptions={{ style: "grid", cellPaddingX: 1 }}
+        conceal={true}
+        fg={theme.text.muted}
+      />
     </Show>
   )
 }
@@ -190,6 +222,7 @@ export function TextPart(props: {
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
+  const links = useSessionLinks()
   const display = createPacedMarkdown({
     initial: props.initial,
     text: () => props.part.text,
@@ -202,12 +235,14 @@ export function TextPart(props: {
       <box paddingLeft={3} paddingRight={2} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
-          ref={display.ref}
+          ref={(node) => {
+            links(node)
+            display.ref(node)
+          }}
           syntaxStyle={syntax()}
-          renderNode={plugins.markdown()}
-          content={display.shown().trim()}
+          renderBlock={plugins.markdown()}
+          content={props.part.text.trim()}
           streaming={display.streaming()}
-          internalBlockMode="top-level"
           tableOptions={{ style: "grid", cellPaddingX: 1 }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}

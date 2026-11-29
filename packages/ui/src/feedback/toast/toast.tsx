@@ -1,9 +1,8 @@
 import { Toaster, toast, type ToasterProps } from "solid-sonner"
 import { boundToastDescription } from "./description"
 import { isRTL } from "@kobalte/core/i18n"
-import type { ComponentProps, JSX, ParentProps } from "solid-js"
-import { createContext, For, onCleanup, Show, splitProps, useContext } from "solid-js"
-import { createStore } from "solid-js/store"
+import type { ComponentProps, JSX } from "solid-js"
+import { createContext, onCleanup, splitProps, useContext } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useI18n } from "../../context/i18n"
 import "../../actions/button/button.css"
@@ -20,25 +19,29 @@ import {
 export interface ToastRegionProps extends ToasterProps {}
 
 function ToastRegion(props: ToastRegionProps) {
-  const scope = useToastScope()
-
-  if (scope) return <ScopedToastRegion scope={scope} />
   const i18n = useI18n()
   const [local, rest] = splitProps(props, ["class", "className", "style", "toastOptions", "swipeDirections"])
 
   // The Portal's container holds the toast region whenever it exists. Watching the container, not the whole body,
   // keeps every DOM change elsewhere in the page (each streamed delta, each mounted row) from scanning the document.
   const observe = (container: HTMLDivElement) => {
+    // A modal dialog hides what's outside it from assistive tech. The region is in the Portal's own div, so that div,
+    // rather than the toaster, is what the dialog would hide.
+    container.setAttribute("data-kb-top-layer", "")
+    // Dismissing a toast moves focus to the next one, or back to where it was before the last.
+    container.setAttribute("data-focus-scope", "")
+
     const sync = () => {
       container.querySelectorAll<HTMLElement>(".toast-v2-region .toast-v2").forEach((element) => {
         const hidden = element.dataset.visible === "false"
+        element.toggleAttribute("data-floating-overlay", !hidden || element.dataset.removed === "true")
         element.inert = hidden
         element.tabIndex = hidden ? -1 : 0
       })
     }
 
     const observer = new MutationObserver(sync)
-    observer.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-visible"] })
+    observer.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-visible", "data-removed"] })
     sync()
     onCleanup(() => observer.disconnect())
   }
@@ -99,7 +102,6 @@ function ToastActions(props: ComponentProps<"div">) {
 
 function ToastCloseButton(props: ComponentProps<"button">) {
   const i18n = useI18n()
-  const controls = useToaster()
   const toastId = useContext(ToastContext)
   const [local, rest] = splitProps(props, ["children", "onClick"])
 
@@ -112,7 +114,7 @@ function ToastCloseButton(props: ComponentProps<"button">) {
       onClick={(event) => {
         if (local.onClick instanceof Function) local.onClick(event)
 
-        if (!event.defaultPrevented && toastId !== undefined) controls.dismiss(toastId)
+        if (!event.defaultPrevented && toastId !== undefined) toaster.dismiss(toastId)
       }}
     >
       {local.children ?? <CloseIcon />}
@@ -184,6 +186,8 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
+  /** Called when the user closes or swipes away the toast. */
+  onDismiss?: () => void
   title?: string
   description?: string
   /** An element, or a render function the toast calls under its own owner, for icons created from imperative code. */
@@ -192,162 +196,6 @@ export interface ToastOptions {
   duration?: number
   persistent?: boolean
   actions?: ToastAction[]
-}
-
-let scopedToastId = 0
-
-type ScopedToast = {
-  id: number
-  key?: string
-  options?: ToastOptions
-  render?: (props: { toastId: number }) => JSX.Element
-}
-
-/** A disposable toast owner whose payloads never enter Sonner's process-wide history. */
-export function createToastScope() {
-  const [state, setState] = createStore<{ items: ScopedToast[] }>({ items: [] })
-  const timers = new Map<number, ReturnType<typeof setTimeout>>()
-  let disposed = false
-
-  const dismiss = (id?: number) => {
-    for (const [key, timer] of timers) {
-      if (id !== undefined && key !== id) continue
-      clearTimeout(timer)
-      timers.delete(key)
-    }
-
-    setState("items", (items) => (id === undefined ? [] : items.filter((item) => item.id !== id)))
-
-    return id
-  }
-
-  const add = (item: ScopedToast, options?: { duration?: number; persistent?: boolean }) => {
-    if (disposed) return item.id
-    dismiss(item.id)
-    setState("items", (items) => [...items, item])
-    const duration = options?.persistent ? Infinity : (options?.duration ?? 5000)
-
-    if (Number.isFinite(duration))
-      timers.set(
-        item.id,
-        setTimeout(() => dismiss(item.id), duration),
-      )
-
-    return item.id
-  }
-
-  return {
-    items: () => state.items,
-    showToast(options: ToastOptions | string) {
-      if (disposed) return 0
-      const opts = normalizeToastOptions(options)
-      const key = toastKey(opts)
-      const previous = state.items.find((item) => item.key === key)
-      const id = previous && state.items.at(-1)?.id === previous.id ? previous.id : --scopedToastId
-
-      if (previous) dismiss(previous.id)
-
-      return add({ id, key, options: opts }, opts)
-    },
-    toaster: {
-      show(render: (props: { toastId: number }) => JSX.Element, options?: Parameters<typeof toaster.show>[1]) {
-        if (disposed) return 0
-
-        return add({ id: --scopedToastId, render }, options)
-      },
-      dismiss,
-    },
-    dispose() {
-      if (disposed) return
-      disposed = true
-      dismiss()
-    },
-  }
-}
-
-const ToastScopeContext = createContext<ReturnType<typeof createToastScope>>()
-
-export function ToastScopeProvider(props: ParentProps<{ value?: ReturnType<typeof createToastScope> }>) {
-  return <ToastScopeContext.Provider value={props.value}>{props.children}</ToastScopeContext.Provider>
-}
-
-export function useToastScope() {
-  return useContext(ToastScopeContext)
-}
-
-export function useShowToast() {
-  return useToastScope()?.showToast ?? showToast
-}
-
-export function useToaster() {
-  return useToastScope()?.toaster ?? toaster
-}
-
-function ScopedToastRegion(props: { scope: ReturnType<typeof createToastScope> }) {
-  const i18n = useI18n()
-
-  return (
-    <ol
-      class="toast-v2-region toast-v2-region--scoped"
-      dir={isRTL(i18n.locale()) ? "rtl" : "ltr"}
-      aria-live="polite"
-      aria-relevant="additions text"
-    >
-      <For each={props.scope.items()}>
-        {(item) => (
-          <li class={`toast-v2 toast-v2--${item.options?.variant ?? "default"}`} tabIndex={0}>
-            <Show when={item.options} fallback={<div data-content>{item.render?.({ toastId: item.id })}</div>}>
-              {(options) => (
-                <>
-                  <Show when={options().icon}>
-                    {(icon) => {
-                      const value = icon()
-
-                      return <div data-icon>{value instanceof Function ? value() : value}</div>
-                    }}
-                  </Show>
-                  <div data-content>
-                    <Show when={options().title}>{(title) => <div data-title>{title()}</div>}</Show>
-                    <Show when={options().description}>
-                      {(description) => <div data-description>{description()}</div>}
-                    </Show>
-                  </div>
-                  <button
-                    type="button"
-                    data-close-button
-                    aria-label={i18n.t("ui.common.dismiss")}
-                    onClick={() => props.scope.toaster.dismiss(item.id)}
-                  >
-                    <CloseIcon />
-                  </button>
-                  <Show when={options().actions?.length}>
-                    <Toast.Actions>
-                      <For each={options().actions}>
-                        {(action) => (
-                          <button
-                            type="button"
-                            data-component="button-v2"
-                            data-variant={action.variant === "secondary" ? "ghost" : "neutral"}
-                            data-size="small"
-                            onClick={() => {
-                              if (action.onClick !== "dismiss") action.onClick()
-                              props.scope.toaster.dismiss(item.id)
-                            }}
-                          >
-                            {action.label}
-                          </button>
-                        )}
-                      </For>
-                    </Toast.Actions>
-                  </Show>
-                </>
-              )}
-            </Show>
-          </li>
-        )}
-      </For>
-    </ol>
-  )
 }
 
 let registry = createToastRegistryState<ToastOptions>()
@@ -395,23 +243,6 @@ export function showToast(options: ToastOptions | string) {
   ).id
 }
 
-function normalizeToastOptions(options: ToastOptions | string) {
-  // SAFETY: `options` is declared `ToastOptions | string`; `typeof` separates the string shorthand from the object.
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see SAFETY above
-  return boundToastDescription(typeof options === "string" ? { description: options } : options)
-}
-
-function toastKey(opts: ToastOptions) {
-  return JSON.stringify({
-    title: opts.title,
-    description: opts.description,
-    variant: opts.variant,
-    duration: opts.duration,
-    persistent: opts.persistent,
-    actions: opts.actions?.map((action) => [action.label, action.variant]),
-  })
-}
-
 function publishToast(id: number, options: ToastOptions) {
   // solid-sonner calls these as the toast starts to leave, 200ms before it drops the toast from `getToasts()`.
   const release = () => void dispatchRegistry({ type: "toast.released", id })
@@ -428,7 +259,11 @@ function publishToast(id: number, options: ToastOptions) {
     className: `toast-v2 toast-v2--${options.variant ?? "default"}`,
     testId: `toast-v2-${id}`,
     unstyled: true,
-    onDismiss: release,
+    onDismiss: () => {
+      const current = selectToastOptions(registry, id)
+      release()
+      current?.onDismiss?.()
+    },
     onAutoClose: release,
   })
 }

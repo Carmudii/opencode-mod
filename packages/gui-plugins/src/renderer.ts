@@ -1,4 +1,6 @@
 import { compose, type Entry } from "@opencode/plugin/gui/host"
+import activity from "./activity"
+import activityRenderer from "./activity/renderer"
 import context from "./context"
 import contextRenderer from "./context/renderer"
 import btw from "./btw"
@@ -27,7 +29,9 @@ import microsoftOffice from "./microsoft-office"
 import microsoftOfficeRenderer from "./microsoft-office/renderer"
 import sources from "./sources"
 import sourcesRenderer from "./sources/renderer"
+import simulator from "./ios-simulator"
 import goal from "./goal"
+import simulatorRenderer from "./ios-simulator/renderer"
 import goalRenderer from "./goal/renderer"
 
 // The window renders once every built-in is active, so the small renderer entries load with the app, like the
@@ -37,6 +41,7 @@ const eager = (setup: Awaited<ReturnType<NonNullable<Entry["windowEntry"]>>>["de
 
 /** Built-in plugins with their window entries, by id. The only place host builds name built-ins. */
 export const builtins = compose({
+  activity: { ...activity, windowEntry: eager(activityRenderer) },
   context: { ...context, windowEntry: eager(contextRenderer) },
   btw: { ...btw, windowEntry: eager(btwRenderer) },
   debug: { ...debug, windowEntry: eager(debugRenderer) },
@@ -51,5 +56,6 @@ export const builtins = compose({
   wsl: { ...wsl, windowEntry: eager(wslRenderer) },
   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+  "ios-simulator": { ...simulator, windowEntry: eager(simulatorRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
 })

@@ -1,3 +1,4 @@
+import { showToast } from "@opencode/ui/toast"
 import { createSignal, lazy, onCleanup, Suspense, untrack } from "solid-js"
 import { MenuItem, Server, Style, type ServerEntry, type ServerState, type Plugin } from "@opencode/plugin/gui"
 import { onIdle } from "@opencode/plugin/gui/builtin"
@@ -44,7 +45,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   // What a row can do follows main's state; a request only reports its failure.
   const run = (action: () => Promise<void>) => {
     void Promise.try(action).catch((cause: unknown) =>
-      ctx.toast.show({
+      showToast({
         variant: "error",
         title: ctx.t("common.requestFailed"),
         description: cause instanceof Error ? cause.message : String(cause),
@@ -65,7 +66,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const runAdd = (effect: WslAddEffect<DialogModule>) => {
     if (effect.type === "toast-failed")
-      return void ctx.toast.show({
+      return void showToast({
         variant: "error",
         title: ctx.t("common.requestFailed"),
         description: effect.error || undefined,

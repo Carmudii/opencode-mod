@@ -2,8 +2,7 @@ import { createMemo, createSignal, onCleanup, runWithOwner, untrack } from "soli
 import type { FormInfo } from "@opencode/client/promise"
 import type { ServerSDK } from "@/runtime/server/client"
 import { ScopedKey } from "@/runtime/server/scope"
-import { usePlatform } from "@/runtime/platform/platform"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import {
   QUESTION_REQUEST_TIMEOUT_MS,
   buildFormAnswer,
@@ -26,14 +25,12 @@ export function createQuestionDock(input: {
   request: () => FormInfo
   onSubmit: () => void
 }) {
-  const platform = usePlatform()
-  const showToast = useToast()
   const serverSDK = input.sdk
   const cacheKey = ScopedKey.from(serverSDK.scope, untrack(input.request).id)
   const questions = createMemo(() => questionSpecs(input.request()))
 
   const [dockState, setDockState] = createSignal(
-    createQuestionDockState(untrack(questions).length, platform.temporary ? undefined : questionCache.get(cacheKey)),
+    createQuestionDockState(untrack(questions).length, questionCache.get(cacheKey)),
   )
 
   let controller: AbortController | undefined
@@ -56,8 +53,7 @@ export function createQuestionDock(input: {
     result.effects.forEach((effect) => {
       if (effect.type === "notify.submit") return input.onSubmit()
 
-      if (effect.type === "cache.save")
-        return platform.temporary ? undefined : questionCache.set(cacheKey, effect.snapshot)
+      if (effect.type === "cache.save") return questionCache.set(cacheKey, effect.snapshot)
 
       if (effect.type === "cache.delete") return questionCache.delete(cacheKey)
 

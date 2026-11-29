@@ -1,4 +1,6 @@
 import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
+import { Button } from "@opencode/ui/button"
+import { SimulatorSourceSelection } from "../ios-simulator/contract"
 import { Loader } from "@opencode/ui/loader"
 import { Dynamic } from "solid-js/web"
 import type { FileDiffInfo } from "@opencode/client/promise"
@@ -10,7 +12,11 @@ import {
   SessionReviewV2SidebarToggle,
   type SessionReviewExpandMode,
 } from "@opencode/session-ui/v2/session-review-v2"
-import { SessionReviewFilePreviewV2 } from "@opencode/session-ui/v2/session-review-file-preview-v2"
+import {
+  SessionReviewFilePreviewV2,
+  type SessionReviewFilePreviewV2Props,
+} from "@opencode/session-ui/v2/session-review-file-preview-v2"
+import type { LineCommentSendAction } from "@opencode/session-ui/v2/line-comment-annotations-v2"
 import { DiffChanges } from "@opencode/ui/diff-changes"
 import type {
   SessionReviewComment,
@@ -23,7 +29,6 @@ import type {
 } from "@opencode/session-ui/session-review"
 import {
   createKeyed,
-  Style,
   usePlugin,
   usePanel,
   type MountedSession,
@@ -31,7 +36,6 @@ import {
   type SessionScreen,
 } from "@opencode/plugin/gui"
 import { FileTree, OpenInApp } from "@opencode/plugin/gui/file"
-import appearance from "./appearance.css?inline"
 import type Review from "./index"
 import {
   applyFileListKeyDown,
@@ -91,6 +95,7 @@ type ReviewPanelProps = {
   onLineCommentUpdate?: (comment: SessionReviewCommentUpdate) => void
   onLineCommentDelete?: (comment: SessionReviewCommentDelete) => void
   lineCommentActions?: SessionReviewCommentActions
+  lineCommentSend?: LineCommentSendAction
   comments?: SessionReviewComment[]
   focusedComment?: SessionReviewFocus | null
   onFocusedCommentChange?: (focus: SessionReviewFocus | null) => void
@@ -135,6 +140,7 @@ export default function ReviewPanelContent(props: {
       onLineCommentUpdate={props.review.comments.update}
       onLineCommentDelete={props.review.comments.remove}
       lineCommentActions={props.review.comments.actions()}
+      lineCommentSend={props.review.comments.send()}
       comments={props.review.comments.all()}
       focusedComment={props.review.comments.focus()}
       onFocusedCommentChange={props.review.comments.changeFocus}
@@ -142,9 +148,65 @@ export default function ReviewPanelContent(props: {
   )
 }
 
-export function ReviewPanel(props: ReviewPanelProps) {
+function ReviewPanel(props: ReviewPanelProps) {
   const ctx = usePlugin<typeof Review>()
-  ctx.add(Style, appearance)
+
+  const simulator = ctx.use(SimulatorSourceSelection)
+
+  function selectionButton(
+    file: string,
+    range: Parameters<NonNullable<SessionReviewFilePreviewV2Props["selectionAction"]>>[0],
+  ) {
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    const [busy, setBusy] = createSignal(false)
+    const tool = simulator()
+
+    if (tool.status !== "active") return
+
+    async function run() {
+      if (busy()) return
+      const session = props.session
+      const signal = AbortSignal.any([controller.signal, ctx.signal])
+      setBusy(true)
+
+      try {
+        if (props.screen.file.absolute(file) || file.split(/[\\/]/).some((part) => !part || part === ".."))
+          throw new Error("Invalid workspace path.")
+
+        const bytes = await session.server.client.file.read(
+          { path: file, location: { directory: props.screen.file.root } },
+          { signal },
+        )
+
+        const contents = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+
+        if (signal.aborted || props.session !== session) return
+
+        if (!range.matches(contents))
+          throw new Error("Workspace file changed. Refresh the diff and select the lines again.")
+        const current = simulator()
+
+        if (current.status === "active")
+          await current.value.run(session, {
+            file,
+            startLine: range.start,
+            endLine: range.end,
+            contents,
+          })
+      } catch (cause) {
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: String(cause) })
+      } finally {
+        if (!signal.aborted) setBusy(false)
+      }
+    }
+
+    return (
+      <Button size="small" disabled={busy()} onMouseDown={(event: MouseEvent) => event.preventDefault()} onClick={run}>
+        {tool.value.title}
+      </Button>
+    )
+  }
 
   const openIn = () => {
     const live = ctx.use(OpenInApp)()
@@ -303,13 +365,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
 
     if (!current || current.status === "ready") return undefined
 
-    if (current.status === "loading")
-      return (
-        <div role="status" class="flex items-center gap-2 px-4 text-12-regular text-text-weak">
-          <Loader />
-          {ctx.t("diff.loading")}
-        </div>
-      )
+    if (current.status === "loading") return <Loader />
 
     return (
       <ReviewFailure
@@ -325,6 +381,8 @@ export function ReviewPanel(props: ReviewPanelProps) {
       stats={<DiffChanges changes={diffs()} />}
       empty={props.empty}
       sidebarOpen={props.state.sidebar.opened()}
+      sidebarSide={props.state.sidebar.side()}
+      onSidebarSideChange={props.state.sidebar.move}
       sidebarToggle={
         <SessionReviewV2SidebarToggle opened={props.state.sidebar.opened()} onToggle={props.state.sidebar.toggle} />
       }
@@ -366,6 +424,11 @@ export function ReviewPanel(props: ReviewPanelProps) {
               {(diff) => (
                 <SessionReviewFilePreviewV2
                   file={file}
+                  selectionAction={
+                    /\.swift$/i.test(file) && simulator().status === "active"
+                      ? (range) => selectionButton(file, range)
+                      : undefined
+                  }
                   diff={diff()}
                   placeholder={placeholder()}
                   diffStyle={props.diffStyle}
@@ -375,6 +438,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
                   onLineCommentUpdate={props.onLineCommentUpdate}
                   onLineCommentDelete={props.onLineCommentDelete}
                   lineCommentActions={props.lineCommentActions}
+                  lineCommentSend={props.lineCommentSend}
                   comments={props.comments}
                   focusedComment={props.focusedComment}
                   onFocusedCommentChange={props.onFocusedCommentChange}
@@ -438,6 +502,7 @@ function ReviewPanelSidebar(props: {
     <SessionReviewV2Sidebar
       open={props.state.sidebar.opened()}
       transition={props.state.sidebar.transition()}
+      side={props.state.sidebar.side()}
       title={props.title}
       stats={<DiffChanges changes={props.diffs} />}
       actions={props.actions}
@@ -461,6 +526,12 @@ function ReviewPanelSidebar(props: {
         </Match>
         <Match when={props.status === "error"}>
           <div class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("load.failed")}</div>
+        </Match>
+        <Match when={!props.diffs.length}>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.noChanges")}</div>
+        </Match>
+        <Match when={!views()}>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.unavailable")}</div>
         </Match>
         <Match when={true}>
           <Show

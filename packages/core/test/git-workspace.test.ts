@@ -5,7 +5,10 @@ import path from "node:path"
 import { Effect, Exit, Layer } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
+import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
+import { FileSystem } from "@opencode/core/filesystem"
 import { GitWorkspace } from "@opencode/core/git-workspace"
+import { Workspace } from "@opencode/core/workspace"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { initGit, withRemote } from "./fixture/git"
@@ -321,6 +324,32 @@ it.live("uses the linked worktree root from nested locations and reports detache
           expect(yield* contents(linked, "nested/file.txt")).toBe("linked\n")
         }),
       )
+    }),
+  ),
+)
+
+it.live("keeps host-only Git and exclusive mkdir operations out of remote locations", () =>
+  withTempDir((tmp) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() => initGit(tmp.path, "-b", "main"))
+      const workspaceID = Workspace.ID.make("wrk_remote_git")
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path), workspaceID })
+      const environment = Environment.workspace(workspaceID, makeMemoryDriver())
+      const services = LayerNode.compile(LayerNode.group([GitWorkspace.node, FileSystem.node]), {
+        replacements: [
+          Location.node.replace(Layer.succeed(Location.Service, location(ref))),
+          Environment.node.replace(Layer.succeed(Environment.Service, environment)),
+        ],
+      })
+      yield* Effect.gen(function* () {
+        const git = yield* GitWorkspace.Service
+        const files = yield* FileSystem.Service
+        expect(yield* git.status().pipe(Effect.flip)).toMatchObject({ operation: "status", code: "rejected" })
+        expect(yield* files.mkdir({ path: ".", name: "child" }).pipe(Effect.flip)).toMatchObject({
+          reason: "unavailable",
+        })
+        expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([".git"])
+      }).pipe(Effect.provide(services))
     }),
   ),
 )

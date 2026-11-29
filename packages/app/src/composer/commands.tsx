@@ -8,8 +8,8 @@ import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
-import { useToast } from "@/shell/notifications/toast"
-import { useToaster } from "@opencode/ui/toast"
+import { showToast } from "@/shell/notifications/toast"
+import { toaster } from "@opencode/ui/toast"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
 
 const withCategory = (category: string) => {
@@ -23,8 +23,6 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
-  const showToast = useToast()
-  const toaster = useToaster()
   const local = useLocal()
   const workspace = useWorkspaceLocation()
   const { params } = useSessionLayout()
@@ -124,6 +122,18 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keybind: "shift+mod+d",
       onSelect: () => model.variant.cycle(),
     }),
+    // Only for a model that has other speeds, so nothing about speeds shows for the rest.
+    ...(model.speed?.list().length
+      ? [
+          modelCommand({
+            id: "model.speed.cycle",
+            title: language.t("command.model.speed.cycle"),
+            description: language.t("command.model.speed.cycle.description"),
+            slash: "speed",
+            onSelect: () => model.speed?.cycle(),
+          }),
+        ]
+      : []),
     viewCommand({
       id: "usage.view",
       title: language.t("command.usage.view"),

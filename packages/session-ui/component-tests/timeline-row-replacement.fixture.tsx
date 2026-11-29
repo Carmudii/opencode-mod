@@ -40,11 +40,13 @@ export function mountTimelineRowReplacement(mode: "signal" | "reconcile") {
         status: () => document.status,
         reasoningMode: () => "full",
       })
+
       const [selected, setSelected] = createSignal(projection.rows()[1]!)
       // Exercise the real Row with an accessor whose identity changes, as can happen when an old virtual slot
       // reads the newly reconciled row at its former index before the slot is disposed.
       const row = mode === "signal" ? selected : createMemo(() => projection.rows()[1]!)
       const [open, setOpen] = createStore<Record<string, boolean | undefined>>({})
+
       const renderer = createSessionTimelineRowRenderer({
         sessionID: () => document.sessionID,
         status: () => document.status,
@@ -70,6 +72,7 @@ export function mountTimelineRowReplacement(mode: "signal" | "reconcile") {
             onClick={() =>
               batch(() => {
                 setDocument(reconcile(snapshot("Inspecting the streaming row. The result is ready.", true)))
+
                 if (mode === "signal") setSelected(projection.rows()[1]!)
               })
             }
@@ -80,6 +83,7 @@ export function mountTimelineRowReplacement(mode: "signal" | "reconcile") {
             onClick={() =>
               batch(() => {
                 setDocument(reconcile(snapshot("Inspecting a different reasoning part.", false, "row-next-assistant")))
+
                 if (mode === "signal") setSelected(projection.rows()[1]!)
               })
             }

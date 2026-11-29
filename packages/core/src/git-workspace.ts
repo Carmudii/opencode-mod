@@ -26,6 +26,7 @@ import {
   Status,
   SyncInput,
 } from "@opencode/schema/git-workspace"
+import { Environment } from "./environment/index.js"
 import { Git } from "./git.js"
 import { Location } from "./location.js"
 import { RelativePath } from "./schema.js"
@@ -65,6 +66,7 @@ const locks = KeyedMutex.makeUnsafe<string>()
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const environment = yield* Environment.Service
     const location = yield* Location.Service
     const git = yield* Git.Service
     const proc = yield* AppProcess.Service
@@ -114,6 +116,8 @@ const layer = Layer.effect(
     })
 
     const repository = Effect.fnUntraced(function* (operation: string) {
+      if (!environment.local)
+        return yield* failure(operation, "rejected", "Git workspace operations require a local repository")
       const found = yield* git.repo.discover(location.directory)
       if (!found) return yield* failure(operation, "not-repository", "The selected location is not a Git repository")
       return found
@@ -505,7 +509,11 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Location.node, Git.node, AppProcess.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [Location.node, Environment.node, Git.node, AppProcess.node],
+})
 
 function failure(operation: string, code: OperationError["code"], message: string, exitCode?: number) {
   return new OperationError({ operation, code, message, ...(exitCode === undefined ? {} : { exitCode }) })

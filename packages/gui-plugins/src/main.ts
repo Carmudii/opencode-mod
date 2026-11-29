@@ -1,4 +1,5 @@
 import { compose } from "@opencode/plugin/gui/host"
+import activity from "./activity"
 import context from "./context"
 import btw from "./btw"
 import debug from "./debug"
@@ -13,10 +14,12 @@ import ssh from "./ssh"
 import wsl from "./wsl"
 import microsoftOffice from "./microsoft-office"
 import sources from "./sources"
+import simulator from "./ios-simulator"
 import goal from "./goal"
 
 /** Built-in plugins with their main entries, by id. Lists every built-in so their ids stay reserved. */
 export const builtins = compose({
+  activity,
   context,
   btw,
   debug: { ...debug, mainEntry: () => import("./debug/main") },
@@ -31,5 +34,6 @@ export const builtins = compose({
   wsl: { ...wsl, mainEntry: () => import("./wsl/main") },
   "microsoft-office": microsoftOffice,
   sources,
+  "ios-simulator": simulator,
   goal,
 })

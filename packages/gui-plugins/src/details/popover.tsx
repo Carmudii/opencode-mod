@@ -121,7 +121,7 @@ function DetailsPopover(props: DetailsProps) {
       open={open()}
       onOpenChange={(next) => dispatch(next ? { type: "opened", via: clickVia } : { type: "closed" })}
     >
-      <Popover.Anchor class="pointer-events-none absolute end-3 top-2.5 h-7 w-px" aria-hidden="true" />
+      <Popover.Anchor class="pointer-events-none absolute end-3 top-2.5 h-7 w-0" aria-hidden="true" />
       <Tooltip
         placement="bottom"
         value={

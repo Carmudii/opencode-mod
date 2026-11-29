@@ -65,7 +65,7 @@ export function useDialogLayer() {
   return useContext(LayerContext)
 }
 
-function init(container: () => HTMLElement | undefined, enabled: () => boolean, portal: () => HTMLElement | undefined) {
+function init(container: () => HTMLElement | undefined) {
   const [machine, setMachine] = createSignal(createDialogStackState<FocusReturn>())
   const [layers, setLayers] = createSignal<Layer[]>([])
   const timers = new Map<number, ReturnType<typeof setTimeout>>()
@@ -73,7 +73,6 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
   const queue: DialogStackEvent<FocusReturn, DialogRequest>[] = []
 
   const dispatch = (event: DialogStackEvent<FocusReturn, DialogRequest>) => {
-    if (!enabled() && ["open", "close", "dismiss", "layer.dismiss", "backdrop.click"].includes(event.type)) return
     queue.push(event)
 
     if (queue.length === 1) untrack(drain)
@@ -125,14 +124,10 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
     if (effect.type === "notify.close") return layer?.onClose?.()
 
     if (effect.type === "focus.return") {
-      if (!enabled()) return
       const ref = layer?.ref()
 
       // A close inside a reactive update unmounts the dialog, and its focus trap, only when the update ends.
-      if (ref?.contains(document.activeElement))
-        return queueMicrotask(() => {
-          if (enabled()) returnFocus(effect.focus, ref)
-        })
+      if (ref?.contains(document.activeElement)) return queueMicrotask(() => returnFocus(effect.focus, ref))
 
       return returnFocus(effect.focus, ref)
     }
@@ -147,7 +142,7 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
   onCleanup(() => dispatch({ type: "disposed" }))
 
   // Escape is captured only while a dialog is open, not while the last one plays its exit animation.
-  const open = createMemo(() => enabled() && !!selectTopDialog(machine()))
+  const open = createMemo(() => !!selectTopDialog(machine()))
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return
@@ -175,9 +170,14 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
     const zIndex = () => String(50 + selectLayerIndex(machine(), attempt) * 10)
     // A function, not an inline `&&`: the compiler wraps an inline condition in a memo on every read of the prop, and
     // Kobalte reads it outside any owner, from outside-pointer handlers and while the closing dialog unmounts.
-    const modal = () => enabled() && selectLayerModal(machine(), attempt, !!container())
+    const modal = () => selectLayerModal(machine(), attempt, !!container())
     let ref: HTMLDivElement | undefined
     let dispose = () => {}
+
+    // Kobalte's scroll lock stays on touch devices, where it also stops a touch from scrolling the page behind the
+    // dialog. With a mouse or trackpad the shell's own lock is enough (its body does not scroll), and Kobalte's reads
+    // layout as the dialog opens and puts a non-passive wheel listener on the document.
+    const touch = window.matchMedia("(hover: none) and (pointer: coarse)").matches
 
     const node = runWithOwner(effect.request.owner, () =>
       createRoot((d: () => void) => {
@@ -187,27 +187,28 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
         return (
           <Kobalte
             modal={modal()}
-            open={enabled() && !closing()}
+            preventScroll={touch}
+            open={!closing()}
             onOpenChange={(open: boolean) => {
-              if (enabled() && !open) dispatch({ type: "layer.dismiss", attempt })
+              if (!open) dispatch({ type: "layer.dismiss", attempt })
             }}
           >
-            <Kobalte.Portal mount={portal() ?? container()}>
+            <Kobalte.Portal mount={container()}>
               <Kobalte.Overlay
                 data-component="dialog-overlay"
-                style={{ "z-index": zIndex(), display: enabled() ? undefined : "none" }}
+                data-floating-overlay
+                data-dialog-backdrop={selectLayerIndex(machine(), attempt)}
+                style={{ "z-index": zIndex() }}
                 onClick={() => dispatch({ type: "backdrop.click", attempt })}
               />
               <div
                 ref={ref}
-                inert={!enabled()}
-                aria-hidden={enabled() ? undefined : true}
                 data-dialog-layer={selectLayerIndex(machine(), attempt)}
                 style={{
                   position: "fixed",
                   inset: "0",
                   "z-index": zIndex(),
-                  display: enabled() ? "flex" : "none",
+                  display: "flex",
                   "align-items": "center",
                   "justify-content": "center",
                   "pointer-events": "none",
@@ -247,11 +248,23 @@ function init(container: () => HTMLElement | undefined, enabled: () => boolean, 
 
   return {
     dispatch,
-    active: () => (enabled() ? selectTopDialog(machine()) : undefined),
+    active: () => selectTopDialog(machine()),
     /** Stacked dialogs render under the owner of the dialog below, so they see the same context. */
     base: () => layers().at(-1)?.owner,
-    open: (mode: "show" | "push", request: DialogRequest, id: string | undefined, aborted: boolean) =>
-      dispatch({ type: "open", mode, id: id ?? uuid(), aborted, focus: captureFocus(), request }),
+    open: (mode: "show" | "push", request: DialogRequest, id: string | undefined, aborted: boolean) => {
+      const focus = captureFocus()
+
+      const state = untrack(machine)
+
+      const first = state.status === "active" ? state.entries[0] : undefined
+
+      // A new open can happen during the exit animation, after the user is already back in the opener and has moved
+      // its caret.
+      const refreshFocus =
+        first?.status === "closing" && focus?.range !== undefined && focus.element === first.focus?.element
+
+      return dispatch({ type: "open", mode, id: id ?? uuid(), aborted, focus, refreshFocus, request })
+    },
     layers,
   }
 }
@@ -285,6 +298,7 @@ function returnFocus(focus: FocusReturn | undefined, layer: HTMLElement | undefi
 
   // Something outside the closed dialog already has focus, for example because the dialog's onClose moved it.
   if (active && active !== document.body && !layer?.contains(active)) return
+
   focus.element.focus({ preventScroll: true, focusVisible: focus.visible })
 
   if (!focus.range || !focus.element.contains(focus.range.commonAncestorContainer)) return
@@ -297,19 +311,8 @@ function returnFocus(focus: FocusReturn | undefined, layer: HTMLElement | undefi
  * `container` keeps the dialogs inside one element, as a component preview does: they render in it, non-modal, and the
  * page around it stays usable. The element must be a containing block for fixed positioning (e.g. `contain: layout`).
  */
-export interface DialogProviderProps extends ParentProps {
-  container?: HTMLElement
-  /** Mount private dialogs inside their owning surface while keeping normal modal behavior. */
-  mount?: HTMLElement
-  active?: boolean
-}
-
-export function DialogProvider(props: DialogProviderProps) {
-  const ctx = init(
-    () => props.container,
-    () => props.active !== false,
-    () => props.mount,
-  )
+export function DialogProvider(props: ParentProps<{ container?: HTMLElement }>) {
+  const ctx = init(() => props.container)
 
   return (
     <Context.Provider value={ctx}>

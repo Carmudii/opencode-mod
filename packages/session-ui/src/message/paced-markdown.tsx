@@ -32,25 +32,32 @@ export function createTextRevealScheduler(active: () => boolean = () => true) {
   const retained = new Map<string, PendingReveal>()
   let cadence = INITIAL_STREAM_CADENCE
   let frame: number | undefined
+
   const next = () => {
     if (!visible()) return
+
     for (const part of parts.values()) {
       if (part.waiting()) return
+
       if (part.pending()) return part
     }
   }
+
   const schedule = () => {
     if (frame !== undefined || !next()) return
     frame = requestAnimationFrame((at) => {
       frame = undefined
       const part = next()
+
       if (!part) return
       const previous = cadence
       cadence = transitionStreamCadence(cadence, { type: "frame", at, pending: part.pending() })
+
       if (cadence !== previous && cadence.status === "running" && cadence.budget) part.tick(cadence.budget)
       schedule()
     })
   }
+
   onMount(() => {
     const update = () => setVisibility("visible", document.visibilityState === "visible")
     update()
@@ -59,6 +66,7 @@ export function createTextRevealScheduler(active: () => boolean = () => true) {
   })
   createEffect(() => {
     if (visible()) return schedule()
+
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
     retained.clear()
@@ -69,6 +77,7 @@ export function createTextRevealScheduler(active: () => boolean = () => true) {
     parts.clear()
     retained.clear()
   })
+
   return {
     visible,
     schedule,
@@ -78,6 +87,7 @@ export function createTextRevealScheduler(active: () => boolean = () => true) {
     take(key: string) {
       const pending = visible() ? retained.get(key) : undefined
       retained.delete(key)
+
       return pending
     },
     retain(key: string, pending: PendingReveal) {
@@ -106,6 +116,7 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
   const scheduler = useContext(TextRevealSchedulerContext) ?? createTextRevealScheduler()
   const retained = untrack(() => scheduler.take(props.cacheKey))
   const initialText = useContext(TextRevealContext)
+
   const initial = untrack(
     () =>
       (retained
@@ -116,14 +127,17 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
       },
   )
   // History first establishes a rendered-text baseline; subsequent targets use that same DOM-text coordinate space.
+
   let state: PacedTextState | { status: "history"; source: string; live: boolean } =
     retained?.state ??
     (initial.text
       ? { status: "history", source: initial.text, live: initial.live }
       : transitionPacedText(createPacedTextState(""), { type: "sync", text: "", live: initial.live }))
+
   const [view, setView] = createStore(
     retained?.view ?? { text: initial.text, pending: false, length: initial.text ? Infinity : 0 },
   )
+
   let rendering: number | undefined
   let renderedSource = ""
   scheduler.register(props.cacheKey, {
@@ -140,47 +154,61 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
   const dispatch = (event: PacedTextEvent) => {
     if (state.status === "history") return
     state = transitionPacedText(state, event)
+
     if (state.status === "disposed") return
     const pending = state.status === "pacing"
     const length = pending ? state.shown.length : Infinity
+
     if (length !== untrack(() => view.length) || pending !== untrack(() => view.pending)) {
       if (length !== untrack(() => view.length)) rendering = length
       setView({ length, pending })
     }
+
     scheduler.schedule()
   }
 
   createEffect(() => {
     const text = props.text
     const live = props.streaming
+
     if (state.status === "disposed") return
+
     if (!scheduler.visible()) {
       // A retained view is history when revisited, even if parsing finishes after it becomes visible again.
       state = text ? { status: "history", source: text, live: false } : createPacedTextState("")
       rendering = undefined
       setView({ text, length: Infinity, pending: false })
+
       return
     }
+
     if (state.status === "history") {
       setView("text", state.source)
+
       return
     }
+
     if (reduced()) {
       rendering = undefined
       state = createPacedTextState(state.status === "pacing" ? state.target : state.shown)
       setView({ text, length: Infinity, pending: false })
       scheduler.schedule()
+
       return
     }
     // Freeze the visible prefix before a new complete parse can reach the DOM.
+
     if (text !== untrack(() => view.text)) setView({ text, length: state.shown.length })
+
     if (!text) {
       dispatch({ type: "sync", text: "", live })
       rendering = undefined
       scheduler.schedule()
+
       return
     }
     // Keep observed liveness until the first parsed chunk arrives, even if completion arrived in the same batch.
+
     if (state.status === "pacing") dispatch({ type: "sync", text: state.target, live })
   })
 
@@ -218,11 +246,14 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
           // A source delimiter or newline after the rendered tail already closes that grapheme. Keep provenance
           // live, but hold a non-visible boundary instead so a finished Markdown block has no delayed last letter.
           const target = rendered + (props.streaming && !source.endsWith(rendered.at(-1) ?? "") ? "\n" : "")
+
           if (!scheduler.visible()) {
             state = createPacedTextState(rendered)
             setView({ length: Infinity, pending: false })
+
             return
           }
+
           if (state.status === "history") {
             const baseline = state.live ? target : rendered
             state = transitionPacedText(createPacedTextState(baseline), {
@@ -232,43 +263,57 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
             })
             setView({ text: props.text, length: props.text === source ? Infinity : baseline.length })
             scheduler.schedule()
+
             return
           }
+
           if (reduced()) {
             state = createPacedTextState(target)
             scheduler.schedule()
+
             return
           }
+
           if (changed && state.status !== "disposed") {
             const previous = (state.status === "pacing" ? state.target : state.shown).trimEnd()
+
             if (rendered.startsWith(previous))
               scheduler.receive(Array.from(segmenter.segment(rendered.slice(previous.length))).length)
           }
+
           if (state.status === "pacing" && source.startsWith(previousSource) && !target.startsWith(state.shown)) {
             // An appended reference or closing delimiter can reformat text already shown. Preserve the
             // cursor in the unchanged suffix instead of treating the whole parsed target as new history.
             const previous = state.target
             let prefix = 0
+
             while (prefix < previous.length && prefix < target.length && previous[prefix] === target[prefix]) prefix++
             let suffix = 0
+
             while (
               suffix < previous.length - prefix &&
               suffix < target.length - prefix &&
               previous[previous.length - suffix - 1] === target[target.length - suffix - 1]
             )
               suffix++
+
             const cursor =
               state.shown.length >= previous.length - suffix
                 ? target.length - (previous.length - state.shown.length)
                 : Math.min(state.shown.length, target.length - suffix)
+
             let length = 0
+
             for (const part of segmenter.segment(target)) {
               const end = part.index + part.segment.length
+
               if (end > cursor) break
               length = end
             }
+
             state = { status: "synced", shown: target.slice(0, length), attempts: state.attempt, live: true }
           }
+
           dispatch({ type: "sync", text: target, live: props.streaming })
         }}
       />

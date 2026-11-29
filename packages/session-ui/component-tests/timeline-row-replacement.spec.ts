@@ -10,9 +10,11 @@ for (const mode of ["signal", "reconcile"] as const) {
       if (message.type() === "error") errors.push(message.text())
     })
     await mount("ui-text-shimmer--inactive")
+
     const controls = await page.evaluateHandle(
       async ({ fixture, mode }) => {
         const { mountTimelineRowReplacement } = await import(fixture)
+
         return mountTimelineRowReplacement(mode)
       },
       { fixture, mode },
@@ -48,6 +50,7 @@ for (const mode of ["signal", "reconcile"] as const) {
       await expect(content).toBeVisible()
       await expect(content).toHaveText("Inspecting the streaming row. The result is ready.")
       expect(errors).toEqual([])
+
       if (testInfo.repeatEachIndex === 0)
         await testInfo.attach("completed-row", {
           body: await root.screenshot({ path: testInfo.outputPath("completed-row.png") }),
@@ -67,8 +70,10 @@ story("updates a Thinking reference without replacing the keyed row", async ({ m
     if (message.type() === "error") errors.push(message.text())
   })
   await mount("ui-text-shimmer--inactive")
+
   const controls = await page.evaluateHandle(async (fixture) => {
     const { mountTimelineRowReplacement } = await import(fixture)
+
     return mountTimelineRowReplacement("signal")
   }, fixture)
 
@@ -97,6 +102,7 @@ story("updates a Thinking reference without replacing the keyed row", async ({ m
     await expect(content).toContainText("Inspecting a different reasoning part")
     await expect(thinking).toHaveAttribute("data-fixture-marker", "retained")
     expect(errors).toEqual([])
+
     if (testInfo.repeatEachIndex === 0)
       await testInfo.attach("updated-thinking-row", {
         body: await root.screenshot({ path: testInfo.outputPath("updated-thinking-row.png") }),

@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { useLocation } from "@solidjs/router"
 import { createSignal, onCleanup, untrack } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { useToaster } from "@opencode/ui/toast"
+import { toaster } from "@opencode/ui/toast"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
@@ -10,7 +10,7 @@ import { isServerUnauthorized } from "@/runtime/server/health-machine"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettingsSurface } from "@/settings/surface"
 import { errorMessage } from "@/shell/layout/helpers"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import type { LocalProject } from "@/shell/state/layout"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import {
@@ -25,8 +25,6 @@ import { useRevealProject } from "./reveal"
 
 export function createProjectActions() {
   const platform = usePlatform()
-  const showToast = useToast()
-  const toaster = useToaster()
 
   const location = useLocation()
 

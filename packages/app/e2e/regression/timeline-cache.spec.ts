@@ -282,6 +282,28 @@ test("scrolls within a long answer without mounting unrelated history", async ({
   await expect(answer.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
 })
 
+// Each cached view provides its own Markdown context, so it must pass the app's code wrap setting on.
+test("wraps the code blocks of a cached view when the setting is on", async ({ page }) => {
+  await mockStressTimeline(page, { pageMessages: () => ({ items: messages[fixture.sourceID] }) })
+  await installTimelineSettings(page)
+  await page.addInitScript(() => {
+    const settings = JSON.parse(localStorage.getItem("settings.v3")!)
+    localStorage.setItem(
+      "settings.v3",
+      JSON.stringify({ ...settings, general: { ...settings.general, wrapCodeBlocks: true } }),
+    )
+  })
+  await page.goto(sessionHref(fixture.sourceID))
+
+  const markdown = page.locator(
+    `[data-timeline-part-id="${expected[fixture.sourceID].answerID}"] [data-component="markdown"]`,
+  )
+
+  await expect(markdown).toHaveAttribute("data-markdown-ready", "")
+  await expect(markdown).toHaveAttribute("data-code-wrap", "")
+  await expect(markdown.locator('[data-component="markdown-code"] > pre').first()).toHaveCSS("white-space", "pre-wrap")
+})
+
 test("fills a short cold transcript before revealing it", async ({ page }) => {
   const history = messages[fixture.sourceID].slice(-6).map((message, index) => {
     if (message.type === "user") return { ...message, text: `Prompt ${index}`, metadata: undefined }
@@ -483,14 +505,18 @@ test("waits for the requested session's history before constructing its cold tim
 test("shows a new answer completed in an inactive cached tab without replaying its text", async ({ page }) => {
   const assistantID = "msg_cached_live_answer"
   const prefix = "This answer was observed while it was still live."
+
   const completed =
     "This answer finished while another session was selected. All of this completed text should be present when its tab is reopened, including this ending sentence, without any delayed character-by-character replay."
   // The virtualizer retains the last row even while detached. Put the target beyond its old range and before
   // the retained tail, so this also covers a part whose PacedMarkdown has never mounted before returning.
+
   const targetOrdinal = 20
+
   const parts = Array.from({ length: 24 }, (_, index) =>
     index + 1 === targetOrdinal ? completed : `Background answer section ${index + 1}.`,
   )
+
   const assistant = {
     id: assistantID,
     type: "assistant" as const,
@@ -499,11 +525,13 @@ test("shows a new answer completed in an inactive cached tab without replaying i
     time: { created: 2 },
     content: [{ type: "text" as const, text: prefix }],
   }
-  const history: Record<string, SessionMessageInfo[]> = {
-    [fixture.sourceID]: [...placeholderHistory(fixture.sourceID).items, assistant],
-    [fixture.targetID]: placeholderHistory(fixture.targetID).items,
-  }
-  const mock = await openTabs(page, { pageMessages: (id) => ({ items: history[id] ?? [] }) })
+
+  const history = new Map<string, SessionMessageInfo[]>([
+    [fixture.sourceID, [...placeholderHistory(fixture.sourceID).items, assistant]],
+    [fixture.targetID, placeholderHistory(fixture.targetID).items],
+  ])
+
+  const mock = await openTabs(page, { pageMessages: (id) => ({ items: history.get(id) ?? [] }) })
   await page.goto(sessionHref(fixture.sourceID))
   await expect(page.getByText(prefix, { exact: true })).toBeVisible()
   const original = await page.locator("[data-timeline-virtual-content]").elementHandle()
@@ -511,20 +539,22 @@ test("shows a new answer completed in an inactive cached tab without replaying i
   await expect(page.getByText(`History for ${fixture.targetID}`, { exact: true })).toBeVisible()
   expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
 
-  history[fixture.sourceID] = [
+  history.set(fixture.sourceID, [
     ...placeholderHistory(fixture.sourceID).items,
     {
       ...assistant,
       time: { created: 2, completed: 100 },
       content: [...assistant.content, ...parts.map((text) => ({ type: "text" as const, text }))],
     },
-  ]
+  ])
+
   const event = (seq: number) => ({
     id: `evt_cached_completion_${seq}`,
     created: seq + 3,
     location: { directory: fixture.directory },
     durable: { aggregateID: fixture.sourceID, seq, version: 1 as const },
   })
+
   const events: OpenCodeEvent[] = parts.flatMap((text, index) => [
     {
       ...event(index * 2),
@@ -537,6 +567,7 @@ test("shows a new answer completed in an inactive cached tab without replaying i
       data: { sessionID: fixture.sourceID, assistantMessageID: assistantID, ordinal: index + 1, text },
     },
   ])
+
   await mock.push([
     ...events,
     {
@@ -565,13 +596,17 @@ test("shows a new answer completed in an inactive cached tab without replaying i
 
   const paint = await page.evaluateHandle((id) => {
     let frame: number | undefined
-    const state = {
-      text: undefined as string | undefined,
+
+    type FirstPaint = { text?: string; stop(): void }
+
+    const state: FirstPaint = {
       stop() {
         observer.disconnect()
+
         if (frame !== undefined) cancelAnimationFrame(frame)
       },
     }
+
     const observer = new MutationObserver(() => {
       if (frame !== undefined || state.text !== undefined) return
       frame = requestAnimationFrame(() => {
@@ -580,9 +615,11 @@ test("shows a new answer completed in an inactive cached tab without replaying i
         const markdown = part?.querySelector<HTMLElement>("[data-component=markdown][data-markdown-ready]")
         const row = part?.closest<HTMLElement>("[data-timeline-key]")
         const viewport = row?.closest<HTMLElement>(".scroll-view__viewport")
+
         if (!markdown || !row || !viewport || !row.checkVisibility({ checkVisibilityCSS: true })) return
         const box = row.getBoundingClientRect()
         const view = viewport.getBoundingClientRect()
+
         if (
           box.bottom <= view.top ||
           box.top >= view.bottom - parseFloat(getComputedStyle(viewport).scrollPaddingBottom)
@@ -592,19 +629,22 @@ test("shows a new answer completed in an inactive cached tab without replaying i
         state.stop()
       })
     })
+
     observer.observe(document.documentElement, {
       subtree: true,
       childList: true,
       characterData: true,
       attributes: true,
     })
+
     return state
   }, partID)
+
   try {
     await tab(page, fixture.sourceID).click()
     await expect.poll(() => paint.evaluate((state) => state.text)).toBeDefined()
     expect(await paint.evaluate((state) => state.text)).toBe(completed)
-    expect(await original!.evaluate((element) => element.isConnected)).toBe(true)
+    await expect.poll(() => original!.evaluate((element) => element.isConnected)).toBe(true)
     await expect(page.locator(`[data-timeline-part-id="${partID}"]`)).toContainText(completed)
   } finally {
     await paint.evaluate((state) => state.stop())

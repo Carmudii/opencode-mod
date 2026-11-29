@@ -3,7 +3,7 @@ import { createSignal, onCleanup, untrack } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useGlobal } from "@/runtime/server/runtime"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "./export"
 import {
   createSessionExportState,
@@ -17,7 +17,6 @@ import {
 /** Runs session exports for its owner's lifetime; leaving the owner aborts the fetches still paging. */
 export function createSessionExporter() {
   const global = useGlobal()
-  const showToast = useToast()
   const language = useLanguage()
   const platform = usePlatform()
   const [exportState, setExportState] = createSignal(createSessionExportState())

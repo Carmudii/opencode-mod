@@ -12,9 +12,11 @@ export function autoBackgroundCandidates(messages: readonly SessionMessageInfo[]
     // Progress precedes registration of the blocking job. A late spawn gets a
     // fresh bounded attempt window; reconnects may have no ephemeral metadata.
     const job = part.state.metadata[name === "shell" ? "shellID" : "sessionID"]
-    return [{
-      key: `${current.id}:${part.id}:${typeof job === "string" ? job : ""}`,
-      started: part.time.ran ?? part.time.created,
-    }]
+    return [
+      {
+        key: `${current.id}:${part.id}:${typeof job === "string" ? job : ""}`,
+        started: part.time.ran ?? part.time.created,
+      },
+    ]
   })
 }

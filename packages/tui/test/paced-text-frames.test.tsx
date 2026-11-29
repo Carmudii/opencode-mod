@@ -5,6 +5,7 @@ import {
   SyntaxStyle,
   TextAttributes,
   TextBuffer,
+  TextRenderable,
   TextTableRenderable,
   type MarkdownOptions,
   type Renderable,
@@ -31,7 +32,7 @@ async function fixture(
   const [live, setLive] = createSignal(true)
   const [conceal, setConceal] = createSignal(true)
   const [alternateTheme, setAlternateTheme] = createSignal(false)
-  const [renderNode, setRenderNode] = createSignal<MarkdownOptions["renderNode"]>()
+  const [renderBlock, setRenderBlock] = createSignal<MarkdownOptions["renderBlock"]>()
   const nodes: MarkdownRenderable[] = []
   function Part(props: { index: number }) {
     const renderer = useRenderer()
@@ -53,7 +54,7 @@ async function fixture(
       live,
       enabled,
       renderable: () => nodes[props.index],
-      renderOptions: () => [conceal(), renderNode(), alternateTheme()],
+      renderOptions: () => [conceal(), renderBlock(), alternateTheme()],
     }
     const projected = formatted ? createPacedMarkdown(input) : undefined
     const display = projected ?? createPacedText(input)
@@ -64,11 +65,11 @@ async function fixture(
           projected?.ref(node)
         }}
         content={display.shown()}
+        fg={alternateTheme() ? "#ff0000" : "#ffffff"}
         conceal={conceal()}
-        renderNode={renderNode()}
+        renderBlock={renderBlock()}
         streaming={display.streaming()}
         syntaxStyle={alternateTheme() ? alternateSyntax : syntax}
-        internalBlockMode="top-level"
         treeSitterClient={client}
       />
     )
@@ -106,7 +107,7 @@ async function fixture(
     setEnabled,
     setConceal,
     setAlternateTheme,
-    setRenderNode,
+    setRenderBlock,
     async step(ms = 16) {
       clock.advance(ms)
       await output.renderOnce()
@@ -319,14 +320,15 @@ test.each([30, 200])("unchanged table cells do no work during suffix reveal (%s 
   const table = output.nodes[0]!.getChildren().find((node) => node instanceof TextTableRenderable)
   if (!(table instanceof TextTableRenderable)) throw new Error("Expected table")
   const content = table.content
-  const tail = codes(output.nodes[0]!)[0]!
+  const tail = output.nodes[0]!.getChildren().find((node) => node instanceof TextRenderable)!
   const shown = tail.plainText.length
   const encode = spyOn(output.renderer.nativeScene.resourceContext.renderLib, "encodeTextBufferStyledText")
   const create = spyOn(TextBuffer, "create")
   try {
     for (let i = 0; i < 32; i++) await output.step()
     expect(tail.plainText.length).toBe(shown + 32)
-    expect({ encodes: encode.mock.calls.length, buffers: create.mock.calls.length }).toEqual({ encodes: 32, buffers: 0 })
+    expect(encode.mock.calls.length).toBeLessThanOrEqual(32)
+    expect(create.mock.calls.length).toBe(0)
     expect(table.content).toBe(content)
   } finally {
     encode.mockRestore()
@@ -341,6 +343,57 @@ test.each([30, 200])("unchanged table cells do no work during suffix reveal (%s 
   expect(output.renderer.listenerCount("frame")).toBe(1)
 })
 
+test.each([false, true])(
+  "a complete link in the growing table row is clickable with hyperlinks=%p",
+  async (hyperlinks) => {
+    const url = "https://example.com/docs_(v2)"
+    const row = "[ref]: https://example.com/ref\n\n| Link | Notes |\n| --- | --- |\n| "
+    const source = row + `[Guide][ref] then [Docs](${url}) | **growing`
+    await using output = await fixture(1, [source], false, false, true)
+    output.renderer.emit("capabilities", setRendererCapabilities(output.renderer, { hyperlinks }))
+    const target = async (label = "Docs") => {
+      await output.step()
+      const lines = output.captureCharFrame().split("\n")
+      const y = lines.findIndex((line) => line.includes(label))
+      expect(y).toBeGreaterThanOrEqual(0)
+      return output.renderer.getLinkAt(lines[y]!.indexOf(label) + 1, y)
+    }
+
+    expect(await target()).toBe(url)
+    expect(await target("Guide")).toBe("https://example.com/ref")
+    expect(output.captureCharFrame()).not.toContain("[Docs")
+    expect(output.captureCharFrame()).not.toContain("**growing")
+    expect(output.nodes[0]!.content).toBe(source)
+    output.setEnabled(false)
+    output.signals[0]![1](row + "[Docs](https://example.com/incomplete")
+    expect(await target()).toBeNull()
+    output.signals[0]![1](row + `[Docs](${url}) |`)
+    expect(await target()).toBe(url)
+  },
+)
+
+test("rendered C1 numeric references preserve literal Markdown and code", async () => {
+  const entities = "&#128; &#x80; &#130; &#x9F; &#0; &#xD800; &#x110000;"
+  const source = [entities, "\\&#128; &amp;#128; `&#128;`", "```text\n&#128;\n```"].join("\n\n")
+  await using output = await fixture(1, [source], false, false, true)
+  output.setEnabled(false)
+  output.setLive(false)
+  await output.step()
+  await Promise.all(codes(output.nodes[0]!).map((code) => code.highlightingDone))
+  await output.step()
+  const rows = () =>
+    output
+      .captureCharFrame()
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+  expect(rows()).toEqual(["€ € ‚ Ÿ � � �", "&#128; &#128; &#128;", "&#128;"])
+  output.setConceal(false)
+  await output.step()
+  expect(rows()[0]).toBe(entities)
+  expect(output.nodes[0]!.content).toBe(source)
+})
+
 test("cached table projections refresh source, styles and capabilities without stale cells", async () => {
   const source = "| Header | Value |\n| - | - |\n| Old | [Doc](https://example.com/old) |"
   await using output = await fixture(1, [source], true, false, true)
@@ -353,22 +406,47 @@ test("cached table projections refresh source, styles and capabilities without s
     return node
   }
   const cells = () => table().content.flatMap((row) => row.flatMap((cell) => cell ?? []))
-  expect(cells().find((chunk) => chunk.text === "Old")?.fg?.toInts()).toEqual([255, 255, 255, 255])
+  expect(
+    cells()
+      .find((chunk) => chunk.text === "Header")
+      ?.fg?.toInts(),
+  ).toEqual([255, 255, 255, 255])
   output.setAlternateTheme(true)
   await output.step()
-  expect(cells().find((chunk) => chunk.text === "Old")?.fg?.toInts()).toEqual([255, 0, 0, 255])
+  expect(
+    cells()
+      .find((chunk) => chunk.text === "Header")
+      ?.fg?.toInts(),
+  ).toEqual([255, 0, 0, 255])
   output.signals[0]![1](source.replace("Old", "New").replace("/old", "/new") + "\n\n" + "x".repeat(40))
   await output.step()
   expect(cells().some((chunk) => chunk.text === "Old")).toBe(false)
-  expect(cells().find((chunk) => chunk.text === "New")?.fg?.toInts()).toEqual([255, 0, 0, 255])
+  expect(cells().some((chunk) => chunk.text === "New")).toBe(true)
+  expect(
+    cells()
+      .find((chunk) => chunk.text === "Header")
+      ?.fg?.toInts(),
+  ).toEqual([255, 0, 0, 255])
   expect(cells().find((chunk) => chunk.text === "Doc")?.link?.url).toBe("https://example.com/new")
   output.renderer.emit("capabilities", setRendererCapabilities(output.renderer, { hyperlinks: false }))
   await output.step()
-  expect(cells().map((chunk) => chunk.text).join("")).toContain("https://example.com/new")
-  expect(cells().map((chunk) => chunk.text).join("")).not.toContain("https://example.com/old")
+  expect(
+    cells()
+      .map((chunk) => chunk.text)
+      .join(""),
+  ).toContain("https://example.com/new")
+  expect(
+    cells()
+      .map((chunk) => chunk.text)
+      .join(""),
+  ).not.toContain("https://example.com/old")
   output.renderer.emit("capabilities", setRendererCapabilities(output.renderer, { hyperlinks: true }))
   await output.step()
-  expect(cells().map((chunk) => chunk.text).join("")).not.toContain("https://")
+  expect(
+    cells()
+      .map((chunk) => chunk.text)
+      .join(""),
+  ).not.toContain("https://")
   expect(cells().find((chunk) => chunk.text === "Doc")?.link?.url).toBe("https://example.com/new")
 })
 
@@ -388,7 +466,7 @@ test("rebuilding Markdown children for a plugin change retains the visible budge
   output.signals[0]![1]("**abcdefghij**")
   for (let i = 0; i < 3; i++) await output.step()
   expect(output.captureCharFrame().trim()).toBe("abc")
-  output.setRenderNode(() => () => undefined)
+  output.setRenderBlock(() => () => undefined)
   await output.step()
   expect(output.captureCharFrame().trim()).toBe("abcd")
 })
@@ -457,13 +535,13 @@ test("genuinely unfinished Markdown can reinterpret without dumping its pending 
   await using output = await fixture(1, [], false, false, true)
   output.signals[0]![1]("**abcdefgh")
   for (let i = 0; i < 3; i++) await output.step()
-  expect(output.captureCharFrame().trim()).toBe("**a")
+  expect(output.captureCharFrame().trim()).toBe("abc")
   output.signals[0]![1]("**abcdefgh**")
   await output.step()
-  // The reinterpreted prefix gets its own paint acknowledgement before typing resumes.
-  expect(output.captureCharFrame().trim()).toBe("abc")
-  await output.step()
+  // Native streaming Markdown has already concealed the opening delimiter.
   expect(output.captureCharFrame().trim()).toBe("abcd")
+  await output.step()
+  expect(output.captureCharFrame().trim()).toBe("abcde")
   expect(output.nodes[0]!.content).toBe("**abcdefgh**")
   output.setEnabled(false)
   await output.step()

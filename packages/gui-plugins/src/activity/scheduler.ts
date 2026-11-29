@@ -6,7 +6,7 @@ export function backgroundDelay(value: number) {
 }
 
 export function backgroundCandidates(messages: readonly SessionMessageInfo[]) {
-  const current = messages.findLast((message) => message.type === "assistant" && !message.time.completed)
+  const current = messages.findLast((message) => message.type === "assistant" && message.time.completed === undefined)
 
   if (current?.type !== "assistant") return []
 
@@ -71,24 +71,22 @@ export function createBackgroundScheduler(input: { background(): Promise<void>; 
       candidate.attempts++
       candidate.next = Infinity
     })
-    await input.background().then(
-      () => {
-        if (state.disposed) return
 
-        ready.forEach(([key, candidate]) => {
-          if (candidates.get(key) !== candidate) return
+    try {
+      await input.background()
+      ready.forEach(([key, candidate]) => {
+        if (candidates.get(key) !== candidate) return
 
-          const retry = [250, 750, 1500][candidate.attempts - 1]
+        const retry = [250, 750, 1500][candidate.attempts - 1]
 
-          if (retry !== undefined) candidate.next = Date.now() + retry
-        })
-      },
-      () => {
-        if (!state.disposed) input.onError()
-      },
-    )
-    state.pending = false
-    schedule()
+        if (retry !== undefined) candidate.next = Date.now() + retry
+      })
+    } catch {
+      if (!state.disposed) input.onError()
+    } finally {
+      state.pending = false
+      schedule()
+    }
   }
 
   return {

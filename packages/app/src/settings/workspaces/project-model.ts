@@ -3,7 +3,7 @@ import { useServer } from "@/runtime/server/current"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { LocalProject } from "@/shell/state/layout"
 import { ServerConnection } from "@/runtime/server/registry"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import {
   createProjectSettingsState,
   PROJECT_SAVE_TIMEOUT_MS,
@@ -18,7 +18,6 @@ import {
 
 export function createEditProjectModel(props: { project: LocalProject; server: ServerConnection.Any }) {
   const language = useLanguage()
-  const showToast = useToast()
   const serverCtx = useServer().ctx
 
   const snapshot = () => ({

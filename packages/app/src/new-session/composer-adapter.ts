@@ -3,7 +3,7 @@ import { base64Encode } from "@opencode/util/encode"
 import { Session } from "@opencode/schema/session"
 import { createMemo, createSignal, onCleanup, startTransition, untrack } from "solid-js"
 import type { ComposerSession, NewSessionComposerAdapter } from "@/composer/adapter"
-import { tabComposerModel, useComposerState } from "@/composer/persistence"
+import { useComposerState } from "@/composer/persistence"
 import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
 import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -12,7 +12,7 @@ import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { useTabs } from "@/shell/tabs/tabs"
 import { createWorktree } from "@/workspaces/create"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import type { DraftMcpControls } from "./mcp"
 import {
   createNewSessionStartState,
@@ -92,14 +92,8 @@ export function createNewSessionComposerAdapter(props: {
   const serverSDK = useServerSDK()
   const tabs = useTabs()
   const language = useLanguage()
-  const showToast = useToast()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
-  const [registered, register] = tabComposerModel(tabs, tabs.draft(props.draftID))
-  register(model)
-  onCleanup(() => {
-    if (registered() === model) register(undefined)
-  })
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",

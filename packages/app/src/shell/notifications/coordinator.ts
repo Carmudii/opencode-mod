@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js"
+import { onCleanup, untrack } from "solid-js"
 import { Predicate } from "effect"
 import { INITIAL_FOCUS_LOCK_STATE, transitionFocusLock, type FocusLockEvent } from "./focus-lock-machine"
 
@@ -8,7 +8,7 @@ const DELIVERY_LOCK = "opencode:notification-delivery"
 
 const MAX_CLAIMED = 500
 
-export function createNotificationCoordinator(options: { temporary?: boolean } = {}) {
+export function createNotificationCoordinator() {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks
 
   const claimed = new Set<string>()
@@ -66,7 +66,7 @@ export function createNotificationCoordinator(options: { temporary?: boolean } =
     const key = `${kind}:${eventID}`
 
     const execute = async () => {
-      if (!claim(kind, key, claimed, options.temporary)) return
+      if (!claim(kind, key, claimed)) return
       await run()
     }
 
@@ -75,6 +75,44 @@ export function createNotificationCoordinator(options: { temporary?: boolean } =
   }
 
   return {
+    tip(show: () => () => void) {
+      const lifetime = new AbortController()
+
+      const closed = new Promise<void>((resolve) =>
+        lifetime.signal.addEventListener("abort", () => resolve(), { once: true }),
+      )
+
+      let hide: VoidFunction | undefined
+
+      const open = () => {
+        if (hide || lifetime.signal.aborted || !document.hasFocus() || document.hidden) return
+        hide = untrack(show)
+
+        return closed
+      }
+
+      const focus = () => {
+        if (!locks) return void open()
+        void locks
+          .request("opencode:tip", { ifAvailable: true }, (lock) => (lock ? open() : undefined))
+          .catch(() => undefined)
+      }
+
+      // Plain HTTP has no Web Locks. Only its focused window keeps a toast mounted.
+      const blur = () => {
+        if (locks) return
+        hide?.()
+        hide = undefined
+      }
+
+      window.addEventListener("focus", focus, { signal: lifetime.signal })
+      window.addEventListener("blur", blur, { signal: lifetime.signal })
+      onCleanup(() => {
+        lifetime.abort()
+        hide?.()
+      })
+      focus()
+    },
     sound<T>(eventID: string, run: () => Promise<T> | void) {
       return once("sound", eventID, run)
     },
@@ -95,10 +133,10 @@ export function createNotificationCoordinator(options: { temporary?: boolean } =
   }
 }
 
-function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>, temporary = false) {
+function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>) {
   if (claimed.has(eventID)) return false
 
-  if (!temporary && typeof localStorage !== "undefined") {
+  if (typeof localStorage !== "undefined") {
     try {
       const storageKey = `opencode:notification-${kind}`
       const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]")

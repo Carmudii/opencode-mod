@@ -1,347 +1,8 @@
-import { expect, test, type Locator, type Page } from "@playwright/test"
-import { fileDiff, openSession } from "../utils/workspace"
-import { openReviewLauncher } from "../utils/side-panel"
-import { base64Encode } from "@opencode/util/encode"
-
-import { tabKey } from "../utils/app"
-import { selectSession } from "../utils/session-navigation"
+import { expect, test, type Page } from "@playwright/test"
+import { fileDiff, fileNode, openSession } from "../utils/workspace"
+import { openFileLauncher, openReviewLauncher, storedStrips } from "../utils/side-panel"
 import { expectSessionTitle } from "../utils/waits"
-
-test("review and terminal follow the session tab and stay mounted", async ({ page }) => {
-  // Leave room for the chat navigation and split review minimum without clamping either stored chat width.
-  await page.setViewportSize({ width: 1800, height: 900 })
-  const a = { id: "ses_side_a", title: "Alpha session" }
-  const b = { id: "ses_side_b", title: "Beta session" }
-
-  const { directory, persistentPty: pty } = await openSession(page, {
-    name: "SidePanels",
-    sessions: [a, b],
-    persistentPty: {},
-    vcsDiff: Array.from({ length: 2_740 }, (_, index) =>
-      fileDiff(`src/generated-${String(index).padStart(4, "0")}.ts`),
-    ),
-    seed: {
-      panes: { [a.id]: { sessionWidth: 580, terminalHeight: 300 }, [b.id]: { sessionWidth: 520, terminalHeight: 180 } },
-      settings: { general: { terminalPlacement: "bottom" } },
-    },
-  })
-
-  const chat = page.locator('[data-slot="session-chat-panel"]')
-  const review = page.locator('#review-panel [data-component="session-review-v2"]')
-  const terminal = page.locator('[data-component="terminal"]')
-  const terminalPanel = page.locator('[data-component="terminal-panel"]')
-
-  const switchSession = async (session: { id: string; title: string }) => {
-    await selectSession(page, session)
-    await expectSessionTitle(page, session.title)
-  }
-
-  const transition = () => chat.evaluate((element) => getComputedStyle(element).transitionDuration)
-  await page.getByRole("button", { name: "Toggle review" }).click()
-  await expect.poll(transition).not.toBe("0s")
-  await page.keyboard.press("Control+Backquote")
-  await expect(review).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expect(terminalPanel).toHaveAttribute("data-size-animated", "true")
-  await expect(chat).toHaveCSS("width", "580px")
-  await expect(terminalPanel).toHaveCSS("height", "300px")
-  await expect(page.locator("#session-side-panel-review-tab")).toHaveText("Files Changed 2740")
-  await expect.poll(() => pty.sockets.length).toBe(1)
-  await mark(review)
-  await mark(terminal)
-
-  await switchSession(b)
-  await expect(review).toBeHidden()
-  await expect(terminal).toBeHidden()
-  await expect(terminalPanel).toHaveAttribute("data-size-animated", "false")
-  await expect.poll(transition).toBe("0s")
-  await expectMarked(review)
-  await expectMarked(terminal)
-  await page.getByRole("button", { name: "Toggle review" }).click()
-  await page.keyboard.press("Control+Backquote")
-  await expect(review).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expect(chat).toHaveCSS("width", "520px")
-  await expect(terminalPanel).toHaveCSS("height", "180px")
-
-  await switchSession(a)
-  await expect(review).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expect(chat).toHaveCSS("width", "580px")
-  await expect(terminalPanel).toHaveCSS("height", "300px")
-  await expectMarked(review)
-  await expectMarked(terminal)
-  expect(pty.sockets).toHaveLength(1)
-  expect(pty.created[0]?.cwd).toBe(directory)
-  expect(pty.sockets[0]!.url.searchParams.get("ticket")).toBe(pty.tokens[0]?.ticket)
-  expect(pty.tokens[0]?.headers["x-opencode-ticket"]).toBe("1")
-
-  await expect
-    .poll(() =>
-      page.evaluate(
-        (key) => JSON.parse(localStorage.getItem("opencode.window.browser.dat:tabs.panes") ?? "{}")[key]?.review,
-        tabKey(a.id),
-      ),
-    )
-    .toBe(true)
-  await page.reload()
-  await expectSessionTitle(page, a.title)
-  await expect(review).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expect(chat).toHaveCSS("width", "580px")
-  await expect(terminalPanel).toHaveCSS("height", "300px")
-
-  const tree = page.locator('#review-panel [data-component="file-tree-v2"]')
-  await expect(tree.getByRole("button", { name: "generated-0000.ts" })).toBeVisible()
-  expect(await tree.locator('[data-slot="file-tree-v2-row"]').count()).toBeLessThanOrEqual(60)
-  const viewport = page.locator('#review-panel [data-slot="session-review-v2-sidebar-tree"] .scroll-view__viewport')
-  await viewport.hover()
-  await page.mouse.wheel(0, 100_000)
-  await expect(tree.getByRole("button", { name: "generated-2739.ts" })).toBeVisible()
-})
-
-test("terminal stacks under review by default and spans the bottom when configured", async ({ page }) => {
-  await page.setViewportSize({ width: 1400, height: 900 })
-
-  // A large nested branch diff; its first file is the sentinel that proves the virtualized tree stays mounted.
-  const diffs = [
-    fileDiff(".github/actions/setup-bun/action.yml", { additions: 7 }),
-    ...Array.from({ length: 2_739 }, (_, index) =>
-      fileDiff(
-        `src/branch/d${String(Math.floor(index / 100)).padStart(5, "0")}/generated-${String(index).padStart(4, "0")}.ts`,
-        { additions: 100, loaded: false },
-      ),
-    ),
-  ]
-
-  const { session } = await openSession(page, { name: "SideStack", persistentPty: {}, vcsDiff: diffs })
-  const toggle = page.getByRole("button", { name: "Toggle review" })
-  const reviewPanel = page.locator("#review-panel")
-  const terminalPanel = page.locator("#terminal-panel")
-  const review = page.locator('[data-component="session-review-v2"]')
-  const terminal = page.locator('[data-component="terminal"]')
-
-  await toggle.click()
-  await expect(reviewPanel).toBeVisible()
-  await expectTreeSentinel(page)
-
-  for (const direction of ["ltr", "rtl"] as const) {
-    await page.evaluate((direction) => (document.documentElement.dir = direction), direction)
-    await expect.poll(() => sideContentOffset(page, direction)).toBeLessThanOrEqual(1)
-  }
-
-  await page.evaluate(() => (document.documentElement.dir = "ltr"))
-
-  await page.keyboard.press("Control+Backquote")
-  await expect(terminalPanel).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expect
-    .poll(async () => {
-      const top = (await reviewPanel.boundingBox())!
-      const bottom = (await terminalPanel.boundingBox())!
-      const gap = bottom.y - top.y - top.height
-
-      return (
-        Math.abs(top.x - bottom.x) <= 1 &&
-        Math.abs(top.x + top.width - bottom.x - bottom.width) <= 1 &&
-        gap >= 7 &&
-        gap <= 9
-      )
-    })
-    .toBe(true)
-  await expectTreeSentinel(page)
-  await mark(review)
-  await mark(terminal)
-
-  // Closing review mid-motion: the terminal grows upward with its bottom fixed and its content top-anchored.
-  const stacked = await stackGeometry(page)
-  await holdTransitions(page)
-  await toggle.click()
-  const closing = await stackGeometry(page, 0.5)
-  await releaseTransitions(page)
-  await expect(reviewPanel).toBeHidden()
-  await expect(terminalPanel).toBeVisible()
-  const alone = await stackGeometry(page)
-  expect(closing.moving).toEqual(expect.arrayContaining(["session-side-region", "session-side-terminal-region"]))
-  expect(closing.terminalRegion).toBeGreaterThan(stacked.terminalRegion + 1)
-  expect(closing.terminalRegion).toBeLessThan(alone.terminalRegion - 1)
-  expect(Math.abs(closing.terminalBottom - stacked.terminalBottom)).toBeLessThanOrEqual(1)
-  expect(closing.anchor).toBeLessThanOrEqual(8)
-  expect(closing.terminalGap).toBeLessThanOrEqual(1)
-  expect(closing.reviewOverlap).toBeLessThanOrEqual(1)
-
-  await toggle.click()
-  await expect(reviewPanel).toBeVisible()
-  await expectMarked(review)
-  await expectTreeSentinel(page)
-
-  // Panels restored by a reload skip their entrance animation, and must still move together when the terminal hides.
-  await expect
-    .poll(() =>
-      page.evaluate(
-        (key) => JSON.parse(localStorage.getItem("opencode.window.browser.dat:tabs.panes") ?? "{}")[key],
-        tabKey(session.id),
-      ),
-    )
-    .toMatchObject({ review: true, terminal: true })
-  await page.reload()
-  await expect(reviewPanel).toBeVisible()
-  await expect(terminal).toBeVisible()
-  await expectTreeSentinel(page)
-  await mark(terminal)
-
-  // Hiding the terminal mid-motion: both surfaces fill their regions, the review never runs under the gap, and the
-  // clipped terminal keeps its size.
-  const open = await stackGeometry(page)
-  await holdTransitions(page)
-  await page.keyboard.press("Control+Backquote")
-  const hiding = await stackGeometry(page, 0.5)
-  await releaseTransitions(page)
-  await expect(terminalPanel).toBeHidden()
-  expect(hiding.moving).toEqual(expect.arrayContaining(["session-side-region", "session-side-terminal-region"]))
-  expect(hiding.terminalRegion).toBeLessThan(open.terminalRegion - 1)
-  expect(hiding.terminalRegion).toBeGreaterThan(1)
-  expect(hiding.reviewGap).toBeLessThanOrEqual(1)
-  expect(hiding.reviewOverlap).toBeLessThanOrEqual(1)
-  expect(hiding.terminalGap).toBeLessThanOrEqual(1)
-  expect(Math.abs(hiding.content.width - open.content.width)).toBeLessThanOrEqual(1)
-  expect(Math.abs(hiding.content.height - open.content.height)).toBeLessThanOrEqual(1)
-  await expect(page.locator('[data-slot="side-terminal-panel-clip"]')).toHaveCSS("overflow", "clip")
-  await expectMarked(terminal)
-  await page.setViewportSize({ width: 1200, height: 700 })
-  await page.keyboard.press("Control+Backquote")
-  await expect(terminal).toBeVisible()
-  await expectMarked(terminal)
-  await expectTreeSentinel(page)
-  expect(await page.evaluate(() => window.scrollX)).toBe(0)
-  await page.keyboard.press("Control+Backquote")
-  await expect(terminalPanel).toBeHidden()
-
-  await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem("settings.v3") ?? "{}")
-    localStorage.setItem(
-      "settings.v3",
-      JSON.stringify({ ...settings, general: { ...settings.general, terminalPlacement: "bottom" } }),
-    )
-  })
-  await page.reload()
-  await expect(reviewPanel).toBeVisible()
-  await page.keyboard.press("Control+Backquote")
-  await expect(terminalPanel).toBeVisible()
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const main = document.querySelector("main")?.getBoundingClientRect()
-        const review = document.querySelector("#review-panel")?.getBoundingClientRect()
-        const terminal = document.querySelector("#terminal-panel")?.getBoundingClientRect()
-        const sidebar = document.querySelector('#review-panel [data-slot="session-review-v2-sidebar"]')
-
-        // The side region appears before its lazy review content after reload.
-        if (!main || !review || !terminal || !sidebar) return false
-        const gap = terminal.top - review.bottom
-
-        // The bottom dock spans the session area beside the persistent chat navigation.
-        return (
-          Math.abs(terminal.left - main.left) <= 9 &&
-          Math.abs(terminal.right - main.right) <= 9 &&
-          gap >= 7 &&
-          gap <= 9 &&
-          sidebar.getBoundingClientRect().width >= 240
-        )
-      }),
-    )
-    .toBe(true)
-  await expectTreeSentinel(page)
-  await page.keyboard.press("Control+Backquote")
-  await expect(terminalPanel).toBeHidden()
-  await expect(terminal).toBeAttached()
-})
-
-for (const direction of ["ltr", "rtl"] as const) {
-  test(`terminal controls stay clear of the review toggle in ${direction}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1000, height: 900 })
-    const { persistentPty: pty } = await openSession(page, { name: "TerminalControls", persistentPty: {} })
-    await page.locator("html").evaluate((element, dir) => element.setAttribute("dir", dir), direction)
-
-    const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
-    await expect(toggle).toHaveAttribute("aria-expanded", "false")
-    await page.keyboard.press("Control+Backquote")
-    const terminal = page.getByRole("region", { name: "Terminal", exact: true })
-    await expect(terminal.getByRole("tab", { name: "Terminal 1", exact: true })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    )
-
-    for (const number of [2, 3, 4]) {
-      await terminal.getByRole("button", { name: "New terminal", exact: true }).click()
-      await expect(terminal.getByRole("tab", { name: `Terminal ${number}`, exact: true })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      )
-    }
-
-    await expect
-      .poll(async () => {
-        const tabs = (await terminal.getByRole("tablist").boundingBox())!
-        const button = (await toggle.boundingBox())!
-
-        return direction === "rtl" ? tabs.x >= button.x + button.width : tabs.x + tabs.width <= button.x
-      })
-      .toBe(true)
-    await expectTerminalControlsAligned(terminal, toggle)
-    await terminal
-      .locator('[data-slot="tabs-trigger-wrapper"][data-value="pty_persistent_4"]')
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .click()
-    await expect(terminal.getByRole("tab")).toHaveText(["Terminal 1", "Terminal 2", "Terminal 3"])
-    expect(pty.removed).toEqual(["pty_persistent_4"])
-    await expect(toggle).toHaveAttribute("aria-expanded", "false")
-
-    // The client names a new terminal with the lowest free number.
-    await terminal.getByRole("button", { name: "New terminal", exact: true }).click()
-    await expect(terminal.getByRole("tab", { name: "Terminal 4", exact: true })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    )
-    await expect(terminal.locator('[data-slot="tabs-trigger-wrapper"][data-value="pty_persistent_5"]')).toHaveCount(1)
-    await expect(toggle).toHaveAttribute("aria-expanded", "false")
-    const position = await toggle.boundingBox()
-    await toggle.click()
-    await expect(toggle).toHaveAttribute("aria-expanded", "true")
-    await expect(page.locator("#review-panel")).toHaveAttribute("aria-hidden", "false")
-    await expect.poll(() => toggle.boundingBox()).toEqual(position)
-    await expect
-      .poll(async () => {
-        const actions = (await page.locator('[data-slot="session-side-panel-actions"]').boundingBox())!
-        const button = (await toggle.boundingBox())!
-
-        return actions.y + actions.height / 2 - (button.y + button.height / 2)
-      })
-      .toBe(0)
-
-    // Toggling the terminal under the review leaves the review header and the toggle in place.
-    const header = async () => {
-      const box = await page.locator('[data-slot="session-side-panel-actions"]').boundingBox()
-
-      return box && { y: box.y, height: box.height }
-    }
-
-    const stacked = await header()
-
-    for (const visible of [false, true]) {
-      await page.keyboard.press("Control+Backquote")
-      await expect(terminal).toBeVisible({ visible })
-      await expect.poll(header).toEqual(stacked)
-      await expect.poll(() => toggle.boundingBox()).toEqual(position)
-    }
-
-    await toggle.press("Enter")
-    await expect(toggle).toHaveAttribute("aria-expanded", "false")
-    await expect(toggle).toBeFocused()
-    await expect.poll(() => toggle.boundingBox()).toEqual(position)
-    await expectTerminalControlsAligned(terminal, toggle)
-  })
-}
+import { base64Encode } from "@opencode/util/encode"
 
 test("review content stays aligned with the side region in both directions", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 })
@@ -561,7 +222,7 @@ test("New tabs stay when a launcher in another one opens a tab, or when the tab 
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
 })
 
-test("tabs in a narrow side strip shrink to keep their close buttons, and a tab's menu closes the others", async ({
+test("tabs in a narrow side strip shrink to keep their close buttons, and a tab's menu closes the others or those to its right", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1000, height: 700 })
@@ -597,16 +258,106 @@ test("tabs in a narrow side strip shrink to keep their close buttons, and a tab'
     expect(box.x + box.width).toBeLessThanOrEqual(end)
   }
 
-  await side.getByRole("tab", { name: "b.md", exact: true }).click({ button: "right" })
+  await side.getByRole("tab", { name: files[1], exact: true }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Close tabs to the right", exact: true }).click()
+  await expect(side.getByRole("tab")).toHaveText(["a.md", files[1]])
+
+  await side.getByRole("tab", { name: "a.md", exact: true }).click({ button: "right" })
   await page.getByRole("menuitem", { name: "Close other tabs", exact: true }).click()
   await expect(side.getByRole("tab")).toHaveCount(1)
-  await expect(side.getByRole("tab", { name: "b.md", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(side.getByRole("tab", { name: "a.md", exact: true })).toHaveAttribute("aria-selected", "true")
 
   // With nothing else to close, the menu offers only the tab itself.
-  await side.getByRole("tab", { name: "b.md", exact: true }).click({ button: "right" })
+  await side.getByRole("tab", { name: "a.md", exact: true }).click({ button: "right" })
   await expect(page.getByRole("menuitem", { name: "Close other tabs", exact: true })).toBeDisabled()
+  await expect(page.getByRole("menuitem", { name: "Close tabs to the right", exact: true })).toBeDisabled()
   await page.getByRole("menuitem", { name: "Close tab", exact: true }).click()
-  await expect(side.getByRole("tab", { name: "b.md", exact: true })).toHaveCount(0)
+  await expect(side.getByRole("tab", { name: "a.md", exact: true })).toHaveCount(0)
+})
+
+test("a reopened side tab returns to where it closed", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "C:/OpenCode/ReopenPlace"
+  const key = `local\u0000${base64Encode(directory)}/ses_reopenplace`
+  const files = ["a.md", "b.md", "c.md"]
+
+  await openSession(page, {
+    name: "ReopenPlace",
+    fileList: () => [],
+    fileContent: (path) => ({ type: "text", content: `contents:${path}` }),
+    seed: {
+      panes: { ses_reopenplace: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: { [key]: { all: files.map((file) => `file://${file}`), active: "file://b.md" } },
+        },
+      },
+    },
+  })
+
+  const side = page.locator('[data-pane-content="side"]')
+  await expect(side.getByRole("tab", { name: "b.md", exact: true })).toHaveAttribute("aria-selected", "true")
+
+  await page.getByRole("textbox", { name: "Prompt", exact: true }).click()
+  await page.keyboard.press("ControlOrMeta+w")
+  await expect(side.getByRole("tab")).toHaveText(["a.md", "c.md"])
+
+  await page.keyboard.press("ControlOrMeta+Shift+t")
+  await expect(side.getByRole("tab")).toHaveText(["a.md", "b.md", "c.md"])
+  await expect(side.getByRole("tab", { name: "b.md", exact: true })).toHaveAttribute("aria-selected", "true")
+})
+
+// The layout stores the side tabs of 50 sessions. It ranked them only by when each was last on screen in this run, so
+// after a restart, or once enough other sessions were used, it forgot a session that was still open in a shell tab:
+// its file, review, terminal and browser tabs were gone when the person switched back to it.
+test("a session open in a shell tab keeps its side tabs when the layout forgets old sessions, at startup and after a scroll", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "C:/OpenCode/KeepOpenStrip"
+  const key = (session: string) => `local\u0000${base64Encode(directory)}/${session}`
+  // Fifty-one sessions whose shell tabs are closed, oldest first, then the one open in a background shell tab.
+  const closed = Array.from({ length: 51 }, (_, index) => key(`ses_closed_${String(index).padStart(2, "0")}`))
+  const strip = { all: ["file://notes.md"], active: "file://notes.md" }
+
+  await openSession(page, {
+    name: "KeepOpenStrip",
+    sessions: [
+      { id: "ses_onscreen", title: "On screen" },
+      { id: "ses_background", title: "In the background" },
+    ],
+    fileList: () => [fileNode(directory, "long.txt")],
+    fileContent: (path) => ({ type: "text", content: path === "long.txt" ? Array.from({ length: 400 }, (_, index) => `line ${index + 1}`).join("\n") : `contents:${path}` }),
+    seed: {
+      panes: { ses_background: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: Object.fromEntries([...closed.map((item) => [item, strip]), [key("ses_background"), strip]]),
+        },
+      },
+    },
+  })
+
+  // Startup: 52 stored strips. The two oldest closed sessions go; the open one, stored last and not used yet, stays.
+  await expect.poll(() => storedStrips(page)).toEqual([...closed.slice(2), key("ses_background")])
+
+  // The person opens a file in the session on screen and scrolls it, which stores a 51st session and prunes again.
+  const panel = page.locator("#review-panel")
+  await page.getByRole("button", { name: "Toggle review" }).click()
+  await openFileLauncher(panel)
+  await panel.getByRole("treeitem", { name: "long.txt" }).click()
+  await expect(panel.getByRole("tab", { name: "long.txt", exact: true })).toHaveAttribute("aria-selected", "true")
+  const code = panel.locator("[data-scrollable]", { has: page.locator('[data-component="file"]') })
+  await expect.poll(() => code.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+  await code.hover()
+  await page.mouse.wheel(0, 2_000)
+  await expect.poll(() => storedStrips(page)).toEqual([...closed.slice(3), key("ses_background"), key("ses_onscreen")])
+
+  // Its side tab is there when the person switches to it.
+  await page.locator("[data-titlebar-tab-slot]", { hasText: "In the background" }).click()
+  await expectSessionTitle(page, "In the background")
+  await expect(panel.getByRole("tab", { name: "notes.md", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByText("contents:notes.md", { exact: true })).toBeVisible()
 })
 
 async function expectTreeSentinel(page: Page) {
@@ -691,119 +442,83 @@ test("the new tab view lists recently closed tabs, expands to the rest, and keep
   await expect(recent).not.toContainText("README.md")
 })
 
-// A DOM mark survives only while the same node stays mounted.
-function mark(locator: Locator) {
-  return locator.evaluate((element) => element.setAttribute("data-e2e-mounted", "original"))
-}
+test("Mod+F finds in Markdown and HTML previews with the code view's find bar", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "C:/OpenCode/PreviewFind"
+  const key = `local\u0000${base64Encode(directory)}/ses_previewfind`
 
-function expectMarked(locator: Locator) {
-  return expect(locator).toHaveAttribute("data-e2e-mounted", "original")
-}
+  const files = new Map([
+    ["notes.md", "# Needle notes\n\nOne needle here.\n\nAnother **needle** there."],
+    ["diagram.mmd", "flowchart TD\n  A[First needle] --> B[Last needle]"],
+    [
+      "page.html",
+      "<!-- note -->\n<!doctype html><title>Page</title><p>First needle</p><p style='margin-top:2000px'>Last needle</p>",
+    ],
+  ])
 
-// Pauses each CSS transition as it starts, so a real toggle can be measured mid-motion.
-function holdTransitions(page: Page) {
-  return page.evaluate(() => {
-    // SAFETY: only these two helpers write this optional global, in the declared shape.
-    const host = window as Window & { e2eHold?: { active: boolean } }
-
-    if (!host.e2eHold) {
-      const hold = { active: false }
-      host.e2eHold = hold
-      document.addEventListener("transitionrun", (event) => {
-        if (!hold.active || !(event.target instanceof Element)) return
-        event.target
-          .getAnimations()
-          .filter((item) => item instanceof CSSTransition && item.transitionProperty === event.propertyName)
-          .forEach((item) => item.pause())
-      })
-    }
-
-    host.e2eHold.active = true
+  await openSession(page, {
+    name: "PreviewFind",
+    fileList: () => [],
+    fileContent: (path) => ({ type: "text", content: files.get(path.split("/").at(-1) ?? "") ?? "" }),
+    seed: {
+      panes: { ses_previewfind: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: {
+            [key]: { all: ["file://notes.md", "file://diagram.mmd", "file://page.html"], active: "file://notes.md" },
+          },
+        },
+      },
+    },
   })
-}
 
-function releaseTransitions(page: Page) {
-  return page.evaluate(() => {
-    // SAFETY: `holdTransitions` installed this global, in this shape, before any release.
-    const host = window as Window & { e2eHold?: { active: boolean } }
-    host.e2eHold!.active = false
-    document
-      .getAnimations()
-      .filter((item) => item instanceof CSSTransition && item.playState === "paused")
-      .forEach((item) => item.finish())
-  })
-}
+  const side = page.locator('[data-pane-content="side"]')
+  const find = page.getByRole("textbox", { name: "Find" })
+  const mod = await page.evaluate(() => (/(Mac|iPod|iPhone|iPad)/.test(navigator.platform) ? "Meta" : "Control"))
+  await side.getByText("One needle here.").click()
+  await page.keyboard.press(`${mod}+f`)
+  await expect(find).toBeFocused()
+  await find.fill("needle")
+  await expect(page.getByText("1/3", { exact: true })).toBeVisible()
+  await find.press("Enter")
+  await expect(page.getByText("2/3", { exact: true })).toBeVisible()
+  await find.press("Shift+Enter")
+  await find.press("Shift+Enter")
+  await expect(page.getByText("3/3", { exact: true })).toBeVisible()
+  await find.press("Escape")
+  await expect(find).toHaveCount(0)
 
-// With `progress`, waits for the held region height transitions and seeks every held transition to that point first.
-async function stackGeometry(page: Page, progress?: number) {
-  const held = () =>
-    page.evaluate(() =>
-      document
-        .getAnimations()
-        .filter(
-          (item) =>
-            item instanceof CSSTransition && item.playState === "paused" && item.transitionProperty === "height",
-        )
-        .map((item) => (item.effect instanceof KeyframeEffect ? item.effect.target?.getAttribute("data-slot") : null)),
-    )
+  // A closed side panel keeps its preview mounted out of sight, so Mod+F opens no bar there.
+  const toggle = page.getByRole("button", { name: "Toggle review" })
+  await toggle.click()
+  await expect(side).toBeHidden()
+  await page.keyboard.press(`${mod}+f`)
+  await expect(find).toHaveCount(0)
+  await toggle.click()
 
-  if (progress !== undefined) {
-    await expect.poll(held).toEqual(expect.arrayContaining(["session-side-region", "session-side-terminal-region"]))
-  }
+  // Mermaid keeps its source in a hidden code block; only the drawn labels count.
+  await side.getByRole("tab", { name: "diagram.mmd", exact: true }).click()
+  await side.locator("svg").getByText("First needle").click()
+  await page.keyboard.press(`${mod}+f`)
+  await expect(find).toBeFocused()
+  await find.fill("needle")
+  await expect(page.getByText("1/2", { exact: true })).toBeVisible()
+  await find.press("Escape")
+  await expect(find).toHaveCount(0)
 
-  return page.evaluate((progress) => {
-    const transitions = document
-      .getAnimations()
-      .filter((item): item is CSSTransition => item instanceof CSSTransition && item.playState === "paused")
-
-    const slot = (item: CSSTransition) =>
-      item.effect instanceof KeyframeEffect ? item.effect.target?.getAttribute("data-slot") : null
-
-    const region = transitions.find((item) => slot(item) === "session-side-region")
-
-    if (progress !== undefined) {
-      const time = Number(region!.effect!.getTiming().duration) * progress
-      transitions.forEach((item) => (item.currentTime = time))
-    }
-
-    const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect()
-    const reviewRegion = box('[data-slot="session-side-region"]')!
-    const gap = box('[data-slot="session-side-panel-gap"]')!
-    const terminalRegion = box('[data-slot="session-side-terminal-region"]')!
-    const review = box("#review-panel")
-    const terminal = box("#terminal-panel")!
-    const content = box('[data-slot="terminal-panel-content"]')!
-
-    return {
-      moving: transitions.map(slot),
-      terminalRegion: terminalRegion.height,
-      terminalBottom: terminal.bottom,
-      anchor: Math.abs(terminal.top - content.top),
-      reviewGap: review ? Math.abs(reviewRegion.height - review.height) : 0,
-      // The gap paints over the review region, so any overlap hides the review's bottom corners.
-      reviewOverlap: reviewRegion.bottom - gap.top,
-      terminalGap: Math.abs(terminalRegion.height - terminal.height),
-      content: { width: content.width, height: content.height },
-    }
-  }, progress)
-}
-
-async function expectTerminalControlsAligned(terminal: Locator, toggle: Locator) {
-  await expect
-    .poll(async () => {
-      const centers = await Promise.all(
-        [terminal.getByRole("button", { name: "New terminal", exact: true }), toggle].map((button) =>
-          button.locator("svg").evaluate((svg) => {
-            if (!(svg instanceof SVGGraphicsElement)) return Number.NaN
-            const path = svg.getBBox()
-
-            return new DOMPoint(path.x + path.width / 2, path.y + path.height / 2).matrixTransform(svg.getScreenCTM()!)
-              .y
-          }),
-        ),
-      )
-
-      return centers[0]! - centers[1]!
-    })
-    .toBeCloseTo(0, 1)
-}
+  // The HTML runs in a sandboxed frame; Mod+F pressed inside it still opens the bar.
+  await side.getByRole("tab", { name: "page.html", exact: true }).click()
+  const frame = side.frameLocator('iframe[data-file-find="frame"]')
+  await frame.getByText("First needle").click()
+  // The find script goes after the doctype, even behind a comment, so the page keeps standards mode.
+  expect(await frame.locator("html").evaluate(() => document.compatMode)).toBe("CSS1Compat")
+  await page.keyboard.press(`${mod}+f`)
+  await expect(find).toBeFocused()
+  await find.fill("needle")
+  await expect(page.getByText("1/2", { exact: true })).toBeVisible()
+  await find.press("Enter")
+  await expect(page.getByText("2/2", { exact: true })).toBeVisible()
+  await expect(frame.getByText("Last needle")).toBeInViewport()
+  await find.press("Escape")
+  await expect(find).toHaveCount(0)
+})

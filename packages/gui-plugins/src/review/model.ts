@@ -105,6 +105,8 @@ const selectionFromLines = (range: LineRange): FileSelection => ({
  * The routed session's review: its diffs, selection, and comments. Lives as long as the session screen; `view`
  * returns the screen's routed session, a new object on each switch.
  */
+const sendLabels = { send: "comment.send", steer: "comment.steer", queue: "comment.queue" } as const
+
 export function createReviewModel(input: {
   ctx: SetupContext<typeof Review>
   screen: SessionScreen
@@ -412,11 +414,7 @@ export function createReviewModel(input: {
     (current) =>
       onCleanup(
         current.data.listen(({ details }) => {
-          if (details.type !== "filesystem.changed" || !details.location) return
-          // Workspace events may use the repository root when this session opened in a subdirectory.
-          const root = current.data.location.info({ directory: current.directory })?.project.directory
-
-          if (details.location.directory === current.directory || details.location.directory === root) refresh()
+          if (details.type === "filesystem.changed" && details.location?.directory === current.directory) refresh()
         }),
       ),
     { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },
@@ -573,7 +571,6 @@ export function createReviewModel(input: {
     reviewFolderLabels(folderState(), {
       more: (count) => ctx.t("folder.more", { count }),
       failed: ctx.t("folder.failed"),
-      loading: ctx.t("common.loading"),
     }),
   )
 
@@ -785,11 +782,8 @@ export function createReviewModel(input: {
 
       return rows.then((list) => {
         queryClient.setQueryData(detailKey(target, stage), list)
-        const diff = validDetail(list, target)
 
-        if (!diff && stage === "bounded") throw new Error(ctx.t("diff.unavailable"))
-
-        return diff
+        return validDetail(list, target)
       })
     },
   }
@@ -831,6 +825,8 @@ export function createReviewModel(input: {
       commentOrigin: "review",
       preview: comment.preview ?? selectionPreview(comment.file, selection),
     })
+
+    if (comment.send) screen.composer.send(saved.id)
   }
 
   const updateComment = (comment: {
@@ -839,6 +835,7 @@ export function createReviewModel(input: {
     selection: LineRange
     comment: string
     preview?: string
+    send?: boolean
   }) => {
     screen.comment.update(comment.id, comment.comment)
     // The composer keeps a chip's preview unless the update names a new one.
@@ -846,6 +843,8 @@ export function createReviewModel(input: {
       comment.id,
       comment.preview ? { comment: comment.comment, preview: comment.preview } : { comment: comment.comment },
     )
+
+    if (comment.send) screen.composer.send(comment.id)
   }
 
   const removeComment = (comment: { id: string; file: string }) => {
@@ -859,6 +858,18 @@ export function createReviewModel(input: {
     deleteLabel: ctx.t("common.delete"),
     saveLabel: ctx.t("common.save"),
   }))
+
+  const mac = /(Mac|iPhone|iPad)/.test(navigator.platform)
+
+  const commentSend = createMemo(() => {
+    const delivery = screen.composer.delivery()
+
+    return {
+      label: ctx.t(sendLabels[delivery ?? "send"]),
+      keys: [mac ? "⌘" : ctx.t("common.key.ctrl"), "⏎"],
+      disabled: delivery === undefined,
+    }
+  })
 
   const open = () => {
     if (!layout.side.opened(view())) layout.side.toggle(view())
@@ -1002,6 +1013,7 @@ export function createReviewModel(input: {
     canReview: () => !!view().project && !!stored(),
     comments: {
       actions: commentActions,
+      send: commentSend,
       add: addComment,
       all: () => [...screen.comment.list()],
       focus: () => screen.comment.focus.current(),
@@ -1040,14 +1052,6 @@ export function createReviewModel(input: {
     initializeGit,
     initializingGit: () => isInitializingGit(initGitState(), view().key),
     readFile,
-    refresh,
-    workspaceRoot: () => {
-      const session = view()
-
-      return session.location
-        ? session.server.data.location.info({ directory: directory() })?.project.directory
-        : undefined
-    },
     mode,
     filter,
     setFilter: (value: string) => void setFilter(value),

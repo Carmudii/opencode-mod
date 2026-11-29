@@ -1,4 +1,4 @@
-import { For, onMount } from "solid-js"
+import { createMemo, For, onMount } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Dynamic, render } from "solid-js/web"
 
@@ -12,12 +12,14 @@ type MarkdownNode =
       animate?: true
     }
   | { key: string; type: "text"; text: string }
+  | { key: string; type: "math"; element: MathMLElement }
   | { key: string; type: "word"; text: string; animate?: true }
 
 /** Slice parsed text, retaining its enclosing elements instead of reparsing a Markdown prefix. */
 export function createMarkdownTextReveal(html: string) {
   const source = document.createElement("div")
   source.innerHTML = html
+
   return {
     text: source.textContent ?? "",
     slice(length: number) {
@@ -26,17 +28,20 @@ export function createMarkdownTextReveal(html: string) {
       const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT)
       let remaining = length
       let node: Node | null
+
       while ((node = walker.nextNode())) {
         if (remaining >= node.textContent!.length) {
           remaining -= node.textContent!.length
           continue
         }
+
         const range = document.createRange()
         range.setStart(node, remaining)
         range.setEnd(fragment, fragment.childNodes.length)
         range.deleteContents()
         break
       }
+
       return fragment.innerHTML
     },
   }
@@ -65,6 +70,12 @@ function MarkdownDomNode(props: { node: MarkdownNode; animate: () => boolean }) 
   const node = props.node
 
   if (node.type === "text") return node.text
+
+  if (node.type === "math") {
+    const math = createMemo(() => node.element, undefined, { equals: (a, b) => a.isEqualNode(b) })
+
+    return <>{math()}</>
+  }
 
   if (node.type === "word") {
     let ref: HTMLSpanElement | undefined
@@ -112,6 +123,10 @@ function parseNode(node: Node, key: string, words: boolean, animate: boolean, in
   }
 
   if (!(node instanceof Element)) return []
+
+  // Keep the MathML namespace: Dynamic would recreate its descendants as HTML elements.
+  if (node.localName === "math" && typeof MathMLElement !== "undefined" && node instanceof MathMLElement)
+    return [{ key: `${key}:math`, type: "math", element: node }]
   const code = node.tagName === "CODE" && node.parentElement?.tagName !== "PRE"
 
   const element: Extract<MarkdownNode, { type: "element" }> = {

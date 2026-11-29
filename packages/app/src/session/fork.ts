@@ -6,7 +6,7 @@ import { extractPromptContext, extractPromptFromMessage } from "@/composer/promp
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
-import { useToast } from "@/shell/notifications/toast"
+import { showToast } from "@/shell/notifications/toast"
 import { sessionHref } from "@/shell/routes/session"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import {
@@ -33,7 +33,6 @@ export function createSessionForkController(options: SessionForkControllerOption
   const location = useWorkspaceLocation()
   const prompt = useComposerState()
   const language = useLanguage()
-  const showToast = useToast()
   const server = useServer()
   const [machine, setMachine] = createSignal(createSessionForkState(options.surface))
 

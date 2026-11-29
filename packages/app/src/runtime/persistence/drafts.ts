@@ -47,44 +47,35 @@ const textCacheLimit = 64
 
 export const retainedBlobGrace = RETAINED_BLOB_GRACE_MS
 
-function createBlobScope() {
-  return {
-    retention: createDraftRetentionState(),
-    timers: new Map<string, ReturnType<typeof setTimeout>>(),
-    storeLoaders: new Map<number, (id: string) => Promise<string | undefined>>(),
-    disposed: false,
-  }
-}
+let retention = createDraftRetentionState()
 
-type BlobScope = ReturnType<typeof createBlobScope>
-const normalBlobs = createBlobScope()
-const privateBlobs = new Map<string, BlobScope>()
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
-function blobScope(id: string) {
-  return id.startsWith("temporary:") ? privateBlobs.get(id.slice(0, id.lastIndexOf(":") + 1)) : normalBlobs
-}
+// Fetches image bytes from the store whose documents reference them. Documents load without their
+// bytes; a consumer that renders or sends an image resolves its URL through here, so a history full
+// of large attachments costs nothing at startup.
+const storeLoaders = new Map<number, (id: string) => Promise<string | undefined>>()
 
 type MediaBlobLoader = (uri: string) => Promise<string | undefined>
 
 const mediaLoaders = new Map<string, MediaBlobLoader>()
 
-function dispatch(event: DraftRetentionEvent, scope: BlobScope) {
-  if (scope.disposed) return
-  const result = transitionDraftRetention(scope.retention, event)
-  scope.retention = result.state
+function dispatch(event: DraftRetentionEvent) {
+  const result = transitionDraftRetention(retention, event)
+  retention = result.state
   result.effects.forEach((effect) => {
     if (effect.type === "url.revoke") return URL.revokeObjectURL(effect.url)
 
-    clearTimeout(scope.timers.get(effect.id))
-    scope.timers.delete(effect.id)
+    clearTimeout(timers.get(effect.id))
+    timers.delete(effect.id)
 
     if (effect.type === "timer.cancel") return
 
-    scope.timers.set(
+    timers.set(
       effect.id,
       setTimeout(() => {
-        scope.timers.delete(effect.id)
-        dispatch({ type: "grace.expired", id: effect.id, attempt: effect.attempt }, scope)
+        timers.delete(effect.id)
+        dispatch({ type: "grace.expired", id: effect.id, attempt: effect.attempt })
       }, effect.delayMs),
     )
   })
@@ -132,10 +123,8 @@ async function loadMediaBlob(uri: string, serverKey?: string) {
 
 /** The object URL for an image reference, loading its bytes from the draft store on first use. */
 export function resolveBlobUrl(blob: { id: string; url?: string; server?: string }) {
-  const scope = blobScope(blob.id)
-  if (!scope || scope.disposed) return Promise.resolve(undefined)
   if (blob.url && !mediaHashFromUri(blob.url)) return Promise.resolve(blob.url)
-  const existing = selectRetainedBlob(scope.retention, blob.id)
+  const existing = selectRetainedBlob(retention, blob.id)
 
   if (existing) return Promise.resolve(existing.url)
 
@@ -143,24 +132,21 @@ export function resolveBlobUrl(blob: { id: string; url?: string; server?: string
 
   if (blob.url) return Promise.resolve(blob.url)
 
-  return (
-    scope.storeLoaders.get(selectBlobStoreId(scope.retention, blob.id) ?? 0)?.(blob.id) ?? Promise.resolve(undefined)
-  )
+  return storeLoaders.get(selectBlobStoreId(retention, blob.id) ?? 0)?.(blob.id) ?? Promise.resolve(undefined)
 }
 
 // Without a grace the image has no store to reference it from and stays for the page's lifetime.
-function blobUrl(id: string, blob: Blob, graceMs?: number, scope = normalBlobs) {
-  if (scope.disposed) throw new DOMException("Draft store is closed", "AbortError")
-  const existing = scope.retention.blobs.get(id)
+function blobUrl(id: string, blob: Blob, graceMs?: number) {
+  const existing = retention.blobs.get(id)
 
   if (existing) {
-    dispatch({ type: "blob.touched", id, graceMs }, scope)
+    dispatch({ type: "blob.touched", id, graceMs })
 
     return existing.url
   }
 
   const url = URL.createObjectURL(blob)
-  dispatch({ type: "blob.materialized", id, blob, url, graceMs }, scope)
+  dispatch({ type: "blob.materialized", id, blob, url, graceMs })
 
   return url
 }
@@ -216,24 +202,14 @@ export async function createBlobReference(source: Blob): Promise<BlobReference> 
   return { id, url: blobUrl(id, blob) }
 }
 
-export function createDraftStore(
-  driver: Driver,
-  options: { grace?: number; scope?: string } = {},
-): DraftStore & { dispose(): void } {
-  const scope = options.scope ? createBlobScope() : normalBlobs
-  let disposed = false
-  if (options.scope) privateBlobs.set(options.scope, scope)
-  const send = (event: DraftRetentionEvent) => {
-    if (!disposed) dispatch(event, scope)
-  }
+export function createDraftStore(driver: Driver, options: { grace?: number } = {}): DraftStore {
   const grace = options.grace ?? retainedBlobGrace
-  const storeId = scope.retention.nextStoreId
-  send({ type: "store.registered" })
+  const storeId = retention.nextStoreId
+  dispatch({ type: "store.registered" })
   const loading = new Map<string, Promise<string | undefined>>()
 
   const loadBlobUrl = (id: string) => {
-    if (disposed) return Promise.resolve(undefined)
-    const existing = selectRetainedBlob(scope.retention, id)
+    const existing = selectRetainedBlob(retention, id)
 
     if (existing) return Promise.resolve(existing.url)
     const pending = loading.get(id)
@@ -242,7 +218,7 @@ export function createDraftStore(
 
     const next = driver
       .getBlob(id)
-      .then((blob) => (blob && !disposed ? blobUrl(id, blob, grace, scope) : undefined))
+      .then((blob) => (blob ? blobUrl(id, blob, grace) : undefined))
       .finally(() => loading.delete(id))
 
     loading.set(id, next)
@@ -250,15 +226,13 @@ export function createDraftStore(
     return next
   }
 
-  scope.storeLoaders.set(storeId, loadBlobUrl)
+  storeLoaders.set(storeId, loadBlobUrl)
 
   const putBlob = async (source: Blob) => {
-    if (disposed) throw new DOMException("Draft store is closed", "AbortError")
     const blob = await detach(source)
     const id = await driver.putBlob(blob)
-    if (disposed) throw new DOMException("Draft store is closed", "AbortError")
 
-    return { id, url: blobUrl(id, blob, grace, scope) }
+    return { id, url: blobUrl(id, blob, grace) }
   }
 
   // Keyed by chunk content so unchanged chunks are never hashed or sent again while the draft is
@@ -268,7 +242,6 @@ export function createDraftStore(
   const chunks = new Map<string, string>()
 
   const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
-    if (disposed) return value
     cache.set(key, value)
 
     if (cache.size > textCacheLimit) cache.delete(cache.keys().next().value!)
@@ -355,17 +328,16 @@ export function createDraftStore(
       if (
         typeof blob.id === "string" &&
         mediaHashFromUri(blob.id) &&
-        !(scope.retention.aliases.has(blob.id) && selectRetainedBlob(scope.retention, blob.id))
+        !(retention.aliases.has(blob.id) && selectRetainedBlob(retention, blob.id))
       ) {
         const data = await loadMediaBlob(blob.id, typeof blob.server === "string" ? blob.server : undefined)
 
         // Nothing serves the bytes anymore; the reference is dropped on read like any blob with no bytes.
         if (!data) return { ...item, blob: { id: blob.id } }
         const id = await driver.putBlob(data)
-        if (disposed) return item
         pin(id)
-        blobUrl(id, data, grace, scope)
-        send({ type: "alias.recorded", from: blob.id, to: id })
+        blobUrl(id, data, grace)
+        dispatch({ type: "alias.recorded", from: blob.id, to: id })
         sources.set(id, { blob: async () => data })
 
         return { ...item, blob: { id } }
@@ -373,8 +345,8 @@ export function createDraftStore(
 
       if (typeof blob.id === "string") {
         // A live reference keeps the id it was created with; publish the id its bytes now live under.
-        const id = resolveBlobAlias(scope.retention, blob.id)
-        const retained = selectRetainedBlob(scope.retention, id)
+        const id = resolveBlobAlias(retention, blob.id)
+        const retained = selectRetainedBlob(retention, id)
         const kept = retained?.blob
         const url = typeof blob.url === "string" && !mediaHashFromUri(blob.url) ? blob.url : retained?.url
 
@@ -408,7 +380,7 @@ export function createDraftStore(
       // Bytes stay in the store until something renders or sends the image (see resolveBlobUrl);
       // only an image already pinned in this page gets its URL back immediately.
       if (typeof ref.id === "string") {
-        const url = selectRetainedBlob(scope.retention, ref.id)?.url
+        const url = selectRetainedBlob(retention, ref.id)?.url
 
         return { ...item, blob: url ? { id: ref.id, url } : { id: ref.id } }
       }
@@ -430,9 +402,7 @@ export function createDraftStore(
 
         if (!source) return
         const blob = await source.blob()
-        if (disposed) return
         const next = await driver.putBlob(blob)
-        if (disposed) return
         renamed.set(id, next)
 
         if (source.chunk !== undefined) {
@@ -443,8 +413,8 @@ export function createDraftStore(
         }
 
         pin(next)
-        blobUrl(next, blob, grace, scope)
-        send({ type: "alias.recorded", from: id, to: next })
+        blobUrl(next, blob, grace)
+        dispatch({ type: "alias.recorded", from: id, to: next })
       }),
     )
 
@@ -473,12 +443,12 @@ export function createDraftStore(
   // superseded this one before it wrote.
   const write = async (key: string, document: unknown, attempt: number) => {
     const pin = (id: string) =>
-      send({ type: "save.referenced", storeId, key, attempt, ids: new Set([id]), graceMs: grace })
+      dispatch({ type: "save.referenced", storeId, key, attempt, ids: new Set([id]), graceMs: grace })
 
     const sources: Sources = new Map()
     const encoded = await encode(document, sources, pin)
 
-    if (disposed || !isCurrentSave(scope.retention, storeId, key, attempt)) return undefined
+    if (!isCurrentSave(retention, storeId, key, attempt)) return undefined
     // The store refuses the write while any referenced blob is missing, so the previous document
     // stays visible until the bytes are back. Covers a blob collected while a cache, another tab,
     // or the composer's history still held its id.
@@ -488,7 +458,7 @@ export function createDraftStore(
 
     const renamed = await restore(missing, sources, pin)
 
-    if (disposed || !isCurrentSave(scope.retention, storeId, key, attempt)) return undefined
+    if (!isCurrentSave(retention, storeId, key, attempt)) return undefined
     const unrestored = missing.filter((id) => !renamed.has(id))
 
     if (unrestored.length)
@@ -501,19 +471,18 @@ export function createDraftStore(
   }
 
   const setDocument = async (key: string, document: unknown) => {
-    if (disposed) return
-    send({ type: "save.started", storeId, key, ids: imageIDs(document), graceMs: grace })
-    const attempt = selectLatestMutation(scope.retention, storeId, key)
+    dispatch({ type: "save.started", storeId, key, ids: imageIDs(document), graceMs: grace })
+    const attempt = selectLatestMutation(retention, storeId, key)
 
     await write(key, document, attempt).then(
       (ids) =>
-        send(
+        dispatch(
           ids
             ? { type: "save.committed", storeId, key, attempt, ids, graceMs: grace }
             : { type: "save.aborted", storeId, key, attempt, graceMs: grace },
         ),
       (error: unknown) => {
-        send({ type: "save.aborted", storeId, key, attempt, graceMs: grace })
+        dispatch({ type: "save.aborted", storeId, key, attempt, graceMs: grace })
         throw error
       },
     )
@@ -521,46 +490,28 @@ export function createDraftStore(
 
   return {
     getItem: async (key) => {
-      if (disposed) return null
-      const revision = selectDocumentRevision(scope.retention, storeId, key)
+      const revision = selectDocumentRevision(retention, storeId, key)
       const value = await driver.get(key)
 
-      if (disposed || value === null) return null
+      if (value === null) return null
       const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(value)
 
       // Let the owning persistence codec apply its invalid-document policy.
       if (Option.isNone(parsed)) return value
       // A loaded document is live in the composer: pin its images before decode mints their URLs.
-      send({ type: "load.succeeded", storeId, key, revision, ids: imageIDs(parsed.value), graceMs: grace })
+      dispatch({ type: "load.succeeded", storeId, key, revision, ids: imageIDs(parsed.value), graceMs: grace })
 
-      const decoded = await decode(parsed.value)
-      return disposed ? null : JSON.stringify(decoded)
+      return JSON.stringify(await decode(parsed.value))
     },
     setItem: (key, value) => setDocument(key, JSON.parse(value)),
     setDocument,
     removeItem: async (key) => {
-      if (disposed) return
-      send({ type: "remove.started", storeId, key })
-      const attempt = selectLatestMutation(scope.retention, storeId, key)
+      dispatch({ type: "remove.started", storeId, key })
+      const attempt = selectLatestMutation(retention, storeId, key)
       await driver.remove(key)
-      send({ type: "remove.committed", storeId, key, attempt, graceMs: grace })
+      dispatch({ type: "remove.committed", storeId, key, attempt, graceMs: grace })
     },
     putBlob,
-    dispose() {
-      if (disposed) return
-      disposed = true
-      scope.storeLoaders.delete(storeId)
-      loading.clear()
-      chunkIds.clear()
-      chunks.clear()
-      if (!options.scope) return
-      scope.disposed = true
-      privateBlobs.delete(options.scope)
-      scope.timers.forEach(clearTimeout)
-      scope.timers.clear()
-      for (const blob of scope.retention.blobs.values()) URL.revokeObjectURL(blob.url)
-      scope.retention = createDraftRetentionState()
-    },
   }
 }
 
@@ -694,9 +645,7 @@ function referenced(json: string) {
 // Submits always carry the bytes, so a send never depends on a server blob that may have been swept.
 // A `media:` ref goes out only when no bytes are reachable here; the server still resolves it if it can.
 export async function blobDataUrl(blob: BlobReference, mime: string) {
-  const scope = blobScope(blob.id)
-  if (!scope || scope.disposed) throw new Error(`Attachment ${blob.id} has no stored bytes`)
-  const kept = selectRetainedBlob(scope.retention, blob.id)
+  const kept = selectRetainedBlob(retention, blob.id)
   const url = kept ? undefined : await resolveBlobUrl(blob)
 
   if (!kept && !url && mediaHashFromUri(blob.id)) return blob.id

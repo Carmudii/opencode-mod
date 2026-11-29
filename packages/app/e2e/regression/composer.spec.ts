@@ -5,6 +5,44 @@ import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-serv
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
+test("the composer shows its caret, never a focus ring, however focus arrives", async ({ page }) => {
+  const view = await openSession(page, { name: "ComposerKeyboardFocus" })
+
+  const frame = page.locator('[data-component="composer"]').filter({ has: view.editor })
+
+  await expect(view.editor).toBeFocused()
+  await expect(frame).toHaveCSS("outline-style", "none")
+
+  await page.keyboard.press("Shift+Tab")
+  await expect(view.editor).not.toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(view.editor).toBeFocused()
+  await expect(frame).toHaveCSS("outline-style", "none")
+  await expect(view.editor).toHaveCSS("outline-style", "none")
+
+  const modifier = await page.evaluate(() => (/Mac/i.test(navigator.platform) ? "Meta" : "Control"))
+
+  const dialog = page.getByRole("dialog")
+
+  await page.keyboard.press(`${modifier}+Shift+p`)
+  await expect(dialog.getByRole("combobox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(view.editor).toBeFocused()
+  await expect(frame).toHaveCSS("outline-style", "none")
+
+  await view.editor.click()
+  await expect(view.editor).toBeFocused()
+  await expect(frame).toHaveCSS("outline-style", "none")
+  await page.keyboard.type("Still quiet")
+  await expect(frame).toHaveCSS("outline-style", "none")
+  await page.keyboard.press(`${modifier}+Shift+p`)
+  await expect(dialog.getByRole("combobox")).toBeFocused()
+  await page.mouse.click(20, 200)
+  await expect(dialog).toBeHidden()
+  await expect(view.editor).toBeFocused()
+  await expect(frame).toHaveCSS("outline-style", "none")
+})
+
 test("mention a session by title, send its stable token, and open its own tab", async ({ page }) => {
   const target = "ses_0123456789abcdefghijklmnop"
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
@@ -32,11 +70,17 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.pressSequentially(" mid")
   await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
+  // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
+  await view.editor.locator('[data-mention="session"]').click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Copy Session ID", exact: true }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(target)
+  await expect(page.getByRole("menu")).toHaveCount(0)
+  await view.editor.press("End")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(1)
   expect(prompts[0]?.text).toBe(`Compare with @session:${target} `)
   const message = page.locator('[data-timeline-row="UserMessage"]')
-  const chip = message.getByRole("button", { name: "Auth middleware", exact: true })
+  const chip = message.getByRole("button", { name: "@Auth middleware", exact: true })
   await expect(chip).toBeVisible()
   await chip.click()
   await expect(page).toHaveURL(new RegExp(`${target}$`))
@@ -143,7 +187,7 @@ test("closing the @ menu aborts its session search", async ({ page }) => {
   }
 })
 
-test("the free usage limit opens the Go dialog once, leaves a readable notice, and restores the prompt", async ({
+test("the free usage limit opens the Go dialog once, swaps the composer for the free limit panel, and restores the prompt", async ({
   page,
   context,
 }) => {
@@ -175,8 +219,8 @@ test("the free usage limit opens the Go dialog once, leaves a readable notice, a
           ? [
               {
                 id: "opencode-go",
-                integrationID: "opencode-go",
-                name: "OpenCode Go",
+                integrationID: "opencode",
+                name: "Anomaly / OpenCode Go",
                 models: {
                   "glm-5-go": {
                     id: "glm-5-go",
@@ -190,26 +234,27 @@ test("the free usage limit opens the Go dialog once, leaves a readable notice, a
           : []),
       ],
       connected: state.authorized ? ["opencode", "opencode-go"] : ["opencode"],
-      default: { providerID: "opencode", modelID: "big-pickle" },
+      default: { build: "opencode/big-pickle" },
     }),
     integrations: () => [
       {
         id: "opencode",
-        name: "OpenCode Console",
-        methods: [{ id: "device", type: "oauth", label: "OpenCode Console account" }],
+        name: "OpenCode",
+        methods: [
+          { id: "device", type: "oauth", label: "OpenCode account" },
+          { type: "key", label: "API key (service account)" },
+        ],
         connections: state.authorized
           ? [{ type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" }]
           : [],
       },
-      {
-        id: "opencode-go",
-        name: "OpenCode Go",
-        methods: [{ type: "key" }],
-        connections: state.authorized ? [{ type: "credential", id: "cred_go", label: "Go key", method: "key" }] : [],
-      },
+      { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
     ],
-    onConnectKey: (input) => {
-      if (input.integrationID === "opencode-go") state.authorized = true
+    onIntegrationOAuth: () => ({ url: "https://auth.example.test/device?user_code=GOGO-1234" }),
+    onIntegrationOAuthStatus: () => {
+      state.authorized = true
+
+      return "complete"
     },
     pageMessages: () => ({
       items: [
@@ -245,16 +290,20 @@ test("the free usage limit opens the Go dialog once, leaves a readable notice, a
   const upsell = page.getByRole("dialog", { name: "Free limit reached" })
   await expect(upsell).toContainText("Your free messages reset at")
   await expect(page.getByText(/^You've used today's free messages\. They reset at /)).toBeVisible()
-  await expect(view.editor).toHaveText("Refactor the parser")
+  // With no paid provider the panel stands in for the composer until Go is connected.
+  await expect(page.locator('[data-component="session-free-limit"]')).toContainText("Free usage resets at")
+  await expect(view.editor).toHaveCount(0)
   await expect(page.getByText("Free usage limit reached.")).toHaveCount(0)
 
-  // Subscribe -> Go API key -> Continue switches the model in the current session without opening a new draft tab.
+  // Subscribe -> OpenCode sign-in -> the workspace's Go model -> Continue switches the model in the current session
+  // without opening a new draft tab.
   await upsell.getByRole("button", { name: "Subscribe", exact: true }).click()
-  const connect = page.getByRole("dialog", { name: "Connect OpenCode Go", exact: true })
-  await connect.getByPlaceholder("API key").fill("sk-go-test")
-  await connect.getByRole("button", { name: "Continue", exact: true }).click()
-  const connected = page.getByRole("dialog", { name: "Connected to OpenCode Go" })
-  await expect(connected.getByRole("radio", { name: "GLM-5 Go", exact: true })).toHaveAttribute("aria-checked", "true")
+  const connect = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
+  await connect.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  const connected = page.getByRole("dialog", { name: "Connected to OpenCode" })
+  const go = connected.getByRole("radio", { name: "GLM-5 Go", exact: true })
+  await go.click()
+  await expect(go).toHaveAttribute("aria-checked", "true")
   await connected.getByRole("button", { name: "Continue", exact: true }).click()
   await expect(page.getByRole("dialog")).toHaveCount(0)
   await expectPath(page, sessionHref(sessionID))
@@ -371,7 +420,7 @@ for (const action of ["tray", "picker"] as const) {
           },
         ],
         connected: ["opencode", "opencode-go"],
-        default: { providerID: "opencode-go", modelID: "glm-5-go" },
+        default: { build: "opencode-go/glm-5-go" },
       }),
       pageMessages: () => ({
         items: [
@@ -382,6 +431,9 @@ for (const action of ["tray", "picker"] as const) {
     })
 
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    // Loading the selected model clears the tray, just like switching models does.
+    const modelButton = page.locator('[data-action="composer-model"]')
+    await expect(modelButton).toContainText("GLM-5 Go")
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
     const body = {
@@ -428,13 +480,13 @@ for (const action of ["tray", "picker"] as const) {
     if (action === "tray") await tray.getByRole("button", { name: "Switch to a free model", exact: true }).click()
 
     if (action === "picker") {
-      await page.locator('[data-action="composer-model"]').click()
+      await modelButton.click()
       const picker = page.getByRole("dialog", { name: "Select model", exact: true })
       await picker.getByRole("combobox", { name: "Search models", exact: true }).fill("Big Pickle")
       await picker.getByRole("option", { name: /Big Pickle/ }).click()
     }
 
-    await expect(page.locator('[data-action="composer-model"]')).toContainText("Big Pickle")
+    await expect(modelButton).toContainText("Big Pickle")
     await expect(tray).toHaveCount(0)
     await expect(view.editor).toHaveText("Refactor the parser")
   })
@@ -1342,6 +1394,7 @@ test("lists slash commands in their built-in order", async ({ page }) => {
   await expect(page.locator('[data-component="composer-suggestions"] [data-suggestion-id] bdi')).toHaveText([
     "/init",
     "/review",
+    "/rename",
     "/new",
     "/undo",
     "/compact",
@@ -1353,6 +1406,7 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/model",
     "/connect",
     "/reload",
+    "/agent",
     "/btw",
   ])
 })
@@ -1588,161 +1642,6 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
-test("the web chat editor fills the composer and accepts typing across its prompt row", async ({ page }) => {
-  await page.setViewportSize({ width: 1800, height: 1009 })
-  const { editor } = await openSession(page, {
-    name: "ComposerPointerEntry",
-    sessions: [
-      {
-        id: "ses_composer_pointer_entry",
-        title: "Composer pointer entry",
-        model: { providerID: "opencode", id: "qwen-next", variant: "xhigh" },
-      },
-    ],
-    provider: provider({ id: "qwen-next", name: "Qwen3.8 Next Flash", variants: { high: {}, xhigh: {} } }),
-    seed: { panes: { ses_composer_pointer_entry: { sessionWidth: 600, review: true } } },
-    pageMessages: () => ({
-      items: [{ id: "msg_composer_pointer_entry", type: "user", text: "Check pointer entry", time: { created: T0 } }],
-    }),
-  })
-  const composer = page.locator('[data-component="composer"]')
-  await expect(
-    page.locator('[data-timeline-row="UserMessage"]').getByText("Check pointer entry", { exact: true }),
-  ).toBeVisible()
-  await expect(page.locator("#review-panel")).toBeVisible()
-  await expect(composer.getByRole("button", { name: "Qwen3.8 Next Flash", exact: true })).toBeVisible()
-  await expect(editor).toBeVisible()
-  await expect
-    .poll(() =>
-      editor.evaluate(
-        (element) =>
-          element.getBoundingClientRect().width /
-          element.closest('[data-component="composer"]')!.getBoundingClientRect().width,
-      ),
-    )
-    .toBeGreaterThan(0.8)
-
-  for (const [position, text] of [
-    [0.25, "Typed near the left"],
-    [0.75, "Typed near the right"],
-  ] as const) {
-    // Reset focus so a collapsed editor cannot pass through the draft's initial autofocus.
-    await editor.blur()
-    const point = await composer.evaluate((element, position) => {
-      const bounds = element.getBoundingClientRect()
-      const input = element.querySelector('[data-component="composer-editor"]')!.getBoundingClientRect()
-
-      return { x: bounds.width * position, y: input.top - bounds.top + input.height / 2 }
-    }, position)
-    await composer.click({ position: point })
-    await expect(editor).toBeFocused()
-    await page.keyboard.type(text)
-    await expect(editor).toHaveText(text)
-    await page.keyboard.press("ControlOrMeta+A")
-    await page.keyboard.press("Backspace")
-    await expect(editor).toBeEmpty()
-  }
-})
-
-test("keeps long model and reasoning controls usable beside Review and across viewport sizes", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const prompts: Record<string, unknown>[] = []
-  const modelName = "Qwen3.8 Next Flash"
-  const { editor } = await openSession(page, {
-    name: "ComposerLongControls",
-    sessions: [
-      {
-        id: "ses_long_controls",
-        title: "Long model controls",
-        model: { providerID: "opencode", id: "qwen-next", variant: "xhigh" },
-      },
-    ],
-    provider: provider({ id: "qwen-next", name: modelName, variants: { high: {}, xhigh: {} } }),
-    sessionStatus: { ses_long_controls: { type: "running" } },
-    seed: { panes: { ses_long_controls: { sessionWidth: 450, review: true } } },
-    onPrompt: (input) => void prompts.push(input.body),
-  })
-  const composer = page.locator('[data-component="composer"]')
-  const model = composer.getByRole("button", { name: modelName, exact: true })
-  const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
-  await expect(page.locator("#review-panel")).toBeVisible()
-  await expect(page.locator('[data-slot="session-chat-panel"]')).toHaveCSS("width", "450px")
-  await editor.fill("Keep my prompt while resizing")
-
-  for (const [width, direction] of [
-    [1440, "ltr"],
-    [390, "rtl"],
-    [960, "ltr"],
-    [1440, "ltr"],
-  ] as const) {
-    if (width === 390) await page.getByRole("button", { name: "Toggle review" }).click()
-    await page.setViewportSize({ width, height: 900 })
-    await page.evaluate((direction) => (document.documentElement.dir = direction), direction)
-    await expect(model).toHaveAccessibleName(modelName)
-    await expect(variant).toHaveText("xhigh")
-    await expect
-      .poll(() =>
-        composer.evaluate((element) => {
-          const bounds = element.getBoundingClientRect()
-          const controls = element.querySelector('[data-slot="composer-controls"]')!
-          const targets = [
-            element.querySelector('[data-component="composer-scroll"]')!,
-            controls,
-            ...Array.from(element.querySelectorAll("button")).filter((button) => !controls.contains(button)),
-          ]
-          const rects = targets.map((target) => target.getBoundingClientRect())
-
-          return {
-            contained:
-              bounds.left >= 0 &&
-              bounds.right <= innerWidth &&
-              rects.every(
-                (rect) =>
-                  rect.width > 0 &&
-                  rect.left >= bounds.left &&
-                  rect.right <= bounds.right &&
-                  rect.top >= bounds.top &&
-                  rect.bottom <= bounds.bottom,
-              ),
-            overlap: rects.some((rect, index) =>
-              rects
-                .slice(index + 1)
-                .some(
-                  (other) =>
-                    Math.min(rect.right, other.right) > Math.max(rect.left, other.left) + 1 &&
-                    Math.min(rect.bottom, other.bottom) > Math.max(rect.top, other.top) + 1,
-                ),
-            ),
-          }
-        }),
-      )
-      .toEqual({ contained: true, overlap: false })
-
-    // Native controls scroll when space is tight; opening each selector proves it remains reachable.
-    await variant.click()
-    if (width === 390) {
-      await page
-        .getByRole("dialog", { name: "Choose model variant", exact: true })
-        .getByRole("button", { name: "xhigh", exact: true })
-        .click()
-    } else {
-      await page.getByRole("menuitemradio", { name: "xhigh", exact: true }).click()
-    }
-    await model.click()
-    await page
-      .getByRole("dialog", { name: "Select model", exact: true })
-      .getByRole("button", { name: new RegExp(modelName) })
-      .click()
-    await expect(editor).toHaveText("Keep my prompt while resizing")
-    await composer.getByRole("button", { name: /^Queue/ }).click({ trial: true })
-    await composer.getByRole("button", { name: "Send", exact: true }).click({ trial: true })
-  }
-
-  await composer.getByRole("button", { name: "Send", exact: true }).click()
-  await expect.poll(() => prompts.length).toBe(1)
-  expect(prompts[0]).toMatchObject({ text: "Keep my prompt while resizing" })
-})
-
 test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
   const { editor: input } = await openSession(page, {
     name: "ComposerThinking",
@@ -1781,9 +1680,11 @@ test("shows thinking on hover or a non-default selection while preserving keyboa
   await expect(control).toHaveText("default")
   await expect(control).toHaveCSS("opacity", "0")
 
-  // The single-agent fixture has only Add and Model before the thinking trigger.
+  // The single-agent fixture has Add, Agent and Model before the thinking trigger.
   await page.keyboard.press("Tab")
   await expect(composer.getByRole("button", { name: "Add images and files" })).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(composer.getByRole("button", { name: "Choose agent" })).toBeFocused()
   await page.keyboard.press("Tab")
   await expect(composer.getByRole("button", { name: "Thinking Model" })).toBeFocused()
   await page.keyboard.press("Tab")

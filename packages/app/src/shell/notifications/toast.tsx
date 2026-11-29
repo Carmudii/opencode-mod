@@ -1,17 +1,7 @@
 import { Icon, type IconProps } from "@opencode/ui/icon"
-import {
-  Toast,
-  createToastScope,
-  ToastScopeProvider,
-  useToastScope,
-  useToaster,
-  showToast,
-  type ToastOptions,
-} from "@opencode/ui/toast"
-import { onCleanup, Show, type ParentProps } from "solid-js"
-import { usePlatform } from "@/runtime/platform/platform"
-import { UploadProvider } from "@/composer/attachments/uploads"
-import { createEffect } from "solid-js"
+import { Toast, showToast, type ToastOptions } from "@opencode/ui/toast"
+import { createEffect, type JSX } from "solid-js"
+import { Predicate } from "effect"
 import { useLanguage } from "@/runtime/i18n/language"
 import { acknowledgeLocalStorageNotice, localStorageNoticePending } from "@/runtime/persistence/storage"
 
@@ -20,10 +10,11 @@ type AppToastOptions = Omit<ToastOptions, "icon"> & {
 }
 
 export function ToastRegion() {
-  const platform = usePlatform()
   const language = useLanguage()
+
+  // A write can fail before this region mounts, so the notice waits in storage state until shown once.
   createEffect(() => {
-    if (platform.temporary || !localStorageNoticePending()) return
+    if (!localStorageNoticePending()) return
     acknowledgeLocalStorageNotice()
     showAppToast({
       variant: "error",
@@ -32,56 +23,20 @@ export function ToastRegion() {
     })
   })
 
-  return (
-    <Show when={platform.active?.() ?? true}>
-      <Toast.Region />
-    </Show>
-  )
-}
-
-export function NotificationProvider(props: ParentProps) {
-  const platform = usePlatform()
-  const scope = platform.temporary ? createToastScope() : undefined
-
-  if (scope) onCleanup(scope.dispose)
-
-  return (
-    <ToastScopeProvider value={scope}>
-      <UploadProvider temporary={platform.temporary}>{props.children}</UploadProvider>
-    </ToastScopeProvider>
-  )
-}
-
-/** Capture during owner initialization so asynchronous callbacks keep their original lifetime. */
-export function useToast() {
-  const scope = useToastScope()
-
-  if (!scope) return showAppToast
-
-  return (options: AppToastOptions | string) => scope.showToast(appToastOptions(options))
-}
-
-export function useDismissToast() {
-  return useToaster().dismiss
+  return <Toast.Region />
 }
 
 function showAppToast(options: AppToastOptions | string) {
-  return showToast(appToastOptions(options))
-}
+  if (Predicate.isString(options)) return showToast(options)
 
-function appToastOptions(options: AppToastOptions | string): ToastOptions | string {
-  // SAFETY: the public shorthand is a string; object inputs have the AppToastOptions contract.
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- discriminate the declared public union
-  if (typeof options === "string") return options
-
-  return {
+  return showToast({
     ...options,
     icon: resolveIcon(options.icon, options.variant),
     actions: options.actions?.map((action) => ({
       ...action,
       variant: action.onClick === "dismiss" ? "secondary" : "primary",
     })),
-  }
+  })
 }
 
 export { showAppToast as showToast }
@@ -91,6 +46,8 @@ function resolveIcon(icon: IconProps["name"] | undefined, variant: ToastOptions[
 
   if (!name) return undefined
 
-  // Solid resolves JSX accessors under the toast's render owner, not this imperative call site.
-  return () => <Icon name={name} />
+  // SAFETY: Solid resolves a function child as a JSX accessor under the toast's render owner, not this imperative
+  // call site, so the accessor stands in for the element.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
+  return (() => <Icon name={name} />) as unknown as JSX.Element
 }

@@ -5,12 +5,13 @@ import { createSignal } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { EMPTY_SESSION_TAB_STATUS, SessionTabs, type SessionTabsController } from "../../src/component/session-tabs"
 import { ThemeProvider, useTheme } from "../../src/context/theme"
-import { emptyThemeSource } from "../fixture/fixture"
+import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
 for (const mode of ["dark", "light"] as const) {
   test(`horizontal tabs paint a continuous raised strip with distinct states in ${mode} mode`, async () => {
+    await using tmp = await tmpdir()
     const [active, setActive] = createSignal("first")
     const [items, setItems] = createSignal([
       { sessionID: "first", title: "First" },
@@ -39,7 +40,7 @@ for (const mode of ["dark", "light"] as const) {
     }
     const app = await testRender(
       () => (
-        <TestTuiContexts>
+        <TestTuiContexts paths={{ home: tmp.path, state: tmp.path }}>
           <ConfigProvider config={createTuiResolvedConfig({ tabs: { mode: "on" } })}>
             <ThemeProvider mode={mode} source={emptyThemeSource}>
               <Scene />
@@ -54,7 +55,9 @@ for (const mode of ["dark", "light"] as const) {
 
     try {
       app.renderer.start()
-      await app.waitForFrame((frame) => frame.includes("First") && frame.includes("Second") && frame.includes("transcript"))
+      await app.waitForFrame(
+        (frame) => frame.includes("First") && frame.includes("Second") && frame.includes("transcript"),
+      )
       const raised = theme.background.raised.base.toInts()
       const selected = theme.decrease(theme.background.raised.base).toInts()
       const transcript = theme.background.base.toInts()

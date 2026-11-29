@@ -47,10 +47,13 @@ export function createAutoBackground(options: {
     if (disposed || !enabled || blocked || pending) return
     const next = Math.min(...Array.from(candidates.values(), deadline))
     if (!Number.isFinite(next)) return
-    timer = setTimer(() => {
-      timer = undefined
-      void run()
-    }, Math.max(0, next - now()))
+    timer = setTimer(
+      () => {
+        timer = undefined
+        void run()
+      },
+      Math.max(0, next - now()),
+    )
   }
 
   async function run() {

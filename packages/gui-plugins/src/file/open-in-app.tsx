@@ -1,9 +1,10 @@
-import { createMemo, createSignal, For, onCleanup, Show, type ParentProps } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show, type JSX, type ParentProps } from "solid-js"
 import { AppIcon } from "@opencode/ui/app-icon"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { Loader } from "@opencode/ui/loader"
 import { SplitButton, SplitButtonAction, SplitButtonMenuTrigger } from "@opencode/ui/split-button"
+import { showToast } from "@opencode/ui/toast"
 import { Tooltip } from "@opencode/ui/tooltip"
 import {
   createKeyed,
@@ -36,6 +37,7 @@ const WINDOWS_OPEN_APPS = [
   { id: "cursor", label: "open.app.cursor", icon: "cursor", openWith: "cursor" },
   { id: "zed", label: "open.app.zed", icon: "zed", openWith: "zed" },
   { id: "powershell", label: "open.app.powershell", icon: "powershell", openWith: "powershell" },
+  { id: "windows-terminal", label: "open.app.windowsTerminal", icon: "windows-terminal", openWith: "wt" },
   { id: "sublime-text", label: "open.app.sublimeText", icon: "sublime-text", openWith: "Sublime Text" },
 ] as const
 
@@ -65,7 +67,7 @@ function fileManagerApp(os: OS) {
 
 // A rejection's reason: usually an Error, else whatever the platform rejected with.
 const showRequestError = (ctx: Context, err: Error | string) => {
-  ctx.toast.show({
+  showToast({
     variant: "error",
     title: ctx.t("common.requestFailed"),
     description: err instanceof Error ? err.message : String(err),
@@ -129,12 +131,15 @@ export function useOpenInApp(input: { session: MountedSession; path: () => strin
 
   const copyPath = (target = input.path()) => {
     if (!target) return
-    ctx.system
-      .copy(target)
+    navigator.clipboard
+      .writeText(target)
       .then(() => {
-        ctx.toast.show({
+        showToast({
           variant: "success",
-          icon: "circle-check",
+          // Solid resolves JSX accessors under the toast's render owner, not this imperative call site.
+          // SAFETY: the toast inserts `icon` as a child, and Solid's insert renders a function child as an accessor.
+          // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
+          icon: (() => <Icon name="circle-check" />) as unknown as JSX.Element,
           title: ctx.t("common.copied"),
           description: target,
         })
@@ -212,7 +217,7 @@ export default function OpenInAppButton(props: { session: MountedSession; screen
             aria-label={ctx.t("open.menu")}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <Icon name="chevron-down" size="small" />
+            <Icon name="chevron-down" />
           </Menu.Trigger>
           <Menu.Portal>
             <Menu.Content class="open-in-app-v2-menu">
@@ -296,7 +301,7 @@ export function OpenInAppMenuItemsV2(props: {
             props.state.copyPath(path())
           }}
         >
-          <Icon name="copy" size="small" class="text-icon-weak" />
+          <Icon name="copy" class="text-icon-weak" />
           {ctx.t("open.copyPath")}
         </Menu.Item>
       </Show>

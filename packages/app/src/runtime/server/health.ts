@@ -147,8 +147,6 @@ export function useCheckServerHealth() {
   const fetcher = platform.fetch ?? globalThis.fetch
 
   return (http: ServerConnection.HttpBase) => {
-    // A private lease is unique and short-lived; never retain its credentials in the module cache.
-    if (platform.temporary) return checkServerHealth(http, fetcher)
     const key = endpointCredentials(http)
     const hit = healthCache.get(key)
     const now = Date.now()
