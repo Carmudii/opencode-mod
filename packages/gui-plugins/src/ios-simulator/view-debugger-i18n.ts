@@ -19,6 +19,8 @@ export default {
   vdEmpty: "No views in this slice",
   vdLimitedTextures: "Additional views shown as bounds",
   vdBounds: "Screen reference and view bounds",
+  vdScreenPixels: "Visible screen pixels on accessibility bounds",
+  vdScreenCrop: "Visible screenshot pixels",
   vdViewBounds: "View bounds",
   vdOrigin: "Origin",
   vdDepth: "Depth",

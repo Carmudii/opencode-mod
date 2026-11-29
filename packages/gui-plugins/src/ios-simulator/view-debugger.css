@@ -46,23 +46,25 @@
 }
 .sim-vd-plane {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--v2-background-bg-base) 8%, transparent);
   outline: 1px solid var(--v2-border-border-strong);
 }
 .sim-vd-plane[data-hidden="true"] {
   outline-style: dashed;
   opacity: 0.55;
 }
+.sim-vd-defs {
+  position: absolute;
+  pointer-events: none;
+}
+.sim-vd-crop,
 .sim-vd-plane img {
   display: block;
   width: 100%;
   height: 100%;
 }
-.sim-vd-stage[data-mode="contents"] .sim-vd-plane[data-texture="true"]:not([data-selected="true"]) {
+.sim-vd-stage[data-mode="contents"]
+  .sim-vd-plane:is([data-texture="true"], [data-screen-pixels]):not([data-selected="true"]) {
   outline-color: transparent;
-}
-.sim-vd-stage[data-mode="wire"] .sim-vd-plane {
-  background: transparent;
 }
 .sim-vd-stage .sim-vd-plane[data-selected="true"] {
   outline: 3px solid var(--v2-border-border-focus);
@@ -107,6 +109,7 @@
   }
 }
 
+.sim-vd-raster,
 .sim-vd-wires {
   position: absolute;
   inset: 0;

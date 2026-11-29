@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
-import { mockIosReview, mockReviewPhones, mockViewHierarchy } from "../utils/ios-review"
+import { mockIosReview, mockReviewPhones, mockTimetableCapture, mockViewHierarchy } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
 const content = [0, 0, 0, 0, 0]
@@ -537,6 +537,180 @@ async function center(locator: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
+type FacePoint = [index: number, u: number, v: number]
+
+// With a straight-on camera or a purely horizontal orbit, local x/y fractions map to the projected box.
+async function facePixels(stage: Locator, probes: FacePoint[], path: string) {
+  const points = await stage.evaluate((el, probes) => {
+    const origin = el.getBoundingClientRect()
+
+    return probes.map(([index, u, v]) => {
+      const face = el.querySelector(`.sim-vd-plane[data-index="${index}"]`)
+
+      if (!face) throw new Error(`Layer ${index} is missing`)
+      const box = face.getBoundingClientRect()
+
+      return { x: Math.floor(box.x - origin.x + u * box.width), y: Math.floor(box.y - origin.y + v * box.height) }
+    })
+  }, probes)
+
+  const png = await stage.screenshot({ path, scale: "css" })
+
+  return stage.page().evaluate(
+    async ({ image, points }) => {
+      const bitmap = new Image()
+      bitmap.src = image
+      await bitmap.decode()
+      const canvas = document.createElement("canvas")
+      canvas.width = bitmap.naturalWidth
+      canvas.height = bitmap.naturalHeight
+      const ctx = canvas.getContext("2d")!
+      ctx.drawImage(bitmap, 0, 0)
+
+      function rgb(x: number, y: number) {
+        if (x < 0 || x >= canvas.width || y < 0 || y >= canvas.height)
+          throw new Error(`Point outside stage: ${x}, ${y}`)
+        const bytes = ctx.getImageData(x, y, 1, 1).data
+
+        return "#" + Array.from(bytes.subarray(0, 3), (byte) => byte.toString(16).padStart(2, "0")).join("")
+      }
+
+      return { samples: points.map((p) => rgb(p.x, p.y)), background: rgb(6, 6) }
+    },
+    { image: "data:image/png;base64," + png.toString("base64"), points },
+  )
+}
+
+test("3D accessibility contents carry the captured button, ink and badge on their own planes", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1700, height: 1000 })
+  const sessionID = "ses_timetable"
+  const prompts: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "Timetable",
+    seed: { panes: { [sessionID]: { review: true } } },
+    onPrompt: ({ sessionID }) => prompts.push(sessionID),
+  })
+
+  await mockIosReview(page, sessionID)
+  const { colors, elements, image } = await mockTimetableCapture(page)
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await expect(panel.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", image)
+  await panel.getByRole("button", { name: "3D View Hierarchy", exact: true }).click()
+  const stage = panel.getByRole("region", { name: "3D view hierarchy", exact: true })
+  const mode = panel.getByRole("combobox", { name: "Display mode" })
+  await mode.selectOption({ label: "Contents" })
+  const button = stage.locator('.sim-vd-plane[data-index="3"]')
+  const card = stage.locator('.sim-vd-plane[data-index="0"]')
+  await expect(button).toBeVisible()
+  await expect(stage.locator('[data-texture="true"]')).toHaveCount(0)
+
+  function at(index: number, x: number, y: number): FacePoint {
+    const box = elements[index]
+
+    return [index, (x - box.x) / box.width, (y - box.y) / box.height]
+  }
+
+  const fill = at(3, 82, 119),
+    letter = at(3, 51, 129),
+    badge = at(4, 111, 141)
+
+  const coveredCorner = at(3, 111, 141)
+  const paint = [fill, letter, badge, at(0, 110, 52), at(0, 8, 220)]
+  const palette = [colors.button, colors.ink, colors.badge, colors.card, colors.screen]
+  const underlying = [0, 1, 2].map((i) => at(i, 82, 119))
+  const sample = (points: FacePoint[], name: string) => facePixels(stage, points, info.outputPath(name + ".png"))
+  // The screenshot is solid card color across the coincident transparent groups' left edge.
+  const edge = [17.5, 18, 18.5].map((x) => at(0, x, 100))
+  const straight = await sample([...paint, coveredCorner, ...edge], "straight")
+  expect(straight.samples).toEqual([...palette, colors.badge, ...edge.map(() => colors.card)])
+  await expect(
+    panel.getByRole("status").filter({ hasText: "Visible screen pixels on accessibility bounds" }),
+  ).toBeVisible()
+
+  const depth = panel.getByRole("slider", { name: "Maximum depth" })
+  await depth.press("ArrowLeft")
+  await expect(button).toHaveCount(0)
+  const flatSlice = await sample([at(0, 82, 119), at(0, 111, 141), at(0, 110, 52)], "straight-clipped")
+  expect(flatSlice.samples).toEqual([flatSlice.background, flatSlice.background, colors.card])
+  await depth.press("End")
+  await expect(button).toBeVisible()
+
+  await panel.getByRole("slider", { name: "Layer spacing" }).press("End")
+  const mid = await center(stage)
+  await page.mouse.move(mid.x - 75, mid.y)
+  await page.mouse.down()
+  await page.mouse.move(mid.x + 75, mid.y, { steps: 5 })
+  await page.mouse.up()
+  await expect
+    .poll(async () => {
+      const a = await card.boundingBox(),
+        b = await button.boundingBox()
+
+      return !!a && !!b && b.x > a.x + a.width
+    })
+    .toBe(true)
+
+  for (const display of ["Contents", "Contents and wireframe", "Wireframe"]) {
+    await mode.selectOption({ label: display })
+    const { samples, background } = await sample([...paint, coveredCorner, ...underlying], display)
+    const visible = display === "Wireframe" ? paint.map(() => background) : palette
+    expect(samples, display).toEqual([...visible, background, ...underlying.map(() => background)])
+  }
+
+  await mode.selectOption({ label: "Contents" })
+  await page.screenshot({ path: info.outputPath("exploded-workspace.png") })
+  await depth.press("ArrowLeft")
+  await expect(button).toHaveCount(0)
+  const clipped = await sample([at(0, 110, 52), ...underlying], "clipped")
+  expect(clipped.samples).toEqual([colors.card, ...underlying.map(() => clipped.background)])
+
+  await depth.press("End")
+  const row = panel.getByRole("treeitem", { name: "Reserve Button", exact: true })
+  await row.click()
+  await panel.getByRole("button", { name: "Focus subtree", exact: true }).click()
+  await expect(stage.locator('.sim-vd-plane[data-index="4"]')).toHaveCount(0)
+  await expect(row).toHaveAttribute("aria-selected", "true")
+  const focused = await sample([fill, letter, coveredCorner], "focused")
+  expect(focused.samples).toEqual([colors.button, colors.ink, focused.background])
+
+  const point = await center(button)
+  await page.mouse.click(point.x, point.y, { button: "right" })
+  const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
+  const note = "Increase the contrast of Reserve."
+  await popup.getByRole("textbox", { name: "Review comment" }).fill(note)
+  await popup.getByRole("button", { name: "Comment", exact: true }).click()
+  const composer = page.locator('[data-component="composer"]').filter({ has: editor })
+  const notes = composer.locator('[data-component="attachment-card"]')
+  await expect(notes).toHaveCount(1)
+  expect(prompts).toEqual([])
+  const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
+  await composer.getByRole("button", { name: "Send", exact: true }).click()
+  const { metadata, text } = (await sent).postDataJSON()
+  expect(IosReview.composerDrafts(metadata.comments)).toMatchObject([
+    {
+      note,
+      udid: "a",
+      identifier: "fixture.reserve",
+      accessibilityPath: { kind: "full", path: [0, 0, 0] },
+      viewHierarchy: {
+        kind: "accessibility",
+        path: [0, 0, 0],
+        parentPath: [0, 0],
+        hierarchyKind: "full",
+        frame: { x: 28, y: 110, width: 92, height: 38 },
+        coordinateSpace: "screen-points",
+      },
+    },
+  ])
+  expect(text.split(note)).toHaveLength(2)
+  await expect.poll(() => prompts).toEqual([sessionID])
+  await expect(notes).toHaveCount(0)
+})
+
 test("3D hierarchy picks overlapping runtime instances and sends only the reviewed layer's measured context", async ({
   page,
 }, info) => {
@@ -580,6 +754,9 @@ test("3D hierarchy picks overlapping runtime instances and sends only the review
   const frontRow = hierarchy.getByRole("treeitem", { name: /Review/ })
   await expect(back.locator("img")).toHaveAttribute("src", images.back)
   await expect(front.locator("img")).toHaveAttribute("src", images.front)
+  const native = await facePixels(stage, [[frontIndex, 0.8, 0.2]], info.outputPath("native-front.png"))
+  expect(native.samples).toEqual(["#284f97"])
+  await expect(panel.getByRole("status").filter({ hasText: "Captured view contents" })).toBeVisible()
   const spacing = panel.getByRole("slider", { name: "Layer spacing" })
   await spacing.press("Home")
   await expect(spacing).toHaveValue("0")

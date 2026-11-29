@@ -8,6 +8,7 @@ import {
   descendants,
   initialCamera,
   localImage,
+  screenImage,
   pickPlane,
   projector,
   textureMatrix,
@@ -80,6 +81,11 @@ test("subtree follows captured indices, terminates on cycles and rejects externa
   ]
 
   expect([...descendants(rows, 4)].sort()).toEqual([14, 4, 8].sort())
+  const large = "data:image/png;base64," + "A".repeat(12 * 1024 * 1024)
+  expect(screenImage(large)).toBe(large)
+  expect(localImage(large)).toBeUndefined()
+  expect(screenImage("https://example.invalid/image.png")).toBeUndefined()
+  expect(screenImage("data:image/svg+xml;base64,AA==")).toBeUndefined()
   expect(localImage("https://example.invalid/image.png")).toBeUndefined()
   expect(localImage("data:image/svg+xml;base64,AA==")).toBeUndefined()
 })

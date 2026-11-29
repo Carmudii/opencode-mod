@@ -1,8 +1,9 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
 import { Button } from "@opencode/ui/button"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import type Simulator from "./index"
 import type { CommentAnchor } from "./inspector-canvas"
+import { screenRegions, type ScreenRect } from "./screen-regions"
 import type words from "./view-debugger-i18n"
 import {
   corners,
@@ -13,6 +14,7 @@ import {
   descendants,
   initialCamera,
   localImage,
+  screenImage,
   pickPlane,
   projector,
   unproject,
@@ -39,6 +41,13 @@ const styleMatrix = (points: readonly Point[], w: number, h: number) => {
   const matrix = points.length === 4 ? textureMatrix(points, w, h) : undefined
 
   return matrix ? "matrix3d(" + matrix.join(",") + ")" : "scale(0)"
+}
+
+function clipRegions(rects: readonly ScreenRect[], x = 0, y = 0) {
+  if (!rects.length) return "inset(50%)"
+  const path = rects.map((r) => `M${r.x - x} ${r.y - y}h${r.width}v${r.height}h${-r.width}Z`).join("")
+
+  return `path('${path}')`
 }
 
 export default function ViewDebugger(props: Props) {
@@ -203,20 +212,131 @@ export default function ViewDebugger(props: Props) {
     })),
   )
 
+  const reference = createMemo(() => screenImage(props.reference))
+  const [bitmap, setBitmap] = createSignal<HTMLImageElement | undefined>(undefined, { equals: false })
+  const imageId = "sim-vd-screen-" + createUniqueId()
+
+  // At a shared projection, draw the original once to avoid seams between antialiased clips.
+  // This only changes presentation; all measured planes remain available for picking.
+  const flatContents = createMemo(
+    () =>
+      !!reference() &&
+      mode() === "contents" &&
+      root() === undefined &&
+      minimum() === 0 &&
+      maximum() === maxDepth() &&
+      (spacing() === 0 || (camera().yaw === 0 && camera().pitch === 0)),
+  )
+
+  // Allocate visible pixels once for the capture, before focus and depth filters.
+  const crops = createMemo(() => {
+    if (!reference()) return
+    const regions = screenRegions(props.rows, props.width, props.height)
+    const faces = new Map<number, string>()
+
+    for (const row of props.rows) {
+      const rects = regions.byRow.get(row.index)
+
+      if (rects?.length && row.frame) faces.set(row.index, clipRegions(rects, row.frame.x, row.frame.y))
+    }
+
+    return { faces, regions: regions.byRow, base: clipRegions(regions.base) }
+  })
+
   const groups = createMemo(() => {
     const list = layers()
 
     return list.length <= 600 ? list : drawingGroups(list, images(), props.selected)
   })
 
-  const positions = createMemo(() => new Map(layers().map((layer, i) => [layer.row.index, i])))
+  // Large captures share at most two raster runs around the individually selectable face.
+  // Source rectangles stay in screenshot points while each tier receives the current camera transform.
+  function paintRun(canvas: HTMLCanvasElement, start: number, end: number) {
+    const brush = canvas.getContext("2d")
 
-  const reference = createMemo(() => localImage(props.reference))
+    if (!brush) return
+    createKeyed(
+      () => ({
+        project: project(),
+        image: bitmap(),
+        regions: crops()?.regions,
+        layers: layers(),
+        spacing: spacing(),
+        planes: planes(),
+        mode: mode(),
+        theme: ctx.appearance.mode(),
+      }),
+      (state) => {
+        const { x, y } = size()
+        const density = Math.min(window.devicePixelRatio || 1, 2, 2048 / Math.max(x, y, 1))
+        const w = Math.max(1, Math.round(x * density))
+        const h = Math.max(1, Math.round(y * density))
+
+        if (canvas.width !== w) canvas.width = w
+
+        if (canvas.height !== h) canvas.height = h
+        brush.resetTransform()
+        brush.clearRect(0, 0, w, h)
+        const image = state.image
+
+        if (!x || !y || !image || image.currentSrc !== reference() || !state.regions) return
+        const sx = image.naturalWidth / props.width
+        const sy = image.naturalHeight / props.height
+        brush.strokeStyle = getComputedStyle(canvas).stroke
+        let lastTier: number | undefined
+
+        for (let i = start; i < Math.min(end, state.layers.length); i++) {
+          const layer = state.layers[i]
+          const pieces = state.regions.get(layer.row.index)
+
+          if (layer.tier !== lastTier) {
+            const z = layer.tier * state.spacing
+            const a = state.project({ x: 0, y: 0 }, z)
+            const b = state.project({ x: 1, y: 0 }, z)
+            const c = state.project({ x: 0, y: 1 }, z)
+            brush.setTransform(
+              ((b.x - a.x) * w) / x,
+              ((b.y - a.y) * h) / y,
+              ((c.x - a.x) * w) / x,
+              ((c.y - a.y) * h) / y,
+              (a.x * w) / x,
+              (a.y * h) / y,
+            )
+            lastTier = layer.tier
+          }
+
+          for (const r of pieces ?? []) {
+            brush.drawImage(image, r.x * sx, r.y * sy, r.width * sx, r.height * sy, r.x, r.y, r.width, r.height)
+          }
+
+          if (state.mode === "contents") continue
+          const quad = state.planes[i].quad
+          brush.save()
+          brush.setTransform(w / x, 0, 0, h / y, 0, 0)
+
+          if (layer.row.hidden) {
+            brush.setLineDash([3, 2])
+            brush.globalAlpha = 0.55
+          }
+
+          brush.beginPath()
+          brush.moveTo(quad[0].x, quad[0].y)
+
+          for (let j = 1; j < quad.length; j++) brush.lineTo(quad[j].x, quad[j].y)
+          brush.closePath()
+          brush.stroke()
+          brush.restore()
+        }
+      },
+    )
+  }
+
+  const positions = createMemo(() => new Map(layers().map((layer, i) => [layer.row.index, i])))
 
   const summary = () => {
     if (images().size) return t("vdTextures")
 
-    return t(reference() ? "vdBounds" : "vdViewBounds")
+    return t(crops()?.faces.size ? "vdScreenPixels" : reference() ? "vdBounds" : "vdViewBounds")
   }
 
   const points = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
@@ -517,23 +637,44 @@ export default function ViewDebugger(props: Props) {
       >
         <Show when={mode() !== "wire" && reference()}>
           {(src) => (
-            <img
-              class="sim-vd-reference"
-              alt=""
-              draggable={false}
-              src={src()}
-              style={{
-                width: props.width + "px",
-                height: props.height + "px",
-                transform: styleMatrix(base(), props.width, props.height),
-              }}
-            />
+            <>
+              <svg width="0" height="0" aria-hidden="true" class="sim-vd-defs">
+                <defs>
+                  <image
+                    id={imageId}
+                    href={src()}
+                    width={props.width}
+                    height={props.height}
+                    preserveAspectRatio="none"
+                  />
+                </defs>
+              </svg>
+              <img
+                class="sim-vd-reference"
+                hidden={root() !== undefined || minimum() > 0}
+                alt=""
+                draggable={false}
+                src={src()}
+                onLoad={(event) => setBitmap(event.currentTarget)}
+                style={{
+                  width: props.width + "px",
+                  height: props.height + "px",
+                  "clip-path": flatContents() ? undefined : crops()?.base,
+                  transform: styleMatrix(base(), props.width, props.height),
+                }}
+              />
+            </>
           )}
         </Show>
         <For each={groups()}>
           {(group) => {
             if ("start" in group) {
+              const raster = () =>
+                !flatContents() && mode() !== "wire" && crops() && bitmap()?.currentSrc === reference()
+
               const paths = createMemo(() => {
+                if (raster() || (mode() === "contents" && crops())) return { visible: "", hidden: "" }
+
                 const visible: string[] = [],
                   hidden: string[] = []
 
@@ -553,17 +694,26 @@ export default function ViewDebugger(props: Props) {
               })
 
               return (
-                <svg class="sim-vd-wires" aria-hidden="true" data-wire-count={group.end - group.start}>
-                  <path d={paths().visible} />
-                  <path d={paths().hidden} stroke-dasharray="3 2" opacity="0.55" />
-                </svg>
+                <>
+                  <Show when={raster()}>
+                    <canvas
+                      class="sim-vd-raster"
+                      aria-hidden="true"
+                      ref={(el) => paintRun(el, group.start, group.end)}
+                    />
+                  </Show>
+                  <svg class="sim-vd-wires" aria-hidden="true" data-wire-count={group.end - group.start}>
+                    <path d={paths().visible} />
+                    <path d={paths().hidden} stroke-dasharray="3 2" opacity="0.55" />
+                  </svg>
+                </>
               )
             }
 
             const p = group
 
-            const w = Math.max(1, p.row.frame?.width ?? 1),
-              h = Math.max(1, p.row.frame?.height ?? 1)
+            const w = p.row.frame?.width || 1,
+              h = p.row.frame?.height || 1
 
             return (
               <div
@@ -573,6 +723,7 @@ export default function ViewDebugger(props: Props) {
                 data-depth={p.row.depth}
                 data-selected={props.selected === p.row.index}
                 data-hidden={!!p.row.hidden}
+                data-screen-pixels={crops()?.faces.has(p.row.index)}
                 data-texture={images().has(p.row.index)}
                 style={{
                   width: w + "px",
@@ -580,6 +731,13 @@ export default function ViewDebugger(props: Props) {
                   transform: styleMatrix(planes()[positions().get(p.row.index) ?? -1]?.quad ?? [], w, h),
                 }}
               >
+                <Show when={!flatContents() && mode() !== "wire" && crops()?.faces.get(p.row.index)}>
+                  {(clip) => (
+                    <svg class="sim-vd-crop" style={{ "clip-path": clip() }} aria-hidden="true">
+                      <use href={"#" + imageId} x={-(p.row.frame?.x ?? 0)} y={-(p.row.frame?.y ?? 0)} />
+                    </svg>
+                  )}
+                </Show>
                 <Show when={mode() !== "wire" && images().get(p.row.index)}>
                   {(src) => (
                     <img
@@ -659,7 +817,10 @@ export default function ViewDebugger(props: Props) {
               </Show>
               <Show when={!corners(row())}> · {t("vdNoQuad")}</Show>
               <Show when={row().hidden}> · {t("vdHiddenLayer")}</Show>
-              <Show when={!images().has(row().index)}> · {row().contentsReason || t("vdBoundsOnly")}</Show>
+              <Show when={!images().has(row().index)}>
+                {" "}
+                · {crops()?.faces.has(row().index) ? t("vdScreenCrop") : row().contentsReason || t("vdBoundsOnly")}
+              </Show>
             </span>
           )}
         </Show>

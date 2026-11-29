@@ -143,6 +143,87 @@ export async function mockReviewPhones(page: Page) {
   return image
 }
 
+export async function mockTimetableCapture(page: Page) {
+  await mockReviewPhones(page)
+  const colors = { screen: "#34567c", card: "#d5e6ef", button: "#ffcf25", ink: "#772744", badge: "#079d90" }
+
+  const elements = [
+    { label: "Timetable", identifier: "fixture.card", role: "Group", path: [], x: 12, y: 20, width: 136, height: 174 },
+    { label: "Actions", identifier: "fixture.actions", role: "Group", path: [0], x: 18, y: 92, width: 124, height: 78 },
+    {
+      label: "Button strip",
+      identifier: "fixture.strip",
+      role: "Group",
+      path: [0, 0],
+      x: 18,
+      y: 92,
+      width: 124,
+      height: 78,
+    },
+    {
+      label: "Reserve",
+      identifier: "fixture.reserve",
+      role: "Button",
+      path: [0, 0, 0],
+      x: 28,
+      y: 110,
+      width: 92,
+      height: 38,
+    },
+    {
+      label: "Available",
+      identifier: "fixture.badge",
+      role: "StaticText",
+      path: [0, 0, 1],
+      x: 105,
+      y: 134,
+      width: 23,
+      height: 20,
+    },
+  ]
+
+  const image = await page.evaluate(
+    ({ colors, elements }) => {
+      const canvas = document.createElement("canvas")
+      canvas.width = 320
+      canvas.height = 480
+      const brush = canvas.getContext("2d")!
+      brush.scale(2, 2)
+      brush.fillStyle = colors.screen
+      brush.fillRect(0, 0, 160, 240)
+      // The two nested groups are transparent. The badge covers the button's lower right corner.
+
+      for (const [index, color] of [
+        [0, colors.card],
+        [3, colors.button],
+        [4, colors.badge],
+      ] as const) {
+        const box = elements[index]
+        brush.fillStyle = color
+        brush.fillRect(box.x, box.y, box.width, box.height)
+      }
+
+      brush.fillStyle = colors.ink
+      brush.font = "bold 12px sans-serif"
+      brush.fillText("Today", 22, 46)
+      brush.font = "bold 10px sans-serif"
+      brush.fillText("Reserve", 61, 138)
+      // A filled T beside the label gives the text-color check a sample inside the stroke on every platform.
+      brush.fillRect(39, 117, 25, 6)
+      brush.fillRect(45, 117, 13, 20)
+
+      return canvas.toDataURL()
+    },
+    { colors, elements },
+  )
+
+  await page.route("**/ios-simulator/snapshot?*", (route) =>
+    route.fulfill({ json: { image, width: 160, height: 240, hierarchyKind: "full", elements } }),
+  )
+
+  return { colors, elements, image }
+}
+
 export async function mockViewHierarchy(page: Page, sessionID: string) {
   await mockReviewPhones(page)
   const bundleId = "com.example.cards"

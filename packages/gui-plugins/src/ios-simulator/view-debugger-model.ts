@@ -194,8 +194,12 @@ export function descendants(rows: readonly ViewDebuggerRow[], root: number) {
   return found
 }
 
+export function screenImage(src?: string) {
+  return src && /^data:image\/(?:png|jpeg);base64,/.test(src) ? src : undefined
+}
+
 export function localImage(src?: string) {
-  return src && src.length <= 12 * 1024 * 1024 && /^data:image\/(?:png|jpeg);base64,/.test(src) ? src : undefined
+  return src && src.length <= 12 * 1024 * 1024 ? screenImage(src) : undefined
 }
 
 /** Layout-only tiers. Never use them as native hierarchy depths or review evidence. */
