@@ -60,6 +60,8 @@ a second capture.
 4. Right-click an element or press Shift+F10, write a comment, and press Enter to attach it to the current chat draft. Add more comments on other elements, properties or constraints, then use the ordinary chat **Send**. The code review shortcut (⌘+Enter on macOS, Ctrl+Enter elsewhere) sends just the current comment immediately. Before sending, select a draft card to edit it or remove it from chat. The inspector clears its pending markers when the comments leave the composer.
 5. Expand the app selector in **Properties** for SDK inspection of an instrumented Debug build. Request a fresh capture for runtime properties and constraints. Verified source links open the declaration in the existing file viewer. Expand **Review evidence** on the selected element to view sent observations, compare captures, or verify a measured criterion. The agent receives readable comments, measurements and any source ranges included by the reviewer.
 
+If a named application's quick accessibility capture contains only direct children, Inspect automatically requests the full XCTest hierarchy. The quick capture stays usable while the request runs and if it fails. Choose **Load full hierarchy** to retry. **Show all nodes** reveals measured anonymous containers at their original hierarchy paths.
+
 Advanced inspection requires the optional Debug-only SDK in the target. The build, install, removal and opt-in capture instructions are in the [SDK guide](README.md).
 
 ### Watching the running app

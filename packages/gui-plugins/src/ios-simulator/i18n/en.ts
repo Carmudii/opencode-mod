@@ -46,6 +46,7 @@ export default {
   readingTree: "Reading hierarchy…",
   readingProperties: "Loading properties…",
   loadFullHierarchy: "Load full hierarchy",
+  loadingFullHierarchy: "Loading view hierarchy…",
   selectElement: "Select an element to see its properties.",
   commentElement: "Add review comment",
   mode: "Simulator mode",

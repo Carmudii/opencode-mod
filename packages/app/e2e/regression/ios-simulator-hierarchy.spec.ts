@@ -151,6 +151,131 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   await expect(cards).toHaveCount(0)
 })
 
+test("a flat application hierarchy loads its full tree automatically and stays selectable through a failed load and retry", async ({
+  page,
+}) => {
+  await openSession(page, { name: "Trail", seed: { panes: { ses_trail: { review: true } } } })
+  await mockReviewPhones(page)
+  await mockIosReview(page, "ses_trail")
+
+  const images = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 100
+    canvas.height = 200
+    const ctx = canvas.getContext("2d")!
+    ctx.fillStyle = "white"
+    ctx.fillRect(0, 0, 100, 200)
+    ctx.fillStyle = "#245780"
+    ctx.fillText("Trail map", 12, 20)
+    ctx.fillText("Routes", 12, 54)
+    ctx.fillText("Guide", 12, 104)
+    ctx.fillText("Trail status", 12, 153)
+    const quick = canvas.toDataURL()
+    ctx.fillRect(8, 111, 68, 2)
+
+    return { quick, full: canvas.toDataURL() }
+  })
+
+  const root = element([], "", "Trail map", [0, 0, 100, 200], "AXApplication")
+  const routes = element([0], "fixture.routes", "Routes", [8, 36, 78, 26], "AXButton")
+  const guide = element([1], "fixture.guide", "Guide", [8, 84, 78, 30], "AXButton")
+  const status = element([2], "fixture.status", "Trail status", [8, 140, 60, 20], "AXStaticText")
+  const quick = [root, routes, guide, status]
+
+  const full = [
+    element([0], "", "Trail map", [0, 0, 100, 200]),
+    element([0, 1, 0], "fixture.region", "Map controls", [4, 30, 90, 96]),
+    { ...routes, path: [0, 1, 0, 0], role: "" },
+    element([0, 1, 0, 1], "", "", [6, 74, 84, 44]),
+    { ...guide, path: [0, 1, 0, 1, 3], role: "" },
+    element([0, 2], "fixture.other", "Guide", [5, 156, 62, 20]),
+    { ...status, path: [0, 4], role: "" },
+  ]
+
+  const requests: string[] = []
+  const failFirst = Promise.withResolvers<void>()
+  await page.route("**/ios-simulator/snapshot?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const detail = params.get("detail")
+    requests.push(params.get("udid") + "/" + detail)
+
+    if (detail === "full" && requests.filter((request) => request === "a/full").length === 1) {
+      await failFirst.promise
+
+      return route.fulfill({ status: 503, json: { message: "Detailed inspection temporarily unavailable" } })
+    }
+
+    const snapshot =
+      detail === "quick"
+        ? { image: images.quick, hierarchyKind: "accessibility", elements: quick }
+        : { image: images.full, hierarchyKind: "full", elements: full }
+
+    return route.fulfill({ json: { ...snapshot, width: 100, height: 200 } })
+  })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    const hierarchy = panel.getByRole("region", { name: "View hierarchy" })
+    const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
+    const image = viewport.getByRole("img", { name: "Simulator screenshot" })
+    const properties = panel.getByRole("region", { name: "Properties", exact: true })
+    const quickRoutes = hierarchy.getByRole("treeitem", { name: "Routes AXButton", exact: true })
+    const parent = hierarchy.getByRole("treeitem", { name: "Map controls", exact: true })
+    const statusRow = hierarchy.getByRole("treeitem", { name: /^Trail status(?: AXStaticText)?$/ })
+    await expect(quickRoutes).toBeVisible()
+    await expect(statusRow).toHaveCount(1)
+    await expect.poll(() => requests).toEqual(["a/quick", "a/full"])
+    await expect(hierarchy.getByText("Loading view hierarchy…", { exact: true })).toBeVisible()
+    await expect(parent).toHaveCount(0)
+    await expect(image).toHaveAttribute("src", images.quick)
+    await quickRoutes.click()
+    await expect(properties.getByRole("heading", { name: "Routes", exact: true })).toBeVisible()
+    const failed = page.waitForResponse((res) => res.url().includes("/ios-simulator/snapshot?") && res.status() === 503)
+    failFirst.resolve()
+    await failed
+    const retry = hierarchy.getByRole("button", { name: "Load full hierarchy", exact: true })
+    await expect(retry).toBeEnabled()
+    await expect(quickRoutes).toHaveAttribute("aria-selected", "true")
+    await expect(image).toHaveAttribute("src", images.quick)
+    await hierarchy.getByRole("treeitem", { name: "Guide AXButton", exact: true }).click()
+    await expect(properties.getByRole("heading", { name: "Guide", exact: true })).toBeVisible()
+    expect(requests).toEqual(["a/quick", "a/full"])
+    await retry.click()
+    await expect(parent).toBeVisible()
+    await expect(image).toHaveAttribute("src", images.full)
+    await expect(retry).toHaveCount(0)
+    await expect(quickRoutes).toHaveCount(0)
+    await expect(statusRow).toHaveCount(1)
+    const selected = hierarchy.getByRole("treeitem", { selected: true })
+    await expect(selected).toHaveAttribute("data-node-key", "root/0/1/0/1/3")
+    await expect(selected).toHaveAccessibleDescription("fixture.guide")
+    await expect(viewport.getByRole("button", { name: "Guide", exact: true, pressed: true })).toBeVisible()
+    await selected.hover()
+    const outline = viewport.locator(".sim-parent-outline")
+    await expect(outline).toBeVisible()
+    const outlinedParent = await outline.boundingBox()
+    await hierarchy.getByRole("button", { name: "Show all nodes", exact: true }).click()
+    const wrapper = hierarchy.locator('[role="treeitem"][data-node-key="root/0/1/0/1"]')
+    await expect(wrapper).toHaveAccessibleName("Container")
+    await wrapper.press("Enter")
+    await expect(wrapper).toHaveAttribute("aria-selected", "true")
+    const selectedHit = viewport.getByRole("button", { name: "Container", exact: true, pressed: true })
+    await expect(selectedHit).toBeVisible()
+    expect(await selectedHit.boundingBox()).toEqual(outlinedParent)
+
+    const bounds = properties
+      .getByRole("region", { name: "Element details", exact: true })
+      .locator(":scope > section")
+      .filter({ has: page.getByRole("heading", { name: "Bounds", exact: true }) })
+
+    await expect(bounds.getByRole("definition")).toHaveText(["6 pt", "74 pt", "84 pt", "44 pt"])
+    expect(requests).toEqual(["a/quick", "a/full", "a/full"])
+  } finally {
+    failFirst.resolve()
+  }
+})
+
 test("keyboard navigation survives a folded AX label disappearing and a whitespace-only filter", async ({ page }) => {
   const { panel, tree, filter } = await openHierarchy(page)
   const child = tree.locator('[data-node-key="root/0/0/0/0/0/0/0"]')

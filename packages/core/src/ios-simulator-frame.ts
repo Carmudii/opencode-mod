@@ -71,24 +71,34 @@ async function capture(udid: string, signal: AbortSignal): Promise<Frame> {
   }
 }
 
-function sharedFrame(udid: string, signal: AbortSignal) {
+function waitForCapture(result: Promise<Frame>, signal: AbortSignal) {
+  return new Promise<Frame>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener("abort", abort, { once: true })
+    result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+  })
+}
+
+export async function sharedFrame(udid: string, signal: AbortSignal, read = capture) {
   signal.throwIfAborted()
   let current = active.get(udid)
+  if (current?.controller.signal.aborted) {
+    // The old capture retains its slot until both child processes and cleanup finish.
+    await waitForCapture(current.result, signal).catch(() => signal.throwIfAborted())
+    signal.throwIfAborted()
+    current = active.get(udid)
+  }
   if (!current) {
     if (active.size >= 4) throw new Error("Too many simultaneous simulator frame captures")
     const controller = new AbortController()
-    const result = capture(udid, controller.signal).finally(() => active.delete(udid))
+    const result = read(udid, controller.signal).finally(() => active.delete(udid))
     current = { controller, result, watchers: 0 }
     active.set(udid, current)
   }
   const job = current
   if (job.controller.signal.aborted) throw new Error("The previous simulator capture is stopping")
   job.watchers++
-  return new Promise<Frame>((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    signal.addEventListener("abort", abort, { once: true })
-    job.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
-  }).finally(() => {
+  return waitForCapture(job.result, signal).finally(() => {
     if (--job.watchers === 0) job.controller.abort()
   })
 }

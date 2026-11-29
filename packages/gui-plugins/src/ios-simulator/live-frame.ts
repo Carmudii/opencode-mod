@@ -24,7 +24,7 @@ export type Picture = {
 }
 
 /** Official stills are full size. sim-video rounds each 40% encoder axis independently. */
-export function matchesCalibratedSize(display: Picture, calibrated: Picture) {
+export function matchesCalibratedSize(display: Pick<Picture, "imageWidth" | "imageHeight">, calibrated: Picture) {
   if (display.imageWidth === calibrated.imageWidth && display.imageHeight === calibrated.imageHeight) return true
 
   return (
@@ -317,6 +317,15 @@ export function liveFrame(props: FrameProps) {
           const picture = await read(mode)
 
           if (signal.aborted || !picture) return
+          // A cached still can arrive after a newer video packet. Keep the displayed
+          // sample and its evidence together until a new observation or a capture reset.
+
+          if (mode === "passive" && sample && (picture.capturedAt ?? NaN) < (sample.picture.capturedAt ?? NaN)) {
+            unchanged = Math.min(unchanged + 1, 7)
+
+            return
+          }
+
           const display = photo()
 
           const separate =

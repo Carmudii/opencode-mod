@@ -20,7 +20,8 @@ import {
   comparisonName,
   comparisonMeasurements,
   comparisonPeers,
-  matchingElement,
+  elementLocator,
+  matchingReviewElement,
   properties,
   thumbnail,
   referenceThumbnail,
@@ -640,6 +641,7 @@ export function ReviewTarget(
       const sdkScreen = snapshot?.screen
 
       const element = props.element
+      const locator = !view && props.shot.elements.includes(element) && elementLocator(props.shot, element)
       const edgeId = fieldTargets().find((entry) => entry.key === focus)?.edgeId
       const edge = picked?.constraintDetails?.find((entry) => entry.id === edgeId)
       const selectedKey = focus.replace(/^property:/, "")
@@ -650,6 +652,11 @@ export function ReviewTarget(
             identifier: element.identifier.slice(0, 256),
             label: element.label.slice(0, 256),
             role: element.role.slice(0, 128),
+            ...(locator && {
+              identifierCount: locator.identifierCount,
+              ...(element.label.length <= 256 &&
+                element.role.length <= 128 && { signatureCount: locator.signatureCount }),
+            }),
             frame: { x: element.x, y: element.y, width: element.width, height: element.height },
             units: "pt",
             capturedAt: props.capturedAt,
@@ -738,7 +745,7 @@ export function ReviewTarget(
     }
   }
 
-  function sameElement(row: IosReview.Draft) {
+  function sameElement(row: IosReview.Draft, historical = false) {
     if (row.udid !== props.udid || (row.bundleId && bundle() && row.bundleId !== bundle())) return false
     const view = native()
     const recorded = row.viewHierarchy
@@ -758,11 +765,7 @@ export function ReviewTarget(
 
     if (row.identifier !== props.identifier) return false
 
-    const index = matchingElement(props.shot, {
-      identifier: row.identifier,
-      targetPath: row.accessibilityPath?.path,
-      hierarchyKind: row.accessibilityPath?.kind,
-    })
+    const index = matchingReviewElement(props.shot, row, historical)
 
     return index !== undefined && props.shot.elements[index] === props.element
   }
@@ -897,7 +900,7 @@ export function ReviewTarget(
         modifiers={modifiers()}
         constraints={fieldTargets()}
         review={startComment}
-        comments={props.pending.filter(sameElement).map((row) => row.note)}
+        comments={props.pending.filter((row) => sameElement(row)).map((row) => row.note)}
         source={
           <>
             <For each={references()}>
@@ -919,7 +922,7 @@ export function ReviewTarget(
           </>
         }
       />
-      <ReviewEvidence {...props} includes={sameElement} />
+      <ReviewEvidence {...props} includes={(row) => sameElement(row, true)} />
       <Show keyed when={anchor()}>
         {(point) => (
           <ReviewPopup
@@ -1134,11 +1137,7 @@ export function ReviewMarkers(props: {
     for (const item of props.pending) {
       if (item.udid !== props.udid || item.viewHierarchy?.kind === "sdk") continue
 
-      const index = matchingElement(props.shot, {
-        identifier: item.identifier,
-        targetPath: item.accessibilityPath?.path,
-        hierarchyKind: item.accessibilityPath?.kind,
-      })
+      const index = matchingReviewElement(props.shot, item)
 
       if (index === undefined) continue
       const previous = groups.get(index)

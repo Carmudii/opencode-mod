@@ -1,4 +1,5 @@
-import { Predicate } from "effect"
+import type { IosReview } from "@opencode/schema/ios-review"
+import { Option, Predicate, Schema } from "effect"
 import type { capture } from "./api"
 
 export type Snapshot = Awaited<ReturnType<typeof capture>>
@@ -43,23 +44,94 @@ export async function thumbnail(shot: Snapshot, element: Component) {
   return canvas.toDataURL("image/png")
 }
 
-export function matchingElement(
-  shot: Snapshot,
-  item: { identifier: string; targetPath?: readonly number[]; hierarchyKind?: Snapshot["hierarchyKind"] },
-) {
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const readAX = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ax: Schema.Struct({
+        label: Schema.String,
+        role: Schema.String,
+        identifierCount: Schema.optionalKey(count),
+        signatureCount: Schema.optionalKey(count),
+      }),
+    }),
+  ),
+)
+
+export type ElementLocator = Pick<Component, "identifier" | "label" | "role"> & {
+  hierarchyKind: NonNullable<Snapshot["hierarchyKind"]>
+  targetPath?: readonly number[]
+  identifierCount: number
+  signatureCount?: number
+}
+
+export function elementLocator(shot: Snapshot, element: Component): ElementLocator {
+  const { identifier, label, role, path } = element
+  const candidates = shot.elements.filter((row) => row.identifier === identifier)
+
+  return {
+    identifier,
+    label,
+    role,
+    targetPath: path,
+    hierarchyKind: shot.hierarchyKind ?? "full",
+    identifierCount: candidates.length,
+    signatureCount: candidates.filter((row) => row.label === label && row.role === role).length,
+  }
+}
+
+export function matchingElement(shot: Snapshot, item: ElementLocator) {
   const candidates = shot.elements
     .map((element, index) => ({ element, index }))
     .filter(({ element }) => element.identifier === item.identifier)
 
-  if (item.identifier && candidates.length === 1) return candidates[0].index
+  if (item.identifier && item.identifierCount === 1 && candidates.length === 1) return candidates[0].index
   // Older snapshots used the full XCTest tree. The fast accessibility tree has its own index paths.
-  if ((shot.hierarchyKind ?? "full") !== (item.hierarchyKind ?? "full")) return
+  const path = item.targetPath?.join("/")
 
-  const samePath = candidates.filter(
-    ({ element }) => item.targetPath && JSON.stringify(item.targetPath) === JSON.stringify(element.path),
-  )
+  if (path === undefined || (shot.hierarchyKind ?? "full") !== item.hierarchyKind || (!item.label && !item.role)) return
+  const peers = candidates.filter(({ element }) => element.label === item.label && element.role === item.role)
+
+  // An indistinguishable sibling can inherit the selected sibling's path when the list shrinks.
+  if (peers.length !== item.signatureCount) return
+  const samePath = peers.filter(({ element }) => element.path?.join("/") === path)
 
   return samePath.length === 1 ? samePath[0].index : undefined
+}
+
+export function matchingReviewElement(
+  shot: Snapshot,
+  row: Pick<IosReview.Draft, "identifier" | "title" | "properties" | "accessibilityPath">,
+  historical = false,
+) {
+  const ax = Option.getOrUndefined(readAX(row.properties))?.ax
+  const path = row.accessibilityPath
+
+  if (ax?.identifierCount !== undefined)
+    return matchingElement(shot, {
+      identifier: row.identifier,
+      label: ax.label,
+      role: ax.role,
+      identifierCount: ax.identifierCount,
+      signatureCount: ax.signatureCount,
+      targetPath: path?.path,
+      hierarchyKind: path?.kind ?? "full",
+    })
+
+  // A legacy review can be read at its recorded location even if it lacks the counts needed to move a marker.
+  if (!historical || !path || path.kind !== (shot.hierarchyKind ?? "full") || (!ax && !row.identifier)) return
+  const location = path.path.join("/")
+
+  const matches = shot.elements.flatMap((element, index) =>
+    element.identifier === row.identifier &&
+    element.path?.join("/") === location &&
+    (ax ? element.label === ax.label && element.role === ax.role : element.label === row.title)
+      ? [index]
+      : [],
+  )
+
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 export async function referenceThumbnail(file: File) {

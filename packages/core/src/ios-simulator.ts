@@ -62,10 +62,20 @@ function bounds(view: View) {
   if (right > x && bottom > y) return { x, y, width: right - x, height: bottom - y }
 }
 
+export function snapshotScreen(root: View, pixelWidth: number, pixelHeight: number) {
+  const screen = [root, ...(root.children ?? [])].map(bounds).find((rect) => rect?.x === 0 && rect.y === 0)
+  if (!screen) throw new Error("Accessibility hierarchy returned no screen bounds")
+  // Allow one physical pixel of rounding when converting logical points.
+  if (Math.abs(screen.width * pixelHeight - screen.height * pixelWidth) > Math.max(screen.width, screen.height))
+    throw new Error("Screenshot dimensions changed relative to the accessibility hierarchy. Refresh the snapshot.")
+  return screen
+}
+
 type Ancestor = { path: number[]; label: string; identifier: string; role: string }
 
-function* elements(
+export function* snapshotElements(
   root: View,
+  detail: "quick" | "full",
   path: number[] = [],
   ancestors: Ancestor[] = [],
 ): Generator<
@@ -84,9 +94,10 @@ function* elements(
   const role = a.role || a.class || ""
   const identity = { path, label, identifier, role }
   const frame = bounds(root)
-  if (frame && (label || identifier || role)) yield { ...identity, ...frame, attributes: a, ancestors }
+  if (frame && (label || identifier || role || (detail === "full" && root.children?.length)))
+    yield { ...identity, ...frame, attributes: a, ancestors }
   const parents = [...ancestors, identity]
-  for (const [index, child] of (root.children ?? []).entries()) yield* elements(child, [...path, index], parents)
+  for (const [index, child] of (root.children ?? []).entries()) yield* snapshotElements(child, detail, [...path, index], parents)
 }
 
 const selectBootedDevice = Effect.fn(function* (requested?: string) {
@@ -123,13 +134,12 @@ export const simulatorSnapshot = Effect.fn(function* (requested?: string, detail
     try: async (signal) => {
       const quick = detail === "quick" ? await idbHierarchy(udid, signal) : undefined
       const root: View = quick ?? (await hierarchy(udid, signal))
-      const screen = [root, ...(root.children ?? [])].map(bounds).find((rect) => rect?.x === 0 && rect.y === 0)
-      if (!screen) throw new Error("Maestro returned no screen bounds")
       const dir = await mkdtemp(join(tmpdir(), "opencode-simulator-"))
       try {
         const path = join(dir, "screen.png")
         await run("/usr/bin/xcrun", ["simctl", "io", udid, "screenshot", path], { signal, timeout: 20000 })
         const png = await readFile(path)
+        const screen = snapshotScreen(root, png.readUInt32BE(16), png.readUInt32BE(20))
         return {
           udid,
           runtime,
@@ -138,7 +148,7 @@ export const simulatorSnapshot = Effect.fn(function* (requested?: string, detail
           image: "data:image/png;base64," + png.toString("base64"),
           width: screen.width,
           height: screen.height,
-          elements: Array.from(elements(root)),
+          elements: Array.from(snapshotElements(root, quick ? "quick" : "full")),
         }
       } finally {
         await rm(dir, { recursive: true, force: true })

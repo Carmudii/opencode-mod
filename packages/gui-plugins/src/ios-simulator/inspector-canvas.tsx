@@ -76,7 +76,7 @@ export default function InspectorCanvas(props: {
                 type="button"
                 class="sim-hit"
                 style={bounds(element)}
-                aria-label={element.label || element.identifier || element.role}
+                aria-label={element.label || element.identifier || element.role || ctx.t("simTreeContainer")}
                 aria-pressed={props.selected === index}
                 aria-haspopup="dialog"
                 tabindex={
@@ -134,7 +134,9 @@ export default function InspectorCanvas(props: {
         >
           {(el) => (
             <>
-              <strong>{[el().role, el().label || el().identifier].filter(Boolean).join(" · ")}</strong>
+              <strong>
+                {[el().role, el().label || el().identifier].filter(Boolean).join(" · ") || ctx.t("simTreeContainer")}
+              </strong>
               <span>
                 x {el().x}, y {el().y} · {el().width} × {el().height} pt
               </span>

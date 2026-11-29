@@ -48,10 +48,13 @@ test("reverse selection restores a folded echo without merging two actionable si
   expect(visibleNodes(raw, new Set(), "root/0/0").at(-1)?.node.index).toBe(1)
 })
 
-test("unidentified neighboring branch retains a neutral disclosure and all its raw targets", () => {
-  const tree = focusedHierarchy(hierarchy([row([0], "Demo"), row([1, 0, 0], "Cellular"), row([1, 0, 1], "Battery")]))
-  const branch = tree.roots[1]
-  expect(branch.kind).toBe("branch")
-  expect(branch.children.map((n) => n.index)).toEqual([1, 2])
-  expect(visibleNodes(tree, new Set(), "").length).toBe(2)
+test.each([true, false])("keeps an unidentified neighboring branch grouped (measured: %p)", (measured) => {
+  const branch = measured ? [row([1])] : []
+  const tree = focusedHierarchy(
+    hierarchy([row([0], "Demo"), ...branch, row([1, 0, 0], "Cellular"), row([1, 0, 1], "Battery")]),
+  )
+  expect(tree.roots[1].kind).toBe("branch")
+  expect(tree.roots[1].index).toBe(measured ? 1 : undefined)
+  expect(tree.roots[1].children.map((n) => n.label)).toEqual(["Cellular", "Battery"])
+  expect(visibleNodes(tree, new Set(), "")).toHaveLength(2)
 })

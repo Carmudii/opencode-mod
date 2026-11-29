@@ -1,6 +1,17 @@
-import type { Component } from "./review-evidence"
+import type { Component, Snapshot } from "./review-evidence"
 
 type Identity = Pick<Component, "label" | "identifier" | "role">
+
+export function isFlatApplication(shot: Snapshot) {
+  const root = shot.elements[0]
+  return (
+    shot.hierarchyKind === "accessibility" &&
+    root?.role === "AXApplication" &&
+    root.path?.length === 0 &&
+    !!root.label.trim() &&
+    shot.elements.every((element) => element.path !== undefined && element.path.length <= 1)
+  )
+}
 
 export interface ElementNode extends Identity {
   key: string
@@ -119,7 +130,7 @@ export function focusedHierarchy(raw: ReturnType<typeof hierarchy>, keep?: numbe
       }
 
       const anonymous = !node.label && !node.identifier && /^(?:|container|group|axgroup)$/i.test(node.role)
-      const neutral = anonymous && node.index === undefined && !parent && node.children.length && namedSibling
+      const neutral = anonymous && !parent && node.children.length && namedSibling
       const pinned = node.index !== undefined && node.index === keep
 
       if (!pinned && !neutral && anonymous && node.children.length) {

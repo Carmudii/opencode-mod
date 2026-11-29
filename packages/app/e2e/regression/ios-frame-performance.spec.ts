@@ -1,12 +1,22 @@
 import { setTimeout as captureDelay } from "node:timers/promises"
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
+import { sessionHref } from "../utils/app"
 import { mockIosReview } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
-for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) {
+for (const scenario of ["recover", "input", "pause", "dispatch wake", "reordered", "switch session"] as const) {
   test(`simulator live viewport: ${scenario}`, async ({ page }) => {
-    await openSession(page, { name: "Live", seed: { panes: { ses_live: { review: true } } } })
+    await openSession(page, {
+      name: "Live",
+      seed: { panes: { ses_live: { review: true } } },
+      ...(scenario === "switch session" && {
+        sessions: [
+          { id: "ses_live", title: "Live" },
+          { id: "ses_next", title: "Next session" },
+        ],
+      }),
+    })
     await mockIosReview(page, "ses_live")
     await page.route("**/ios-simulator/snapshot?*", (route) =>
       route.fulfill({ status: 503, json: { message: "Inspection unavailable" } }),
@@ -35,6 +45,8 @@ for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) 
     let previousFrame = performance.now()
     let applied = false
     let count = 0
+    let reorderedReads = 0
+    const epoch = Date.now()
     await page.route("**/ios-simulator/devices", (r) =>
       r.fulfill({ json: { devices: [{ udid: "A", name: "Phone" }] } }),
     )
@@ -59,9 +71,15 @@ for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) 
         await release.promise
       }
 
+      if (scenario === "reordered" && applied) {
+        reorderedReads++
+
+        if (reorderedReads > 2) await release.promise
+      }
+
       await r.fulfill({
         json: {
-          image: images[recovering || applied ? 1 : 0],
+          image: images[scenario === "reordered" ? Number(reorderedReads === 1) : Number(recovering || applied)],
           pixelWidth: 100,
           pixelHeight: 200,
           ...(new URL(r.request().url()).searchParams.get("mode") !== "passive" && {
@@ -71,7 +89,9 @@ for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) 
           ...(scenario === "dispatch wake" && {
             reference: { pixelWidth: 100, pixelHeight: 200, capturedAt: new Date().toISOString() },
           }),
-          capturedAt: new Date().toISOString(),
+          capturedAt: new Date(
+            scenario === "reordered" ? epoch + (reorderedReads === 1 ? 200 : 100) : Date.now(),
+          ).toISOString(),
         },
       })
 
@@ -92,6 +112,19 @@ for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) 
     const surface = panel.getByRole("region", { name: "Control simulator screen" })
     await expect(surface).toHaveAttribute("aria-disabled", "false")
     const image = panel.getByRole("img", { name: "Simulator screenshot" })
+
+    if (scenario === "reordered") {
+      applied = true
+
+      try {
+        await expect.poll(() => reorderedReads).toBeGreaterThan(2)
+        await expect(image).toHaveAttribute("src", images[1], { timeout: 1000 })
+      } finally {
+        release.resolve()
+      }
+
+      return
+    }
 
     if (scenario === "recover") {
       await image.evaluate((el) => el.setAttribute("data-original-node", "yes"))
@@ -130,6 +163,24 @@ for (const scenario of ["recover", "input", "pause", "dispatch wake"] as const) 
     }
 
     expect(actions).toHaveLength(1)
+
+    if (scenario === "switch session") {
+      const aborted = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/ios-simulator/action"))
+
+      try {
+        await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_next")}"]`).click()
+        await aborted
+        await expect(surface).toHaveCount(0)
+      } finally {
+        release.resolve()
+      }
+
+      await page.clock.install()
+      await page.clock.fastForward(5000)
+      expect(actions).toHaveLength(1)
+
+      return
+    }
 
     if (scenario === "pause") {
       const visibility = (hidden: boolean) =>
@@ -384,8 +435,9 @@ test("passive playback requires corresponding calibrated pixels before sending a
 
 test("a current host reference avoids repeat capture after idle, while stale and rotated references cannot authorize taps", async ({
   page,
-}) => {
+}, info) => {
   await page.clock.install()
+  await page.setViewportSize({ width: 2300, height: 1800 })
   await openSession(page, { name: "Reference", seed: { panes: { ses_reference: { review: true } } } })
   await mockIosReview(page, "ses_reference")
   await page.route("**/ios-simulator/snapshot?*", (r) =>
@@ -411,6 +463,7 @@ test("a current host reference avoids repeat capture after idle, while stale and
   let mode: "scaled" | "full" | "stale" | "rotated" = "scaled"
   let calibration = 0
   let taps = 0
+  let delivered: { x: number; y: number } | undefined
   let passive = 0
   let blocked: ReturnType<typeof Promise.withResolvers<void>> | undefined
   await page.route("**/ios-simulator/frame?*", async (r) => {
@@ -443,7 +496,13 @@ test("a current host reference avoids repeat capture after idle, while stale and
     if (visual) passive++
   })
   await page.route("**/ios-simulator/action", async (r) => {
-    if (r.request().postDataJSON().action.type === "tap") taps++
+    const { action } = r.request().postDataJSON()
+
+    if (action.type === "tap") {
+      taps++
+      delivered = action
+    }
+
     await r.fulfill({ json: { ok: true } })
   })
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
@@ -454,6 +513,11 @@ test("a current host reference avoids repeat capture after idle, while stale and
   const surface = panel.getByRole("region", { name: "Control simulator screen" })
   await expect(surface).toHaveAttribute("aria-disabled", "false")
   const initial = calibration
+  const zoom = panel.getByRole("button", { name: "Zoom in" })
+
+  for (let i = 0; i < 6; i++) await zoom.click()
+  const measuredBoxes = []
+  let scaledBox: { width: number; height: number } | undefined
 
   for (const kind of ["scaled", "full"] as const) {
     mode = kind
@@ -461,11 +525,51 @@ test("a current host reference avoids repeat capture after idle, while stale and
     await page.clock.fastForward(1250)
     await expect.poll(() => passive).toBeGreaterThan(count)
     await expect(img).toHaveAttribute("src", images[kind === "scaled" ? 0 : 1])
-    await surface.click()
+    const box = await surface.boundingBox()
+
+    if (!box) throw new Error("Missing touch surface")
+
+    const display = await img.boundingBox()
+    expect(display).toEqual(box)
+
+    if (kind === "scaled") scaledBox = box
+    else {
+      expect(Math.abs(box.height - scaledBox!.height), "touch overlay height across encoding resolutions").toBeLessThan(
+        0.5,
+      )
+      expect(Math.abs(box.width - scaledBox!.width), "touch overlay width across encoding resolutions").toBeLessThan(
+        0.5,
+      )
+    }
+
+    const hit = await img.evaluate((node) => {
+      const area = node.closest(".sim-stage")!.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+
+      const x = Math.ceil(
+        Math.max(area.left, box.left) + (Math.min(area.right, box.right) - Math.max(area.left, box.left)) * 0.3,
+      )
+
+      const y = Math.ceil(
+        Math.max(area.top, box.top) + (Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top)) * 0.6,
+      )
+
+      return {
+        x,
+        y,
+        logicalX: Math.floor(((x - box.left) * 393) / box.width),
+        logicalY: Math.floor(((y - box.top) * 852) / box.height),
+      }
+    })
+
+    await page.mouse.click(hit.x, hit.y)
     await expect.poll(() => taps).toBe(kind === "scaled" ? 1 : 2)
+    expect(delivered).toMatchObject({ x: hit.logicalX, y: hit.logicalY })
+    measuredBoxes.push({ kind, box, hit, delivered })
     expect(calibration).toBe(initial)
   }
 
+  await writeFile(info.outputPath("encoding-rects.json"), JSON.stringify(measuredBoxes))
   mode = "stale"
   blocked = Promise.withResolvers<void>()
   const count = passive

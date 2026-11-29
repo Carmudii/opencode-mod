@@ -190,6 +190,13 @@ export default function Controls(
       }
   }
 
+  const layout = () => {
+    const display = picture()
+    const basis = live.measured()
+
+    return display && basis && matchesCalibratedSize(display, basis) ? basis : display
+  }
+
   const geometry = () => {
     const photo = live.photo()
     const decoded = loaded()
@@ -492,7 +499,7 @@ export default function Controls(
 
   return (
     <>
-      <Viewport aspect={picture()?.aspect} imageWidth={picture()?.imageWidth} passive={!interactive()}>
+      <Viewport aspect={layout()?.aspect} imageWidth={layout()?.imageWidth} passive={!interactive()}>
         <div class="sim-screen">
           <Show
             when={picture()}
@@ -507,6 +514,7 @@ export default function Controls(
                 <img
                   draggable={false}
                   class="block max-w-full max-h-[60vh] w-auto h-auto"
+                  style={{ "aspect-ratio": "var(--sim-aspect)" }}
                   src={photo().image}
                   onLoad={(e) => {
                     const image = e.currentTarget.currentSrc

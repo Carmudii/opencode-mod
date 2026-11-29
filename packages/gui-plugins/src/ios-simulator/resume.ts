@@ -1,5 +1,5 @@
 import type { MountedSession, ServerRef } from "@opencode/plugin/gui"
-import type { Snapshot } from "./review-evidence"
+import type { ElementLocator, Snapshot } from "./review-evidence"
 import type { SceneCapture } from "./debugger-scene"
 import type { IosReview } from "@opencode/schema/ios-review"
 
@@ -24,13 +24,7 @@ export type SimulatorResume = {
   layerRevision?: number
   layers?: { capture: SceneCapture; received: number; request: number }
   layerSelection?: { udid: string; scene: number; target: IosReview.ViewHierarchy }
-  selection?: {
-    udid: string
-    scene: number
-    identifier: string
-    targetPath?: readonly number[]
-    hierarchyKind?: Snapshot["hierarchyKind"]
-  }
+  selection?: { udid: string; scene: number } & ElementLocator
   lastFrame?: { udid: string; frame: { image: string; width: number; height: number } }
 }
 

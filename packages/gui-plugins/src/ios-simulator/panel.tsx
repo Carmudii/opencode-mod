@@ -1,5 +1,5 @@
 import { batch, createMemo, createSignal, onCleanup, Show } from "solid-js"
-import { createLatest, Style, usePanel, usePlugin, type PanelProps } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, Style, usePanel, usePlugin, type PanelProps } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Popover } from "@opencode/ui/popover"
@@ -11,6 +11,7 @@ import { IosReview } from "@opencode/schema/ios-review"
 import { capture } from "./api"
 import Controls from "./controls"
 import Hierarchy from "./hierarchy"
+import { isFlatApplication } from "./hierarchy-model"
 import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
@@ -20,7 +21,7 @@ import { SimulatorLoading } from "./loading"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import { ReviewTarget } from "./review"
-import { matchingElement, type Component } from "./review-evidence"
+import { elementLocator, matchingElement, type Component } from "./review-evidence"
 import type { Detail, Mode, SimulatorResume } from "./resume"
 import System from "./system"
 import css from "./panel.css?inline"
@@ -231,6 +232,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return inspect() && !watching() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
   })
 
+  createKeyed(
+    () =>
+      detail() === "quick" && panel.visible() && visible() && !frame.loading && !frame.error && !frozen() && current(),
+    (capture) => {
+      if (capture.detail === "quick" && capture.revision === revision() && isFlatApplication(capture.shot))
+        setDetail("full")
+    },
+  )
+
   const rows = createMemo(() => {
     const shot = current()
 
@@ -253,13 +263,20 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     if (before.capture.native) return
     if (before.index === undefined) return
-    const index = matchingElement(now.shot, {
-      identifier: before.element.identifier,
-      targetPath: before.element.path,
-      hierarchyKind: before.capture.shot.hierarchyKind,
-    })
+    const index = matchingElement(now.shot, elementLocator(before.capture.shot, before.element))
     if (index !== undefined) return { capture: now, index, element: now.shot.elements[index] }
   })
+
+  createKeyed(
+    () => !frame.loading && !frame.error && !frozen() && current(),
+    (now) => {
+      const before = picked()
+      if (before?.index === undefined || before.capture === now || before.capture.native || now.native) return
+      const index = selection()?.index
+      if (index === undefined) clearSelection()
+      else rememberSelection(now, index)
+    },
+  )
 
   const pendingNotes = createMemo(() =>
     props.screen.composer.notes(ctx.id).flatMap((card) => {
@@ -339,6 +356,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       preference().set({ udid })
     })
   }
+  function rememberSelection(shot: SceneCapture, index: number) {
+    const element = shot.shot.elements[index]
+    select({ capture: shot, element, index })
+    const native = shot.native && selectedLayer(shot, index)
+    resume.layerSelection = native ? { udid: shot.udid, scene: shot.scene, target: native } : undefined
+    resume.selection = native
+      ? undefined
+      : { udid: shot.udid, scene: shot.scene, ...elementLocator(shot.shot, element) }
+  }
+
   function pick(index: number) {
     const shot = current()
     const element = shot?.shot.elements[index]
@@ -347,18 +374,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       setAnchor(undefined)
       setAttached(false)
       setLayout(undefined)
-      select({ capture: shot, element, index })
-      const native = shot.native && selectedLayer(shot, index)
-      resume.layerSelection = native ? { udid: shot.udid, scene: shot.scene, target: native } : undefined
-      resume.selection = native
-        ? undefined
-        : {
-            udid: shot.udid,
-            scene: shot.scene,
-            identifier: element.identifier,
-            targetPath: element.path,
-            hierarchyKind: shot.shot.hierarchyKind,
-          }
+      rememberSelection(shot, index)
     }
     if (side() === "hierarchy") closeSide()
   }
@@ -655,7 +671,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 disabled={frame.loading}
                 onClick={() => (detail() === "full" ? refresh((v) => v + 1) : setDetail("full"))}
               >
-                {ctx.t("loadFullHierarchy")}
+                {ctx.t(detail() === "full" && frame.loading ? "loadingFullHierarchy" : "loadFullHierarchy")}
               </Button>
             </div>
           </Show>
