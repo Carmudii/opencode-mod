@@ -333,6 +333,47 @@ export type SessionStatus =
 
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
+export type IosReviewViewHierarchy =
+  | {
+      path: Array<number>
+      depth: number
+      siblingIndex: number
+      siblingCount?: number
+      parentPath?: Array<number>
+      coordinateSpace: "screen-points"
+      frame: { x: number; y: number; width: number; height: number }
+      capturedAt: string
+      runtime?: string
+      kind: "sdk"
+      bundleId: string
+      buildId: string
+      runtimeSessionId: string
+      instanceId: string
+      parentInstanceId?: string
+      className?: string
+      localBounds?: { x: number; y: number; width: number; height: number }
+      quad?: Array<{ x: number; y: number }>
+      hidden?: boolean
+      effectivelyHidden?: boolean
+      alpha?: number
+      clipsToBounds?: boolean
+      zPosition?: number
+      windowLevel?: number
+    }
+  | {
+      path: Array<number>
+      depth: number
+      siblingIndex: number
+      siblingCount?: number
+      parentPath?: Array<number>
+      coordinateSpace: "screen-points"
+      frame: { x: number; y: number; width: number; height: number }
+      capturedAt: string
+      runtime?: string
+      kind: "accessibility"
+      hierarchyKind: "accessibility" | "full"
+    }
+
 export type IosReviewObservation = {
   at: string
   outcome: "passed" | "failed" | "outdated" | "unavailable"
@@ -1056,6 +1097,7 @@ export type IosReviewComment = {
   capturedAt?: string
   buildId?: string
   runtimeSessionId?: string
+  viewHierarchy?: IosReviewViewHierarchy
   peer?: { identifier: string; title?: string; frame: { x: number; y: number; width: number; height: number } }
   screen?: {
     contentSizeCategory?: string
@@ -4939,6 +4981,51 @@ export type ExperimentalIosReviewSubmitInput = {
     readonly capturedAt?: string
     readonly buildId?: string
     readonly runtimeSessionId?: string
+    readonly viewHierarchy?:
+      | {
+          readonly path: ReadonlyArray<number>
+          readonly depth: number
+          readonly siblingIndex: number
+          readonly siblingCount?: number
+          readonly parentPath?: ReadonlyArray<number>
+          readonly coordinateSpace: "screen-points"
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+          readonly capturedAt: string
+          readonly runtime?: string
+          readonly kind: "sdk"
+          readonly bundleId: string
+          readonly buildId: string
+          readonly runtimeSessionId: string
+          readonly instanceId: string
+          readonly parentInstanceId?: string
+          readonly className?: string
+          readonly localBounds?: {
+            readonly x: number
+            readonly y: number
+            readonly width: number
+            readonly height: number
+          }
+          readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+          readonly hidden?: boolean
+          readonly effectivelyHidden?: boolean
+          readonly alpha?: number
+          readonly clipsToBounds?: boolean
+          readonly zPosition?: number
+          readonly windowLevel?: number
+        }
+      | {
+          readonly path: ReadonlyArray<number>
+          readonly depth: number
+          readonly siblingIndex: number
+          readonly siblingCount?: number
+          readonly parentPath?: ReadonlyArray<number>
+          readonly coordinateSpace: "screen-points"
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+          readonly capturedAt: string
+          readonly runtime?: string
+          readonly kind: "accessibility"
+          readonly hierarchyKind: "accessibility" | "full"
+        }
     readonly peer?: {
       readonly identifier: string
       readonly title?: string
@@ -5013,6 +5100,25 @@ export type ExperimentalIosReviewMutateOutput = { comments: Array<IosReviewComme
 
 export type ExperimentalIosSimulatorDevicesOutput = { devices: Array<{ udid: string; name: string }> }
 
+export type ExperimentalIosSimulatorLiveFrameInput = {
+  readonly udid: string
+  readonly after?: string | undefined
+  readonly visualOnly?: boolean | undefined
+  readonly responsive?: boolean | undefined
+}
+
+export type ExperimentalIosSimulatorLiveFrameOutput =
+  | {
+      kind: "frame"
+      cursor: string
+      image: string
+      pixelWidth: number
+      pixelHeight: number
+      capturedAt: string
+      reference?: { pixelWidth: number; pixelHeight: number; capturedAt: string }
+    }
+  | { kind: "idle"; cursor: string }
+
 export type ExperimentalIosSimulatorFrameInput = {
   readonly udid: string
   readonly mode?: "calibrated" | "passive" | undefined
@@ -5024,6 +5130,8 @@ export type ExperimentalIosSimulatorFrameOutput = {
   pixelHeight: number
   logicalWidth?: number
   logicalHeight?: number
+  pointer?: boolean
+  pointerGeometry?: string
   capturedAt: string
   reference?: { pixelWidth: number; pixelHeight: number; capturedAt: string }
 }
@@ -5052,6 +5160,20 @@ export type ExperimentalIosSimulatorSnapshotOutput = {
     height: number
   }>
 }
+
+export type ExperimentalIosSimulatorPointerInput = {
+  readonly udid: string
+  readonly gesture: string
+  readonly geometry?: string | undefined
+  readonly sequence: number
+  readonly phase: "down" | "move" | "up" | "cancel" | "keepalive"
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export type ExperimentalIosSimulatorPointerOutput = { status: "accepted" | "unavailable" | "rejected" }
 
 export type ExperimentalIosSimulatorActionInput = {
   readonly udid: string
@@ -5104,12 +5226,58 @@ export type ExperimentalIosSimulatorSystemInput = {
 
 export type ExperimentalIosSimulatorSystemOutput = { text?: string; path?: string }
 
+export type ExperimentalIosSimulatorViewSceneInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly sessionID: string
+}
+
+export type ExperimentalIosSimulatorViewSceneOutput = {
+  bundleId: string
+  runtimeSessionId: string
+  buildId: string
+  capturedAt: string
+  screen: {
+    contentSizeCategory?: string
+    userInterfaceStyle?: "light" | "dark"
+    interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    width: number
+    height: number
+  }
+  truncated: boolean
+  omittedSubtrees?: number
+  nodes: Array<{
+    instanceId: string
+    path: Array<number>
+    className: string
+    identifier?: string
+    parentId?: string
+    label?: string
+    effectivelyHidden?: boolean
+    windowLevel?: number
+    quad?: Array<{ x: number; y: number }>
+    bounds: { x: number; y: number; width: number; height: number }
+    siblingIndex: number
+    zPosition: number
+    hidden: boolean
+    alpha: number
+    clipsToBounds: boolean
+    texture:
+      | { kind: "isolated"; image: string; pixelWidth: number; pixelHeight: number }
+      | { kind: "unavailable"; reason: string }
+  }>
+}
+
 export type ExperimentalIosSimulatorSourceMapInput = {
   readonly peerIdentifier?: string | undefined
   readonly capture?: "fresh" | undefined
   readonly udid: string
   readonly bundleId: string
   readonly identifier: string
+  readonly nativeInstanceId?: string | undefined
+  readonly nativePath?: string | undefined
+  readonly buildId?: string | undefined
+  readonly runtimeSessionId?: string | undefined
   readonly sessionID: string
 }
 

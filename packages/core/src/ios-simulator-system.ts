@@ -1,3 +1,4 @@
+import { invalidateSimulatorPointer } from "./ios-simulator-idb.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
 import { orientations, runMaestroAction, supportsMaestroOrientation } from "./ios-simulator-maestro.js"
 import { execFile } from "node:child_process"
@@ -183,6 +184,7 @@ export async function simulatorSystemCommand(
       break
     case "orientation":
       invalidateSimulatorVideo(udid)
+      await invalidateSimulatorPointer(udid)
       try {
         await runMaestroAction(udid, { setOrientation: orientations[c.value] }, signal)
         return {}

@@ -34,6 +34,16 @@ Create and retain `try InspectorRefresh(windows:onError:)` on the main actor to 
 
 The SDK listens for directory changes. Wrong-session requests and repeated notifications for the last accepted nonce cause no hierarchy traversal. Call `stop()` or release the handle to stop serving requests. A new listener creates a new session. The refresh file supports capture only. To allow short-lived local preview requests, explicitly initialize the listener with `enablePreview: true` and a packaged build manifest. The root `previewEnabled` flag reports whether that session accepts preview requests. Root `previewActive` also covers outstanding SDK preview handles on captured views and constraints. Undo or re-capture after an automatic rollback before treating a measurement as durable.
 
+## Inspect the native view hierarchy
+
+To enable the view debugger, pass `enableViewHierarchy: true` when creating the Debug simulator app's `InspectorRefresh` listener and package the build evidence described below. Supply the app windows you intend to inspect, including the key window. The SDK advertises the capability in `refresh.viewHierarchy`. Each capture requires a fresh, single-use ticket for the active app, installed build and runtime session.
+
+The capture walks UIKit views in the foreground key window's scene, including fully occluded and hidden views. The path starts with the index in the supplied window array and continues with indices in `subviews`. Instance IDs match registrations in the same process. Each quad contains the view's four bounds corners converted to screen points, in top-left, top-right, bottom-right, bottom-left order. The coordinates describe UIKit's model geometry at capture time. The export also records local bounds, sibling index, layer z-position, window level for window roots, alpha and clipping. `hidden` is the view's own flag. `effectivelyHidden` includes a hidden or fully transparent ancestor. Sibling occlusion still permits inspection.
+
+Isolated PNGs use the view's own Core Animation backing. A supported leaf includes its drawing sublayers. A plain container with separable child-view layers can contribute its own backing pixels, background and border. Complex compositions, secure fields, GPU-backed surfaces and hidden views can have geometry with a texture-unavailable reason. The capture reads the live views without removing, hiding or reparenting them. SwiftUI content follows the UIKit hosting hierarchy the app exposes.
+
+Each capture includes up to 512 views across 64 hierarchy levels. `truncated` and `omittedSubtrees` report unvisited branches. At most 64 texture attempts use 256 pixels per axis and 1 MiB of aggregate PNG data. Metadata-only requests skip rasterization. Geometry and optional textures are delivered together in the requested capture.
+
 ## Install evidence packaging in an Xcode app target
 
 1. Add this directory as a local package and link its library to the iOS application target. In this example the package is at `$(SRCROOT)/Vendor/ios-inspector`. Use your actual checkout path.

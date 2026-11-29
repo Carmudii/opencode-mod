@@ -5,7 +5,16 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { Effect } from "effect"
 import { requireFrameDevice, DeviceSelectionError, SimulatorError } from "./ios-simulator.js"
-import { measuredReference, passiveVideo, type SimulatorFrame as Frame } from "./ios-simulator-video.js"
+import { forgetPointerGeometry, recordPointerGeometry } from "./ios-simulator-pointer.js"
+import {
+  liveVideo,
+  measuredReference,
+  passiveVideo,
+  type LiveFrameMode,
+  type SimulatorFrame as Frame,
+} from "./ios-simulator-video.js"
+
+export const isFrameDeviceId = (udid: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(udid)
 
 const run = promisify(execFile)
 type Capture = { controller: AbortController; result: Promise<Frame>; watchers: number }
@@ -44,9 +53,15 @@ async function capture(udid: string, signal: AbortSignal): Promise<Frame> {
     const scale = Number(screen?.match(/Preferred UI Scale: ([\d.]+)/)?.[1])
     const fits =
       pixels && ((+pixels[1] === width && +pixels[2] === height) || (+pixels[2] === width && +pixels[1] === height))
+    signal.throwIfAborted()
+    const geometry = fits && scale > 0 ? { logicalWidth: width / scale, logicalHeight: height / scale } : undefined
+    if (!geometry) forgetPointerGeometry(udid)
+    const pointerGeometry =
+      geometry && recordPointerGeometry(udid, screen, geometry.logicalWidth, geometry.logicalHeight)
     return {
       image: "data:image/jpeg;base64," + bytes.toString("base64"),
-      ...(fits && scale > 0 && { logicalWidth: width / scale, logicalHeight: height / scale }),
+      ...geometry,
+      ...(pointerGeometry && { pointerGeometry }),
       pixelWidth: width,
       pixelHeight: height,
       capturedAt: new Date().toISOString(),
@@ -80,8 +95,7 @@ function sharedFrame(udid: string, signal: AbortSignal) {
 
 export const simulatorFrame = Effect.fn(function* (requested: string, mode: "calibrated" | "passive" = "calibrated") {
   const udid = requested.toUpperCase()
-  if (!/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(udid))
-    return yield* new DeviceSelectionError({ message: "Specify a simulator UDID" })
+  if (!isFrameDeviceId(udid)) return yield* new DeviceSelectionError({ message: "Specify a simulator UDID" })
   return yield* Effect.tryPromise({
     try: async (signal) => {
       if (mode !== "passive") return sharedFrame(udid, signal)
@@ -98,5 +112,24 @@ export const simulatorFrame = Effect.fn(function* (requested: string, mode: "cal
       cause instanceof DeviceSelectionError
         ? cause
         : new SimulatorError({ message: cause instanceof Error ? cause.message : String(cause) }),
+  })
+})
+
+export const simulatorLiveFrame = Effect.fn(function* (
+  requested: string,
+  after?: string,
+  mode: LiveFrameMode = "strict",
+) {
+  const udid = requested.toUpperCase()
+  if (!isFrameDeviceId(udid)) return yield* new DeviceSelectionError({ message: "Specify a simulator UDID" })
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      await requireFrameDevice(udid, signal)
+      return liveVideo(udid, (cancel) => sharedFrame(udid, cancel), after, signal, mode)
+    },
+    catch: (cause) =>
+      cause instanceof DeviceSelectionError
+        ? cause
+        : new SimulatorError({ message: cause instanceof Error ? cause.message : "Native live frames unavailable" }),
   })
 })

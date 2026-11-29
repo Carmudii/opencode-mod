@@ -7,11 +7,17 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import type { IosSimulator } from "@opencode/schema/ios-simulator"
+import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
+import { Schema } from "effect"
+import { forgetPointerGeometry, pointerGeometry } from "./ios-simulator-pointer.js"
 import worker from "./ios-simulator-idb.py" with { type: "text" }
 
 const exec = promisify(execFile)
 type Action = typeof IosSimulator.Action.Type
-type Call = Action | { type: "hierarchy" }
+type Call =
+  | Action
+  | { type: "hierarchy" | "pointerReset" | "pointerReady" }
+  | ({ type: "pointer" } & IosSimulatorPointer.Input)
 type Connection = { call(op: Call, signal: AbortSignal): Promise<unknown> }
 type Startup = {
   controller: AbortController
@@ -20,6 +26,7 @@ type Startup = {
   settled: boolean
 }
 const connections = new Map<string, Startup>()
+const pointerDrivers = new WeakMap<Connection, Promise<boolean>>()
 const uuid = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/
 
 async function executables() {
@@ -78,11 +85,21 @@ async function start(udid: string, signal: AbortSignal, forget: () => void): Pro
     stopped = true
     clearTimeout(timer)
     forget()
-    client?.stdin?.end()
-    client?.kill("SIGKILL")
-    companion.kill("SIGKILL")
-    rmSync(directory, { recursive: true, force: true })
     process.off("exit", stop)
+    const finish = () => {
+      client?.kill("SIGKILL")
+      companion.kill("SIGKILL")
+      rmSync(directory, { recursive: true, force: true })
+    }
+    if (!client?.stdin?.writable || client.exitCode !== null || client.signalCode !== null) return finish()
+    // EOF lets the worker send finger-up before the companion goes away.
+    const grace = setTimeout(finish, 2500)
+    grace.unref()
+    client.once("exit", () => {
+      clearTimeout(grace)
+      finish()
+    })
+    client.stdin.end()
   }
   process.once("exit", stop)
   companion.once("error", stop)
@@ -248,4 +265,43 @@ export async function idbAction(udid: string, action: Action, signal: AbortSigna
   if (!connection) return false
   // After dispatch a failed RPC might already have delivered the input. Never replay it.
   return (await connection.call(action, signal)) === true
+}
+
+export async function idbPointerAvailable(udid?: string) {
+  if (process.platform !== "darwin" || !(await executables())) return false
+  if (!udid) return true
+  const signal = AbortSignal.timeout(6000)
+  const connection = await connect(udid.toUpperCase(), signal)
+  if (!connection) return false
+  let ready = pointerDrivers.get(connection)
+  if (!ready) {
+    ready = connection.call({ type: "pointerReady" }, signal).then((ok) => ok === true)
+    pointerDrivers.set(connection, ready)
+  }
+  return ready
+}
+
+export async function idbPointer(
+  input: IosSimulatorPointer.Input,
+  signal: AbortSignal,
+): Promise<IosSimulatorPointer.Output> {
+  const op = Schema.decodeUnknownSync(IosSimulatorPointer.Input)(input)
+  if (op.x >= op.width || op.y >= op.height || (op.phase === "down" && op.sequence !== 0)) return { status: "rejected" }
+  const udid = op.udid.toUpperCase()
+  signal.throwIfAborted()
+  const geometry = pointerGeometry(udid, op.geometry, op.width, op.height)
+  if (op.phase === "down" && !geometry) return { status: "rejected" }
+  const connection = op.phase === "down" ? await connect(udid, signal) : await connections.get(udid)?.ready
+  if (!connection) return { status: op.phase === "down" ? "unavailable" : "rejected" }
+  if (op.phase !== "cancel" && (!geometry || !pointerGeometry(udid, op.geometry, op.width, op.height))) {
+    if (op.phase !== "down") await connection.call({ ...op, type: "pointer", phase: "cancel" }, signal)
+    return { status: "rejected" }
+  }
+  return Schema.decodeUnknownSync(IosSimulatorPointer.Output)(await connection.call({ ...op, type: "pointer" }, signal))
+}
+
+export async function invalidateSimulatorPointer(udid: string) {
+  forgetPointerGeometry(udid)
+  const connection = await connections.get(udid.toUpperCase())?.ready
+  if (connection) await connection.call({ type: "pointerReset" }, AbortSignal.timeout(2000))
 }

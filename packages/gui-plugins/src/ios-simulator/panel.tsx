@@ -5,11 +5,15 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Popover } from "@opencode/ui/popover"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Select } from "@opencode/ui/select"
+import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
 import { capture } from "./api"
 import Controls from "./controls"
 import Hierarchy from "./hierarchy"
+import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
+import ViewDebugger from "./view-debugger"
+import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { type CommentAnchor } from "./inspector-canvas"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
@@ -17,13 +21,13 @@ import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import { ReviewTarget } from "./review"
 import { matchingElement, type Component } from "./review-evidence"
-import type { Capture, Detail, Mode, SimulatorResume } from "./resume"
+import type { Detail, Mode, SimulatorResume } from "./resume"
 import System from "./system"
 import css from "./panel.css?inline"
 import hierarchyCss from "./hierarchy.css?inline"
 import layoutOverlayCss from "./layout-overlay.css?inline"
 
-type Selection = { capture: Capture; element: Component; index?: number }
+type Selection = { capture: SceneCapture; element: Component; index?: number }
 type Side = "hierarchy" | "properties"
 
 const freshFor = 5_000
@@ -31,10 +35,17 @@ const freshFor = 5_000
 export default function Inspector(props: PanelProps & { resume: SimulatorResume }) {
   const ctx = usePlugin<typeof Simulator>()
   const panel = usePanel()
-  ctx.add(Style, [css, hierarchyCss, layoutOverlayCss].join("\n"))
+  ctx.add(Style, [css, hierarchyCss, layoutOverlayCss, debuggerCss].join("\n"))
   const resume = props.resume
   const [mode, setMode] = createSignal<Mode>(resume.mode)
   const inspect = () => mode() === "Inspect"
+  const [view3D, setView3D] = createSignal(resume.view3D ?? false)
+  const livePreference = () => ctx.stores.watchLive(props.session)
+  const watching = () => inspect() && !view3D() && livePreference().value?.enabled === true
+  const [requestedApp, requestApp] = createSignal<{ udid: string; value: string }>()
+  const [editingApp, editApp] = createSignal<string>()
+  const [layerRevision, recaptureLayers] = createSignal(resume.layerRevision ?? 0)
+  const [lastLayers, setLastLayers] = createSignal(resume.layers?.capture)
   const [side, setSide] = createSignal<Side>()
   let treePane: HTMLElement | undefined
   let propertiesPane: HTMLElement | undefined
@@ -54,7 +65,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   )
   const [hover, setHover] = createSignal<number>()
   const [anchor, setAnchor] = createSignal<CommentAnchor>()
-  const [frozen, freeze] = createSignal<Capture>()
+  const [frozen, freeze] = createSignal<SceneCapture>()
   const [attached, setAttached] = createSignal(false)
   const [scene, changeScene] = createSignal(resume.scene)
   const [detail, setDetail] = createSignal<Detail>(resume.detail)
@@ -64,6 +75,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     resume.scene = scene()
     resume.detail = detail()
     resume.mode = mode()
+    resume.view3D = view3D()
+    resume.layerRevision = layerRevision()
     resume.revision = revision()
     resume.discovery = discovery()
   })
@@ -92,10 +105,80 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   })
   const deviceId = createMemo(() => device()?.udid)
 
+  const bundleId = createMemo(() => {
+    const udid = deviceId()
+
+    if (!udid) return
+    const manual = requestedApp()
+
+    return manual?.udid === udid ? manual.value : ctx.stores.bundles(props.session).value?.[udid]
+  })
+
+  const layers = createLatest(
+    () => {
+      const udid = deviceId()
+      const bundle = bundleId()
+
+      if (!inspect() || !view3D() || !panel.visible() || !visible() || !udid || !bundle) return
+
+      return {
+        udid,
+        bundle,
+        epoch: scene(),
+        revision: revision(),
+        request: layerRevision(),
+      }
+    },
+    async (key, signal) => {
+      const saved = resume.layers
+
+      if (
+        saved &&
+        saved.request === key.request &&
+        saved.capture.udid === key.udid &&
+        saved.capture.scene === key.epoch &&
+        saved.capture.revision === key.revision &&
+        saved.capture.native?.scene.bundleId === key.bundle &&
+        performance.now() - saved.received < freshFor
+      )
+        return saved.capture
+
+      const data = await api()
+        .viewScene({ sessionID: props.session.id, udid: key.udid, bundleId: key.bundle }, { signal })
+        .catch((error) => {
+          if (!signal.aborted) {
+            resume.layers = undefined
+            setLastLayers(undefined)
+          }
+
+          throw error
+        })
+
+      if (data.bundleId !== key.bundle) throw new Error("Simulator returned a different application")
+      const snapshot = resume.capture
+      const runtime = snapshot?.udid === key.udid ? snapshot.shot.runtime : undefined
+      const result = captureLayers(data, key.udid, key.epoch, key.revision, runtime)
+
+      if (!signal.aborted) {
+        resume.layers = { capture: result, received: performance.now(), request: key.request }
+        setLastLayers(result)
+        const bundles = ctx.stores.bundles(props.session)
+
+        if (bundles.value?.[key.udid] !== key.bundle)
+          await bundles.update((items) => {
+            items[key.udid] = key.bundle
+          })
+      }
+
+      return result
+    },
+  )
+
   const frame = createLatest(
     () => {
       const udid = deviceId()
-      if (!inspect() || !panel.visible() || !visible() || !udid) return
+
+      if (!inspect() || !livePreference().value || watching() || !panel.visible() || !visible() || !udid) return
       return { api: api(), udid, revision: revision(), scene: scene(), detail: detail() }
     },
     async (key, signal) => {
@@ -130,15 +213,45 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const shot = frame.latest ?? resume.capture
     return shot?.udid === deviceId() ? shot : undefined
   }
-  const current = createMemo(() => {
-    const shot = frozen() ?? sameDevice()
-    return inspect() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
+
+  const current = createMemo<SceneCapture | undefined>(() => {
+    const candidate = lastLayers()
+
+    const native =
+      view3D() &&
+      !layers.error &&
+      candidate?.native?.scene.bundleId === bundleId() &&
+      candidate?.udid === deviceId() &&
+      candidate?.scene === scene()
+        ? candidate
+        : undefined
+
+    const shot = frozen() ?? native ?? sameDevice()
+
+    return inspect() && !watching() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
+  })
+
+  const rows = createMemo(() => {
+    const shot = current()
+
+    return view3D() && shot ? debuggerRows(shot) : []
   })
   const selection = createMemo(() => {
     const now = current()
     const before = picked()
+
+    if (now?.native && now !== before?.capture) {
+      const target = resume.layerSelection
+
+      if (!target || target.udid !== now.udid || target.scene !== now.scene) return
+      const index = relocateLayer(target.target, now)
+
+      return index === undefined ? undefined : { capture: now, index, element: now.shot.elements[index] }
+    }
     if (!now || !before || now.udid !== before.capture.udid || now.scene !== before.capture.scene) return
     if (now === before.capture) return before
+
+    if (before.capture.native) return
     if (before.index === undefined) return
     const index = matchingElement(now.shot, {
       identifier: before.element.identifier,
@@ -157,6 +270,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   function clearSelection() {
     resume.selection = undefined
+    resume.layerSelection = undefined
     select(undefined)
     setHover(undefined)
     setLayout(undefined)
@@ -164,6 +278,30 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     freeze(undefined)
     setAttached(false)
     draw(false)
+  }
+
+  function toggle3D() {
+    batch(() => {
+      if (current()?.native) clearSelection()
+      else closeComment()
+      setLayout(undefined)
+      draw(false)
+      setHover(undefined)
+      setView3D(!view3D())
+    })
+  }
+
+  function toggleLive() {
+    if (frozen()) return
+    const watch = !watching()
+    batch(() => {
+      clearSelection()
+      setView3D(false)
+      setDetail("quick")
+      // A capture after watching needs a new screenshot and hierarchy from the same observation.
+      changeScene((value) => value + 1)
+      livePreference().set({ enabled: watch })
+    })
   }
   function closeSide() {
     setSide(undefined)
@@ -182,6 +320,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     batch(() => {
       clearSelection()
       if (value === "Interact") {
+        setView3D(false)
         setDetail("quick")
         changeScene((v) => v + 1)
       }
@@ -192,6 +331,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (udid === deviceId()) return
     batch(() => {
       clearSelection()
+      requestApp(undefined)
+      editApp(undefined)
+      recaptureLayers(0)
       setDetail("quick")
       changeScene((v) => v + 1)
       preference().set({ udid })
@@ -206,13 +348,17 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       setAttached(false)
       setLayout(undefined)
       select({ capture: shot, element, index })
-      resume.selection = {
-        udid: shot.udid,
-        scene: shot.scene,
-        identifier: element.identifier,
-        targetPath: element.path,
-        hierarchyKind: shot.shot.hierarchyKind,
-      }
+      const native = shot.native && selectedLayer(shot, index)
+      resume.layerSelection = native ? { udid: shot.udid, scene: shot.scene, target: native } : undefined
+      resume.selection = native
+        ? undefined
+        : {
+            udid: shot.udid,
+            scene: shot.scene,
+            identifier: element.identifier,
+            targetPath: element.path,
+            hierarchyKind: shot.shot.hierarchyKind,
+          }
     }
     if (side() === "hierarchy") closeSide()
   }
@@ -245,6 +391,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       [ctx.t("label"), element.label],
       [ctx.t("identifier"), element.identifier],
       [ctx.t("role"), element.role],
+      ...(row.capture.native && row.index !== undefined
+        ? [
+            ["Application", row.capture.native.scene.bundleId],
+            ["Build", row.capture.native.scene.buildId],
+            ["Runtime session", row.capture.native.scene.runtimeSessionId],
+            ["UIView instance", row.capture.native.layers[row.index].instanceId],
+          ]
+        : []),
       [ctx.t("origin"), "x " + element.x + ", y " + element.y + " pt"],
       [ctx.t("size"), element.width + " × " + element.height + " pt"],
       [ctx.t("path"), element.path && path(element.path)],
@@ -288,6 +442,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           })
           batch(() => {
             clearSelection()
+            requestApp(undefined)
+            editApp(undefined)
             setDetail("quick")
             changeScene((v) => v + 1)
             changeDevice(udid)
@@ -297,7 +453,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       />
     </details>
   )
-  const pending = () => list.error ?? (inspect() ? frame.error : undefined)
+
+  const pending = () => list.error ?? (inspect() && !watching() && !current()?.native ? frame.error : undefined)
 
   return (
     <section class="sim-panel" aria-label={ctx.t("workspace")} data-focus-scope>
@@ -343,6 +500,29 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           <SegmentedControlItem value="Interact">{ctx.t("interactMode")}</SegmentedControlItem>
         </SegmentedControl>
         <div class="sim-tools">
+          <Show when={inspect()}>
+            <Button
+              size="small"
+              variant="ghost"
+              aria-pressed={watching()}
+              disabled={!!frozen()}
+              aria-label={ctx.t(watching() ? "captureToInspect" : "watchLive")}
+              title={ctx.t(watching() ? "captureToInspect" : "watchLive")}
+              onClick={toggleLive}
+            >
+              {ctx.t(watching() ? "takeCapture" : "liveDisplay")}
+            </Button>
+            <Button
+              size="small"
+              variant="ghost"
+              aria-label={ctx.t("view3D")}
+              title={ctx.t("view3D")}
+              aria-pressed={view3D()}
+              onClick={toggle3D}
+            >
+              3D
+            </Button>
+          </Show>
           <Popover
             open={tools()}
             onOpenChange={setTools}
@@ -359,7 +539,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             }
           >
             <div class="sim-tools-content">
-              <Show when={inspect() && current()}>
+              <Show when={inspect() && !view3D() && current()}>
                 <Button
                   size="small"
                   variant="ghost"
@@ -483,10 +663,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             when={current()}
             fallback={
               <Show
-                when={inspect() && (list.loading || frame.loading) && !pending()}
+                when={inspect() && !watching() && (list.loading || frame.loading) && !pending()}
                 fallback={
                   <Show when={!pending()}>
-                    <p class="sim-empty">{inspect() ? ctx.t("noElements") : ctx.t("inspectHierarchy")}</p>
+                    <p class="sim-empty">
+                      {ctx.t(watching() ? "watchHierarchy" : inspect() ? "noElements" : "inspectHierarchy")}
+                    </p>
                   </Show>
                 }
               >
@@ -506,6 +688,53 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           </Show>
         </aside>
         <div class="sim-center" inert={!!side()}>
+          <Show when={inspect() && view3D() && deviceId()}>
+            <details class="sim-layer-source">
+              <summary>
+                {current()?.native ? ctx.t("nativeLayers") : ctx.t("axLayers")}
+                <Show when={layers.loading}> · {ctx.t("capturingLayers")}</Show>
+              </summary>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const udid = deviceId()
+                  const bundle = (editingApp() ?? bundleId() ?? "").trim()
+
+                  if (!udid || !bundle) return
+                  batch(() => {
+                    closeComment()
+
+                    if (bundle !== bundleId()) clearSelection()
+                    requestApp({ udid, value: bundle })
+                    recaptureLayers((n) => n + 1)
+                  })
+                }}
+              >
+                <label>
+                  {ctx.t("reviewBundle")}
+                  <TextInput value={editingApp() ?? bundleId() ?? ""} onInput={(e) => editApp(e.currentTarget.value)} />
+                </label>
+                <Button type="submit" size="small" disabled={!(editingApp() ?? bundleId())?.trim() || layers.loading}>
+                  {ctx.t("captureLayers")}
+                </Button>
+              </form>
+            </details>
+            <Show when={layers.error && bundleId()}>
+              <p class="sim-inline-status" role="status">
+                {ctx.t("layerFallback")} {String(layers.error)}
+              </p>
+            </Show>
+            <Show when={current()?.native}>
+              {(data) => (
+                <Show when={data().scene.truncated || data().scene.nodes.length > data().layers.length}>
+                  <p class="sim-inline-status" role="status">
+                    {ctx.t("capturedLayers", { shown: data().layers.length, captured: data().scene.nodes.length })}
+                    <Show when={data().scene.truncated}> {ctx.t("partialLayers")}</Show>
+                  </p>
+                </Show>
+              )}
+            </Show>
+          </Show>
           <Show when={pending()}>
             {(cause) => (
               <p role="alert" class="sim-inline-status">
@@ -541,7 +770,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     revision={revision()}
                     interactive={!inspect()}
                     fallback={
-                      !inspect() && resume.lastFrame?.udid === udid ? resume.lastFrame.frame : sameDevice()?.shot
+                      (!inspect() || watching()) && resume.lastFrame?.udid === udid
+                        ? resume.lastFrame.frame
+                        : sameDevice()?.shot
                     }
                     onLastFrame={(id, frame) => {
                       resume.lastFrame = { udid: id, frame }
@@ -550,38 +781,56 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 }
               >
                 {(f) => (
-                  <InspectorCanvas
-                    udid={udid}
-                    shot={f().shot}
-                    layout={layout()}
-                    selected={selection()?.index}
-                    hover={hover()}
-                    drawing={drawing()}
-                    region={selection()?.index === undefined ? selection()?.element : undefined}
-                    onSelect={pick}
-                    onComment={startComment}
-                    onHover={setHover}
-                    pending={pendingNotes()}
-                    onMarker={(index, id) => {
-                      pick(index)
-                      ctx.links.open({ origin: ctx.id, href: id, session: props.session })
-                    }}
-                    onRegion={(el, trigger) => {
-                      const shot = f()
-                      resume.selection = undefined
-                      setLayout(undefined)
-                      select({ capture: shot, element: el })
-                      draw(false)
-                      setAttached(false)
-                      freeze(shot)
-                      const box = trigger.getBoundingClientRect()
-                      setAnchor({
-                        trigger,
-                        x: box.left + ((el.x + el.width / 2) / shot.shot.width) * box.width,
-                        y: box.top + ((el.y + el.height / 2) / shot.shot.height) * box.height,
-                      })
-                    }}
-                  />
+                  <Show
+                    when={view3D() ? f() : undefined}
+                    keyed
+                    fallback={
+                      <InspectorCanvas
+                        udid={udid}
+                        shot={f().shot}
+                        layout={layout()}
+                        selected={selection()?.index}
+                        hover={hover()}
+                        drawing={drawing()}
+                        region={selection()?.index === undefined ? selection()?.element : undefined}
+                        onSelect={pick}
+                        onComment={startComment}
+                        onHover={setHover}
+                        pending={pendingNotes()}
+                        onMarker={(index, id) => {
+                          pick(index)
+                          ctx.links.open({ origin: ctx.id, href: id, session: props.session })
+                        }}
+                        onRegion={(el, trigger) => {
+                          const shot = f()
+                          resume.selection = undefined
+                          setLayout(undefined)
+                          select({ capture: shot, element: el })
+                          draw(false)
+                          setAttached(false)
+                          freeze(shot)
+                          const box = trigger.getBoundingClientRect()
+                          setAnchor({
+                            trigger,
+                            x: box.left + ((el.x + el.width / 2) / shot.shot.width) * box.width,
+                            y: box.top + ((el.y + el.height / 2) / shot.shot.height) * box.height,
+                          })
+                        }}
+                      />
+                    }
+                  >
+                    {(capture) => (
+                      <ViewDebugger
+                        rows={rows()}
+                        width={capture.shot.width}
+                        height={capture.shot.height}
+                        reference={capture.native ? undefined : capture.shot.image}
+                        selected={selection()?.index}
+                        onSelect={pick}
+                        onComment={startComment}
+                      />
+                    )}
+                  </Show>
                 )}
               </Show>
             )}
@@ -608,8 +857,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             when={selection()}
             fallback={
               <Show
-                when={inspect() && !current() && (list.loading || frame.loading) && !pending()}
-                fallback={<p class="sim-empty">{ctx.t("selectElement")}</p>}
+                when={inspect() && !watching() && !current() && (list.loading || frame.loading) && !pending()}
+                fallback={<p class="sim-empty">{ctx.t(watching() ? "watchProperties" : "selectElement")}</p>}
               >
                 <SimulatorLoading kind="properties" label={ctx.t("readingProperties")} />
               </Show>
@@ -646,6 +895,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     udid={row.capture.udid}
                     capturedAt={row.capture.at}
                     identifier={element.identifier}
+                    viewHierarchy={
+                      view3D() && row.index !== undefined ? selectedLayer(row.capture, row.index) : undefined
+                    }
+                    isolatedTexture={(() => {
+                      const texture =
+                        row.index === undefined ? undefined : row.capture.native?.layers[row.index]?.texture
+
+                      return texture?.kind === "isolated" ? texture.image : undefined
+                    })()}
                     title={title(row)}
                     onLayout={setLayout}
                     pending={pendingNotes()}

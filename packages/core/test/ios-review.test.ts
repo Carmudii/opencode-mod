@@ -103,12 +103,50 @@ describe("iOS visual review evidence", () => {
     )
     expect(compare({ ...row, target: "modifier:frame" }, snapshot, now).outcome).toBe("unavailable")
   })
+
+  test("verifies an anonymous UIKit instance only in its captured path, build and runtime", () => {
+    const view = {
+      kind: "sdk" as const,
+      instanceId: "view-1",
+      path: [0, 1],
+      parentPath: [0],
+      depth: 1,
+      siblingIndex: 1,
+      bundleId: "dev.example.app",
+      buildId: "build-1",
+      runtimeSessionId: "launch-1",
+      capturedAt: at,
+      coordinateSpace: "screen-points" as const,
+      frame: node.frame,
+    }
+    const comment = { ...row, viewHierarchy: view, identifier: "" }
+    const observed = {
+      ...snapshot,
+      build: { id: view.buildId },
+      runtimeSessionId: view.runtimeSessionId,
+      matches: [{ ...node, instanceId: view.instanceId }],
+    }
+    expect(compare(comment, observed, now).outcome).toBe("passed")
+    for (const wrong of [
+      { ...observed, build: { id: "build-2" } },
+      { ...observed, runtimeSessionId: "launch-2" },
+      { ...observed, matches: [{ ...node, instanceId: "view-2" }] },
+      { ...observed, matches: [{ ...node, instanceId: view.instanceId, path: [0, 2] }] },
+      { ...observed, matches: [...observed.matches, ...observed.matches] },
+    ])
+      expect(compare({ ...comment, identifier: "duplicated-label" }, wrong, now).outcome).toBe("unavailable")
+  })
   test("requires a distinct reported build before crediting a source correction attempt", () => {
     const attempted = { ...row, buildId: "original", attempts: [{ at, strategy: "Change the registered constraint" }] }
     expect(compare(attempted, { ...snapshot, build: { id: "original" } }, now).outcome).toBe("unavailable")
     expect(compare(attempted, snapshot, now).outcome).toBe("unavailable")
-    expect(compare({ ...attempted, buildId: undefined }, { ...snapshot, build: { id: "new" } }, now).outcome).toBe("unavailable")
-    expect(compare(attempted, { ...snapshot, build: { id: "new" } }, now)).toMatchObject({ actual: 48.25, outcome: "passed" })
+    expect(compare({ ...attempted, buildId: undefined }, { ...snapshot, build: { id: "new" } }, now).outcome).toBe(
+      "unavailable",
+    )
+    expect(compare(attempted, { ...snapshot, build: { id: "new" } }, now)).toMatchObject({
+      actual: 48.25,
+      outcome: "passed",
+    })
   })
 
   test("compares signed spacing and center alignment between two distinct elements from one observation", () => {

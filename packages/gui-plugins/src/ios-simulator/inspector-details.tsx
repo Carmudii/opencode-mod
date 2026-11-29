@@ -3,6 +3,7 @@ import { For, Show, type JSX } from "solid-js"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import type { ExperimentalIosSimulatorSourceMapOutput as Mapping } from "@opencode/client/promise"
+import type { IosReview } from "@opencode/schema/ios-review"
 import type { Component } from "./review-evidence"
 
 type Row = { name: string; value: string; target?: string; reviewLabel?: string }
@@ -53,6 +54,7 @@ const property = (key: string) => "property:" + key
 
 export function InspectorDetails(props: {
   element: Component
+  viewHierarchy?: IosReview.ViewHierarchy
   match?: Mapping["matches"][number]
   mapping?: Mapping
   capturedAt?: string
@@ -105,6 +107,13 @@ export function InspectorDetails(props: {
   }
 
   const ax = () => props.element
+
+  const native = () => {
+    const view = props.viewHierarchy
+
+    return view?.kind === "sdk" ? view : undefined
+  }
+
   const identity = () => fields({ label: ax().label, identifier: ax().identifier, role: ax().role }, property)
 
   const nativeProperties = () =>
@@ -120,12 +129,13 @@ export function InspectorDetails(props: {
   const context = () =>
     fields({
       "Device UDID": props.udid,
-      runtime: props.runtime,
-      "AX capture time": props.capturedAt,
+      runtime: props.viewHierarchy?.runtime ?? props.runtime,
+      "AX capture time": native() ? undefined : props.capturedAt,
+      "UIKit scene capture time": native()?.capturedAt,
       "Native capture time": props.mapping?.capturedAt,
-      build: props.mapping?.build?.id ?? props.build,
+      build: native()?.buildId ?? props.mapping?.build?.id ?? props.build,
       "Build git revision": props.mapping?.build?.gitRevision,
-      "Runtime session": props.mapping?.runtimeSessionId ?? props.runtimeSession,
+      "Runtime session": native()?.runtimeSessionId ?? props.mapping?.runtimeSessionId ?? props.runtimeSession,
       "Preview enabled": props.mapping?.previewEnabled,
       "Preview active": props.mapping?.previewActive,
       ...props.mapping?.screen,
@@ -133,57 +143,127 @@ export function InspectorDetails(props: {
 
   return (
     <div class="sim-properties" role="region" aria-label="Element details">
-      <Section title="Accessibility" origin="Accessibility snapshot" rows={identity()} />
-      <Section title="Bounds" origin="Accessibility snapshot · screen points" rows={frameRows(ax(), !props.match)} />
-      <Show when={ax().path || ax().ancestors?.length}>
-        <Section
-          title="Accessibility hierarchy"
-          origin="Accessibility snapshot"
-          rows={[
-            ...fields({ path: ax().path && path(ax().path!) }),
-            ...(ax().ancestors ?? []).map((parent) => ({
-              name: path(parent.path),
-              value: [parent.role, parent.label, parent.identifier].filter(Boolean).join(" · ") || "Container",
-            })),
-          ]}
-        />
+      <Show when={!native()}>
+        <Section title="Accessibility" origin="Accessibility snapshot" rows={identity()} />
+        <Section title="Bounds" origin="Accessibility snapshot · screen points" rows={frameRows(ax(), !props.match)} />
+        <Show when={ax().path || ax().ancestors?.length}>
+          <Section
+            title="Accessibility hierarchy"
+            origin="Accessibility snapshot"
+            rows={[
+              ...fields({ path: ax().path && path(ax().path!) }),
+              ...(ax().ancestors ?? []).map((parent) => ({
+                name: path(parent.path),
+                value: [parent.role, parent.label, parent.identifier].filter(Boolean).join(" · ") || "Container",
+              })),
+            ]}
+          />
+        </Show>
+        <Show when={Object.keys(ax().attributes ?? {}).length}>
+          <Section
+            title="Raw AX attributes"
+            origin="Accessibility snapshot"
+            rows={Object.entries(ax().attributes ?? {}).map(([name, value]) => ({
+              name,
+              value: display(value),
+              target: "property:attributes." + name,
+            }))}
+          />
+        </Show>
       </Show>
-      <Show when={Object.keys(ax().attributes ?? {}).length}>
-        <Section
-          title="Raw AX attributes"
-          origin="Accessibility snapshot"
-          rows={Object.entries(ax().attributes ?? {}).map(([name, value]) => ({
-            name,
-            value: display(value),
-            target: "property:attributes." + name,
-          }))}
-        />
+      <Show when={native()}>
+        {(view) => (
+          <>
+            <Section
+              title="View identity"
+              origin="UIKit runtime"
+              rows={fields({
+                class: view().className,
+                instance: view().instanceId,
+                "Accessibility identifier": ax().identifier || undefined,
+                bundle: view().bundleId,
+              })}
+            />
+            <Section
+              title="View hierarchy"
+              origin="UIKit runtime"
+              rows={fields({
+                path: path(view().path),
+                "Parent path": view().parentPath?.join("/") || undefined,
+                "Parent instance": view().parentInstanceId,
+                "Sibling index (zero-based)": view().siblingIndex,
+                "Sibling count": view().siblingCount,
+                "Hierarchy depth": view().depth,
+              })}
+            />
+            <Section
+              title="Screen frame"
+              origin="UIKit runtime · screen points"
+              rows={[
+                ...frameRows(view().frame, true),
+                ...fields({
+                  "Quad (TL, TR, BR, BL)": view()
+                    .quad?.map((p) => `(${p.x}, ${p.y})`)
+                    .join(" · "),
+                }),
+              ]}
+            />
+            <Show when={view().localBounds}>
+              {(bounds) => (
+                <Section
+                  title="Local bounds"
+                  origin="UIKit runtime · view-local points"
+                  rows={frameRows(bounds(), false)}
+                />
+              )}
+            </Show>
+            <Section
+              title="Layer properties"
+              origin="UIKit runtime"
+              rows={fields(
+                {
+                  isHidden: view().hidden,
+                  effectivelyHidden: view().effectivelyHidden,
+                  alpha: view().alpha,
+                  clipsToBounds: view().clipsToBounds,
+                  zPosition: view().zPosition,
+                  windowLevel: view().windowLevel,
+                },
+                property,
+              )}
+            />
+          </>
+        )}
       </Show>
       <Show when={props.match}>
         {(match) => (
           <>
-            <Section
-              title="Runtime identity"
-              origin="Inspector SDK"
-              rows={fields({
-                class: match().className,
-                identifier: match().identifier,
-                instance: match().instanceId,
-                path: path(match().path),
-              })}
-            />
-            <Section
-              title="Runtime geometry"
-              origin="Inspector SDK · points"
-              rows={[
-                ...frameRows(match().frame, true),
-                ...fields({
-                  "Local bounds": match().geometry && frameText(match().geometry!.bounds),
-                  Center: match().geometry && `x ${match().geometry!.center.x}, y ${match().geometry!.center.y} pt`,
-                  "Safe area in screen": match().safeAreaFrame && frameText(match().safeAreaFrame!),
-                }),
-              ]}
-            />
+            <Show when={!native()}>
+              <Section
+                title="Runtime identity"
+                origin="Inspector SDK"
+                rows={fields({
+                  class: match().className,
+                  identifier: match().identifier,
+                  instance: match().instanceId,
+                  path: path(match().path),
+                })}
+              />
+            </Show>
+            <Show when={!native() || match().geometry || match().safeAreaFrame}>
+              <Section
+                title="Runtime geometry"
+                origin="Inspector SDK · points"
+                rows={[
+                  ...(native() ? [] : frameRows(match().frame, true)),
+                  ...fields({
+                    "Local bounds": match().geometry && frameText(match().geometry!.bounds),
+                    Center: match().geometry && `x ${match().geometry!.center.x}, y ${match().geometry!.center.y} pt`,
+                    "Safe area in screen": match().safeAreaFrame && frameText(match().safeAreaFrame!),
+                  }),
+                ]}
+              />
+            </Show>
             <Show when={nativeProperties().length || modifiers().length}>
               <Section
                 title="Properties"
@@ -309,7 +389,7 @@ export function InspectorDetails(props: {
       <Section title="Capture context" origin="Simulator and Inspector SDK" rows={context()} />
       <Section title="Source">
         {props.source}
-        <Show when={props.match?.source}>
+        <Show when={!native() && props.match?.source}>
           {(source) => <Section title="Component source" origin="Source map" rows={fields(source())} />}
         </Show>
         <For each={props.match?.bindings}>

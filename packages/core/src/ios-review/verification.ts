@@ -1,4 +1,4 @@
-import type { IosReview } from "@opencode/schema/ios-review"
+import { IosReview } from "@opencode/schema/ios-review"
 import type { IosSimulator } from "@opencode/schema/ios-simulator"
 
 type Export = typeof IosSimulator.SourceMapOutput.Type
@@ -85,7 +85,11 @@ export function compare(
       return missing("The original build is still running. Rebuild and relaunch the corrected application.")
   }
   if (!comment.expected) return missing("This comment needs a developer's visual assessment.")
-  if (!comment.identifier) return missing("The target has no stable runtime identifier.")
+  const view = comment.viewHierarchy
+  if (view?.kind === "sdk") {
+    if (!IosReview.matchesNativeView(view, snapshot))
+      return missing("Reinspect the selected UIKit instance in its original build, runtime session and hierarchy path.")
+  } else if (!comment.identifier) return missing("The target has no stable runtime identifier.")
   if (snapshot.matches.length > 1) return missing("Several runtime instances match this identifier.")
   const exists = comment.target === "property:exists"
   const first = snapshot.matches[0]

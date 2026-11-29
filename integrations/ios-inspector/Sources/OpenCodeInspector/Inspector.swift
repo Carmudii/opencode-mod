@@ -109,7 +109,7 @@ public enum OpenCodeInspector {
         let constraints: [String]
         let source: Source?
     }
-    private struct Screen: Encodable {
+    struct Screen: Encodable {
         let width, height: CGFloat
         let interfaceOrientation, contentSizeCategory, userInterfaceStyle: String?
 

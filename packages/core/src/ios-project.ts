@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { mkdir, opendir, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path"
+import { invalidateSimulatorPointer } from "./ios-simulator-idb.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
 import { IosProject } from "@opencode/schema/ios-project"
 import { Flock } from "@opencode/util/flock"
@@ -188,6 +189,7 @@ export async function runProject(
     if (command.action === "boot") return { log: (await run("simctl", ["bootstatus", device.udid, "-b"])) || "Booted" }
     if (command.action === "shutdown") {
       invalidateSimulatorVideo(device.udid)
+      await invalidateSimulatorPointer(device.udid)
       try {
         return {
           log:

@@ -1,13 +1,17 @@
 import { Instance } from "@opencode/core/instance/service"
 import { lookupSourceCandidates } from "@opencode/core/ios-source-candidate-lookup"
-import { simulatorFrame } from "@opencode/core/ios-simulator-frame"
+import { idbPointerAvailable } from "@opencode/core/ios-simulator-idb"
+import { isFrameDeviceId, simulatorFrame, simulatorLiveFrame } from "@opencode/core/ios-simulator-frame"
 import { Permission } from "@opencode/core/permission"
 import {
+  viewScene,
+  viewScenePermission,
   sourceMapPermission,
   sourceTargetsPermission,
   sourceMap,
   sourceTargets,
   TrackedRangeError,
+  NativeSelectorError,
 } from "@opencode/core/ios-simulator-source"
 import { Session } from "@opencode/core/session"
 import type { IosSimulator } from "@opencode/schema/ios-simulator"
@@ -19,13 +23,32 @@ import { Effect } from "effect"
 const unavailable = (error: { message: string }) =>
   new ServiceUnavailableError({ message: error.message, service: "iOS simulator" })
 const failed = (error: { _tag?: string; message: string }) =>
-  error instanceof TrackedRangeError
-    ? new InvalidRequestError({ message: error.message, field: "file" })
-    : error._tag === "DeviceSelectionError"
-      ? new InvalidRequestError({ message: error.message, field: "udid" })
-      : unavailable(error)
-export const frame = (udid: string, mode?: "calibrated" | "passive") =>
-  simulatorFrame(udid, mode).pipe(Effect.mapError(failed))
+  error instanceof NativeSelectorError
+    ? new InvalidRequestError({ message: error.message, field: "identifier" })
+    : error instanceof TrackedRangeError
+      ? new InvalidRequestError({ message: error.message, field: "file" })
+      : error._tag === "DeviceSelectionError"
+        ? new InvalidRequestError({ message: error.message, field: "udid" })
+        : unavailable(error)
+export const liveFrame = (udid: string, after?: string, visualOnly?: boolean, responsive?: boolean) => {
+  if (visualOnly && responsive)
+    return Effect.fail(new InvalidRequestError({ field: "responsive", message: "Choose one live display mode" }))
+  return simulatorLiveFrame(udid, after, visualOnly ? "watch" : responsive ? "responsive" : "strict").pipe(
+    Effect.mapError(failed),
+  )
+}
+export const frame = Effect.fn(function* (udid: string, mode?: "calibrated" | "passive") {
+  const capture = simulatorFrame(udid, mode).pipe(Effect.mapError(failed))
+  if (mode === "passive" || !isFrameDeviceId(udid)) return yield* capture
+
+  const [image, ready] = yield* Effect.all(
+    [capture, Effect.promise(() => idbPointerAvailable(udid).catch(() => false))],
+    { concurrency: 2 },
+  )
+  return ready && "logicalWidth" in image && image.logicalWidth && image.logicalHeight
+    ? { ...image, pointer: true }
+    : image
+})
 export const simulatorDevices = () => Simulator.simulatorDevices().pipe(Effect.mapError(unavailable))
 export const simulatorSnapshot = (udid: string, detail?: "quick" | "full") =>
   Simulator.simulatorSnapshot(udid, detail).pipe(
@@ -39,6 +62,8 @@ export const simulatorSnapshot = (udid: string, detail?: "quick" | "full") =>
     })),
     Effect.mapError(failed),
   )
+export const simulatorPointer = (input: Parameters<typeof Simulator.simulatorPointer>[0]) =>
+  Simulator.simulatorPointer(input).pipe(Effect.mapError(failed))
 export const simulatorAction = (input: Parameters<typeof Simulator.simulatorAction>[0]) =>
   Simulator.simulatorAction(input).pipe(Effect.mapError(failed))
 
@@ -67,6 +92,14 @@ export const makeSourceMap = Effect.gen(function* () {
     return session.location.directory
   })
   return {
+    scene: Effect.fn(function* ({
+      sessionID,
+      ...input
+    }: typeof IosSimulator.ViewSceneInput.Type & { sessionID: Session.ID }) {
+      return yield* viewScene(yield* authorizedDirectory(sessionID, viewScenePermission(input)), input).pipe(
+        Effect.mapError(failed),
+      )
+    }),
     candidates: Effect.fn(function* (
       input: typeof IosSimulator.SourceCandidatesInput.Type & { sessionID: Session.ID },
     ) {

@@ -4,6 +4,7 @@ import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
 import { SimulatorLoading } from "./loading"
 import { liveFrame, matchesCalibratedSize, type FrameProps, type Picture } from "./live-frame"
+import { simulatorPointer } from "./pointer"
 import type Simulator from "./index"
 import type { ServerRef } from "@opencode/plugin/gui"
 
@@ -200,12 +201,23 @@ export default function Controls(
       !live.ready() ||
       !basis?.width ||
       !basis.height ||
+      (basis.pointer && !basis.pointerGeometry) ||
       !photo ||
       decoded?.udid !== props.udid ||
       decoded.api !== props.api
     )
       return
-    const frame = decoded.frame
+
+    // A visual-only image can remain decoded when the first calibrated JPEG has identical bytes.
+    if (
+      decoded.frame.visualOnly &&
+      (photo.visualOnly ||
+        decoded.frame.image !== photo.image ||
+        decoded.frame.imageWidth !== photo.imageWidth ||
+        decoded.frame.imageHeight !== photo.imageHeight)
+    )
+      return
+    const frame = decoded.frame.visualOnly ? photo : decoded.frame
 
     if ((!frame.live || photo.width !== undefined) && frame.image !== photo.image) return
 
@@ -221,13 +233,16 @@ export default function Controls(
         frame: Picture
         point: Point
         time: number
-        id: number
+        id: number | "wheel"
         clientX: number
         clientY: number
+        stream?: ReturnType<typeof simulatorPointer>
+        fallback?: ReturnType<typeof Promise.withResolvers<LegacyInput | undefined>>
+        rect: DOMRect
       }
     | undefined
 
-  const point = (event: PointerEvent, target: HTMLElement, size: { width: number; height: number }) => {
+  const point = (event: MouseEvent, target: HTMLElement, size: { width: number; height: number }) => {
     const rect = target.getBoundingClientRect()
 
     return {
@@ -238,22 +253,133 @@ export default function Controls(
 
   type Action = Parameters<Api["action"]>[0]["action"]
 
-  type Input = { action: Action; size?: { width: number; height: number; frame: Picture }; targets?: Point[] }
+  type Evidence = { size?: { width: number; height: number; frame: Picture }; targets?: Point[] }
+  type LegacyInput = Evidence & { action: Action }
+  type Input =
+    | LegacyInput
+    | (Evidence & { stream: ReturnType<typeof simulatorPointer>; fallback: Promise<LegacyInput | undefined> })
+  let wheelEnd: ReturnType<typeof setTimeout> | undefined
+  let wheelPoint: Point | undefined
+
+  function cancelPointer() {
+    clearTimeout(wheelEnd)
+    wheelPoint = undefined
+    start?.stream?.cancel()
+    start?.fallback?.resolve(undefined)
+    start = undefined
+    pin(undefined)
+  }
+
+  function currentGeometry(down: NonNullable<typeof start>, element: HTMLElement) {
+    const basis = live.measured()
+    const frame = live.photo()
+    const box = element.getBoundingClientRect()
+    return (
+      live.ready() &&
+      basis?.width === down.width &&
+      basis.height === down.height &&
+      (!down.stream || down.stream.geometry === basis.pointerGeometry) &&
+      frame &&
+      matchesCalibratedSize(frame, basis) &&
+      Math.abs(box.width - down.rect.width) < 1 &&
+      Math.abs(box.height - down.rect.height) < 1 &&
+      Math.abs(box.left - down.rect.left) < 1 &&
+      Math.abs(box.top - down.rect.top) < 1
+    )
+  }
 
   let submit: ((input: Input) => void) | undefined
+  function begin(
+    id: number | "wheel",
+    size: NonNullable<ReturnType<typeof geometry>>,
+    origin: Point,
+    rect: DOMRect,
+    time: number,
+    clientX: number,
+    clientY: number,
+  ) {
+    const calibration = live.measured()
+    const stream =
+      calibration?.pointer &&
+      calibration.pointerGeometry &&
+      Number.isInteger(size.width) &&
+      Number.isInteger(size.height)
+        ? simulatorPointer(props.udid, size.width, size.height, origin, calibration.pointerGeometry)
+        : undefined
+    const fallback = stream ? Promise.withResolvers<LegacyInput | undefined>() : undefined
+    if (!stream) pin(size.frame)
+    start = { ...size, id, point: origin, rect, time, clientX, clientY, stream, fallback }
+    if (stream && fallback)
+      submit?.({
+        size,
+        targets: [{ x: origin.x / size.width, y: origin.y / size.height }],
+        stream,
+        fallback: fallback.promise,
+      })
+  }
+
+  function finish(end: Point, drag: boolean, time: number) {
+    const down = start
+    if (!down) return
+    start = undefined
+    clearTimeout(wheelEnd)
+    wheelPoint = undefined
+    pin(undefined)
+    const normalized = (p: Point) => ({ x: p.x / down.width, y: p.y / down.height })
+    const targets = drag
+      ? [down.point, { x: (down.point.x + end.x) / 2, y: (down.point.y + end.y) / 2 }, end]
+      : [down.point]
+    const action: Action = drag
+      ? { type: "swipe", fromX: down.point.x, fromY: down.point.y, toX: end.x, toY: end.y }
+      : { type: time - down.time >= 500 ? "longPress" : "tap", ...down.point }
+    const legacy = { action, size: down, targets: targets.map(normalized) }
+    if (down.stream) {
+      down.stream.end(end)
+      down.fallback?.resolve(legacy)
+    } else submit?.(legacy)
+  }
+
+  function wheel(e: WheelEvent & { currentTarget: HTMLElement }) {
+    if (e.ctrlKey || (!e.deltaY && !e.deltaX) || !submit || full() || (start && start.id !== "wheel")) return
+    const element = e.currentTarget
+    if (start && !currentGeometry(start, element)) return cancelPointer()
+    const size = start ?? geometry()
+    if (!size) return
+    const origin = wheelPoint ?? point(e, element, size)
+    const rect = element.getBoundingClientRect()
+    e.preventDefault()
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1
+    // A positive wheel delta scrolls content up, as a finger moving towards the top does.
+    const next = {
+      x: Math.max(0, Math.min(size.width - 1, Math.round(origin.x - (e.deltaX * scale * size.width) / rect.width))),
+      y: Math.max(0, Math.min(size.height - 1, Math.round(origin.y - (e.deltaY * scale * size.height) / rect.height))),
+    }
+    if (next.x === origin.x && next.y === origin.y) return
+    if (!start) begin("wheel", size, origin, rect, e.timeStamp, e.clientX, e.clientY)
+    const down = start
+    if (!down) return
+    down.stream?.move(next)
+    wheelPoint = next
+    clearTimeout(wheelEnd)
+    wheelEnd = setTimeout(() => {
+      if (currentGeometry(down, element)) finish(next, true, performance.now())
+      else cancelPointer()
+    }, 90)
+  }
   createKeyed(
     () => interactive() && live.active() && { api: props.api, udid: props.udid, revision: props.revision },
     (key) => {
       const controller = new AbortController()
       const signal = controller.signal
       const queue: Input[] = []
+      window.addEventListener("blur", cancelPointer, { signal })
+      window.addEventListener("pagehide", cancelPointer, { signal })
       setError("")
       onCleanup(() => {
         controller.abort()
         queue.length = 0
         submit = undefined
-        start = undefined
-        pin(undefined)
+        cancelPointer()
         setPending(0)
       })
 
@@ -320,9 +446,24 @@ export default function Controls(
               }
             }
 
-            const delivery = key.api.action({ udid: key.udid, action: input.action }, { signal })
-            live.retry()
-            await delivery
+            if ("stream" in input) {
+              const supported = await input.stream.run(
+                (packet, signal) => key.api.pointer(packet, { signal }),
+                signal,
+                live.retry,
+              )
+              if (!supported) {
+                const fallback = await input.fallback
+                if (fallback && !signal.aborted) {
+                  queue[0] = fallback
+                  continue
+                }
+              }
+            } else {
+              const delivery = key.api.action({ udid: key.udid, action: input.action }, { signal })
+              live.retry()
+              await delivery
+            }
 
             if (signal.aborted) return
             live.retry()
@@ -402,64 +543,47 @@ export default function Controls(
                     aria-disabled={!geometry() || full()}
                     aria-label={ctx.t("gesture")}
                     onContextMenu={(e) => e.preventDefault()}
+                    on:wheel={wheel}
                     onPointerEnter={warm}
                     onPointerDown={(e) => {
                       const size = geometry()
 
-                      if (!size || full() || !e.isPrimary || e.button !== 0) return
+                      if (!submit || start || !size || full() || !e.isPrimary || e.button !== 0) return
                       warm()
-                      pin(size.frame)
+                      const origin = point(e, e.currentTarget, size)
                       e.currentTarget.setPointerCapture(e.pointerId)
-                      start = {
-                        ...size,
-                        point: point(e, e.currentTarget, size),
-                        time: e.timeStamp,
-                        id: e.pointerId,
-                        clientX: e.clientX,
-                        clientY: e.clientY,
-                      }
+                      begin(
+                        e.pointerId,
+                        size,
+                        origin,
+                        e.currentTarget.getBoundingClientRect(),
+                        e.timeStamp,
+                        e.clientX,
+                        e.clientY,
+                      )
                     }}
-                    onLostPointerCapture={() => {
-                      start = undefined
-                      pin(undefined)
+                    onPointerMove={(e) => {
+                      const down = start
+                      if (!down?.stream || down.id !== e.pointerId) return
+                      if (!currentGeometry(down, e.currentTarget)) return cancelPointer()
+                      down.stream.move(point(e, e.currentTarget, down))
                     }}
-                    onPointerCancel={() => {
-                      start = undefined
-                      pin(undefined)
+                    onLostPointerCapture={(e) => {
+                      if (start?.id === e.pointerId) cancelPointer()
+                    }}
+                    onPointerCancel={(e) => {
+                      if (start?.id === e.pointerId) cancelPointer()
                     }}
                     onPointerUp={(e) => {
                       const down = start
 
                       if (!down || down.id !== e.pointerId) return
-                      start = undefined
-                      pin(undefined)
-                      const size = geometry()
-
-                      if (!size || size.width !== down.width || size.height !== down.height) return
-                      const end = point(e, e.currentTarget, size)
-                      const duration = e.timeStamp - down.time
-                      const normalized = (p: Point) => ({ x: p.x / down.width, y: p.y / down.height })
-                      const evidence = { width: down.width, height: down.height, frame: down.frame }
-
-                      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 6) {
-                        submit?.({
-                          action: { type: "swipe", fromX: down.point.x, fromY: down.point.y, toX: end.x, toY: end.y },
-                          size: evidence,
-                          targets: [
-                            normalized(down.point),
-                            normalized({ x: (down.point.x + end.x) / 2, y: (down.point.y + end.y) / 2 }),
-                            normalized(end),
-                          ],
-                        })
-
-                        return
-                      }
-
-                      submit?.({
-                        action: duration >= 500 ? { type: "longPress", ...down.point } : { type: "tap", ...down.point },
-                        size: evidence,
-                        targets: [normalized(down.point)],
-                      })
+                      if (!currentGeometry(down, e.currentTarget)) return cancelPointer()
+                      finish(
+                        point(e, e.currentTarget, down),
+                        Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 6,
+                        e.timeStamp,
+                      )
                     }}
                   />
                 </Show>

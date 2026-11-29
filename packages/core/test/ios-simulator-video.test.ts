@@ -4,7 +4,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { simulatorFrame } from "../src/ios-simulator-frame.js"
-import { invalidateSimulatorVideo, measuredReference, passiveVideo, VideoPackets } from "../src/ios-simulator-video.js"
+import {
+  invalidateSimulatorVideo,
+  measuredReference,
+  liveVideo,
+  passiveVideo,
+  VideoPackets,
+} from "../src/ios-simulator-video.js"
 import { upright, videoGrid } from "../src/ios-simulator-video-orientation.js"
 
 test("fragmented video packets discard junk, emit consecutive frames and reject oversized partial frames", () => {
@@ -25,7 +31,7 @@ test("fragmented video packets discard junk, emit consecutive frames and reject 
   )
 })
 
-async function fixtureImage() {
+async function fixtureImage(tone = 255) {
   // An off-centre, asymmetric white block over black in a 24-bit BMP.
   const w = 240,
     h = 120,
@@ -38,7 +44,7 @@ async function fixtureImage() {
   bmp.writeInt32LE(h, 22)
   bmp.writeUInt16LE(1, 26)
   bmp.writeUInt16LE(24, 28)
-  for (let y = 14; y < 70; y++) bmp.fill(255, 54 + (y * w + 12) * 3, 54 + (y * w + 110) * 3)
+  for (let y = 14; y < 70; y++) bmp.fill(tone, 54 + (y * w + 12) * 3, 54 + (y * w + 110) * 3)
   return new Bun.Image(bmp).jpeg().buffer()
 }
 
@@ -314,4 +320,193 @@ test("a real UIKit counter remains identifiable during its highlight fade", asyn
   const grid = async (name: string) =>
     videoGrid(await readFile(join(import.meta.dir, "fixture/ios-simulator-fade", name)))
   expect(upright(await grid("still.jpg"), await grid("frame.jpg"))).toBe(true)
+})
+
+test("change-driven requests share verified packets, heartbeat without pixels, and wake on autonomous changes", async () => {
+  const jpeg = await fixtureImage()
+  const still = {
+    image: "data:image/jpeg;base64," + jpeg.toString("base64"),
+    pixelWidth: 240,
+    pixelHeight: 120,
+    logicalWidth: 120,
+    logicalHeight: 60,
+  }
+  const native = await new Bun.Image(jpeg).resize(96, 48).jpeg().buffer()
+  const changed = await new Bun.Image(await fixtureImage(225)).resize(96, 48).jpeg().buffer()
+  const rotated = await new Bun.Image(changed).rotate(180).jpeg().buffer()
+  await withHelper(
+    `const fs=require("fs");setInterval(()=>process.stdout.write(fs.readFileSync(require("path").join(__dirname,"jpeg"))),20)`,
+    async (dir) => {
+      const path = join(dir, "jpeg")
+      await writeFile(path, native)
+      const getStill = async () => ({ ...still, capturedAt: new Date().toISOString() })
+      const a = new AbortController(),
+        b = new AbortController()
+      const read = (after?: string, signal = a.signal) => liveVideo(id, getStill, after, signal)
+      let cursor = ""
+      await waitFor(async () => {
+        const f = await read()
+        cursor = f.cursor
+        return f.kind === "frame" && f.pixelWidth === 96
+      })
+      expect(await read(cursor)).toEqual({ kind: "idle", cursor })
+      const pending = read(cursor, b.signal)
+      const next = read(cursor)
+      b.abort(new Error("client closed"))
+      await expect(pending).rejects.toThrow("client closed")
+      await writeFile(path, changed)
+      const f = await next
+      expect(f.kind).toBe("frame")
+      expect(f.cursor).not.toBe(cursor)
+      if (f.kind !== "frame") throw new Error("Missing changed JPEG")
+      expect(f.image).toBe("data:image/jpeg;base64," + changed.toString("base64"))
+      expect(f).not.toHaveProperty("pointerGeometry")
+      expect(f).not.toHaveProperty("logicalWidth")
+      const transition = read(f.cursor)
+      await writeFile(path, rotated)
+      const safe = await transition
+      expect(safe.kind).toBe("frame")
+      if (safe.kind === "frame") expect(safe.image).toBe(still.image)
+      invalidateSimulatorVideo(id)
+      const restarted = await read(f.cursor)
+      expect(restarted.cursor).not.toBe(f.cursor)
+    },
+  )
+})
+
+test.each(["Watch", "responsive"])(
+  "%s publishes a full repaint while strict Interact waits for orientation proof",
+  async (mode) => {
+    const jpeg = await fixtureImage()
+    const normal = await new Bun.Image(jpeg).resize(96, 48).jpeg().buffer()
+    const fullRepaint = await new Bun.Image(jpeg).flop().jpeg().buffer()
+    const repaint = await new Bun.Image(fullRepaint).resize(96, 48).jpeg().buffer()
+    const receipt = () => ({
+      image: "data:image/jpeg;base64," + jpeg.toString("base64"),
+      pixelWidth: 240,
+      pixelHeight: 120,
+      logicalWidth: 120,
+      logicalHeight: 60,
+      pointerGeometry: "portrait",
+      capturedAt: new Date().toISOString(),
+    })
+    await withHelper(
+      `const fs=require("fs");setInterval(()=>process.stdout.write(fs.readFileSync(require("path").join(__dirname,"jpeg"))),20)`,
+      async (dir) => {
+        const path = join(dir, "jpeg")
+        await writeFile(path, normal)
+        const pending = Promise.withResolvers<ReturnType<typeof receipt>>()
+        let hold = false
+        const still = () => (hold ? pending.promise : Promise.resolve(receipt()))
+        const cancel = new AbortController()
+        const read = (visual: boolean, after?: string) =>
+          liveVideo(id, still, after, cancel.signal, !visual ? "strict" : mode === "Watch" ? "watch" : "responsive")
+        try {
+          let watchCursor = "",
+            interactCursor = ""
+          await waitFor(async () => {
+            const w = await read(true),
+              i = await read(false)
+            watchCursor = w.cursor
+            interactCursor = i.cursor
+            return w.kind === "frame" && i.kind === "frame" && w.pixelWidth === 96 && i.pixelWidth === 96
+          })
+          hold = true
+          const watch = read(true, watchCursor)
+          const interact = read(false, interactCursor)
+          void interact.catch(() => {})
+          await writeFile(path, repaint)
+          const w = await watch
+          expect(w.kind).toBe("frame")
+          if (w.kind === "frame") {
+            expect(w.image).toBe("data:image/jpeg;base64," + repaint.toString("base64"))
+            expect(w).not.toHaveProperty("reference")
+            expect(w).not.toHaveProperty("pointerGeometry")
+          }
+          const restored = mode === "responsive" ? read(true, w.cursor) : undefined
+          const updated = { ...receipt(), image: "data:image/jpeg;base64," + fullRepaint.toString("base64") }
+          pending.resolve(updated)
+          const i = await interact
+          expect(i.kind === "frame" && i.image).toBe(updated.image)
+          const trusted = await restored
+          if (trusted) {
+            expect(trusted.kind).toBe("frame")
+            expect(trusted.cursor).not.toBe(w.cursor)
+            if (trusted.kind === "frame") {
+              expect(trusted.reference?.capturedAt).toBe(updated.capturedAt)
+              expect(trusted.image).toBe("data:image/jpeg;base64," + repaint.toString("base64"))
+            }
+          }
+          const abort = read(true, trusted?.cursor ?? w.cursor)
+          cancel.abort(new Error("Watch closed"))
+          await expect(abort).rejects.toThrow("Watch closed")
+        } finally {
+          pending.resolve(receipt())
+          cancel.abort()
+        }
+      },
+    )
+  },
+)
+
+test.each(["swapped size", "expired orientation"])("Watch reacquires calibration on %s", async (scenario) => {
+  const still = await fixtureImage()
+  const jpeg = await new Bun.Image(still).resize(96, 48).jpeg().buffer()
+  const changed = await new Bun.Image(jpeg)
+    .rotate(scenario === "swapped size" ? 90 : 180)
+    .jpeg()
+    .buffer()
+  const receipt = () => ({
+    image: "data:image/jpeg;base64," + still.toString("base64"),
+    logicalWidth: 120,
+    logicalHeight: 60,
+    pixelWidth: 240,
+    pixelHeight: 120,
+    capturedAt: new Date().toISOString(),
+  })
+  await withHelper(
+    `const fs=require("fs");setInterval(()=>process.stdout.write(fs.readFileSync(require("path").join(__dirname,"jpeg"))),20)`,
+    async (dir) => {
+      const path = join(dir, "jpeg")
+      await writeFile(path, jpeg)
+      const cancel = new AbortController(),
+        called = Promise.withResolvers<void>(),
+        held = Promise.withResolvers<ReturnType<typeof receipt>>()
+      let block = false
+      const read = (after?: string) =>
+        liveVideo(
+          id,
+          async () => {
+            if (!block) return receipt()
+            called.resolve()
+            return held.promise
+          },
+          after,
+          cancel.signal,
+          "watch",
+        )
+      let cursor = ""
+      await waitFor(async () => {
+        const f = await read()
+        cursor = f.cursor
+        return f.kind === "frame" && f.pixelWidth === 96
+      })
+      block = true
+      const now = Date.now
+      try {
+        if (scenario === "expired orientation") Date.now = () => now() + 5000
+        const pending = read(cursor)
+        await writeFile(path, changed)
+        expect(await Promise.race([called.promise.then(() => "recapture"), pending.then(() => "published")])).toBe(
+          "recapture",
+        )
+        cancel.abort(Error("canceled while recalibrating"))
+        await expect(pending).rejects.toThrow("canceled while recalibrating")
+      } finally {
+        Date.now = now
+        held.resolve(receipt())
+        cancel.abort()
+      }
+    },
+  )
 })

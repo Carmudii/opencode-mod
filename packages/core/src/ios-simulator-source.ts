@@ -5,7 +5,7 @@ import { constants } from "node:fs"
 import { open, opendir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { promisify } from "node:util"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { swiftDeclaration } from "./ios-source-symbols.js"
 import { selectDevice, SimulatorError } from "./ios-simulator.js"
@@ -71,6 +71,7 @@ async function relocatedFile(root: string, exported: string) {
 }
 
 export class TrackedRangeError extends Error {}
+export class NativeSelectorError extends Error {}
 
 export async function mapRuntimeExport(
   directory: string,
@@ -80,6 +81,7 @@ export async function mapRuntimeExport(
   manifestRaw?: unknown,
   signal?: AbortSignal,
   peerIdentifier?: string,
+  native?: typeof IosSimulator.ViewLayerInput.Type,
 ): Promise<typeof IosSimulator.SourceMapOutput.Type> {
   const data = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(raw)
   if (data.bundleId !== bundleId) throw new Error("Inspector export belongs to another bundle")
@@ -98,6 +100,19 @@ export async function mapRuntimeExport(
   const instances = new Map<string, number>()
   for (const node of data.nodes)
     if (node.instanceId) instances.set(node.instanceId, (instances.get(node.instanceId) ?? 0) + 1)
+  if (native) {
+    const pathMatches = data.nodes.filter((node) => node.path.join("/") === native.nativePath)
+    if (
+      native.bundleId !== bundleId ||
+      data.refresh?.sessionId !== native.runtimeSessionId ||
+      data.build?.id !== native.buildId ||
+      manifest?.build.id !== native.buildId ||
+      instances.get(native.nativeInstanceId) !== 1 ||
+      pathMatches.length !== 1 ||
+      pathMatches[0].instanceId !== native.nativeInstanceId
+    )
+      throw new Error("The selected native view or its runtime session changed")
+  }
   type Rect = (typeof data.nodes)[number]["frame"]
   const peer = peerIdentifier === undefined ? undefined : { identifier: peerIdentifier, frames: [] as Rect[] }
   type Direction = "ltr" | "rtl"
@@ -151,7 +166,13 @@ export async function mapRuntimeExport(
       throw new TrackedRangeError("Invalid tracked source range")
   }
   for (const node of data.nodes) {
-    if (typeof identifier === "string" && node.identifier !== identifier && node.source?.identifier !== identifier)
+    if (native && node.instanceId !== native.nativeInstanceId) continue
+    if (
+      !native &&
+      typeof identifier === "string" &&
+      node.identifier !== identifier &&
+      node.source?.identifier !== identifier
+    )
       continue
     const { path, className, frame, constraints } = node
     const bindings = node.bindings ?? node.registrations?.map(({ line, ...rest }) => ({ ...rest, startLine: line }))
@@ -244,8 +265,9 @@ export async function mapRuntimeExport(
           Object.entries(node.appearance.backgroundColor).map(([k, v]) => ["backgroundColor." + k, v]),
         )),
     }
+    const axIdentifier = node.identifier || node.source?.identifier
     const match = {
-      identifier: node.identifier || node.source?.identifier,
+      ...(axIdentifier !== undefined && { identifier: axIdentifier }),
       ...((node.layoutConstraints || details.size) && { constraintDetails: [...details.values()] }),
       ...(directions.size > 0 && { relatedDirections: Object.fromEntries(directions) }),
       ...(related.size > 0 && { relatedFrames: Object.fromEntries(related) }),
@@ -262,7 +284,7 @@ export async function mapRuntimeExport(
       ...(bindings && { bindings: verified }),
     }
     const anchor = node.source
-    if (!anchor || anchor.identifier !== identifier) {
+    if (!anchor || (!native && anchor.identifier !== identifier)) {
       matches.push(match)
       continue
     }
@@ -420,7 +442,7 @@ if len(sys.argv) > 4:
     os.mkdir(slot, 0o700, dir_fd=directory)
     sub = os.open(slot, flags, dir_fd=directory)
     os.close(os.open("pending", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=sub))
-    payload["version"] = 2
+    payload["version"] = json.loads(sys.argv[4])["version"]
     fd = os.open("input.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=sub)
     with os.fdopen(fd, "w") as stream: json.dump({**payload, **json.loads(sys.argv[4])}, stream, ensure_ascii=False)
     os.close(sub)
@@ -474,72 +496,112 @@ async function appContainer(udid: string, bundleId: string, kind: "app" | "data"
   return realpath(stdout.trim())
 }
 
+async function captureApp<T>(
+  directory: string,
+  udid: string,
+  input: typeof IosSimulator.ViewSceneInput.Type,
+  capability: "componentCapture" | "viewHierarchy",
+  argsForSDK: Record<string, string | boolean>,
+  signal: AbortSignal,
+  decode: (
+    receipt: Record<string, unknown>,
+    identity: { bundleId: string; buildId: string; runtimeSessionId: string; capturedAt: string },
+  ) => T,
+) {
+  Schema.decodeUnknownSync(IosSimulator.ViewSceneInput)(input)
+  const unavailable =
+    capability === "viewHierarchy"
+      ? "The running app has not enabled native view scene capture"
+      : "The running app has not enabled app-bound component capture"
+  if ((await realpath(directory)) === sep) throw new Error("Select a project directory")
+  const container = await appContainer(udid, input.bundleId, "data", signal)
+  const mailbox = join(container, "Library/Caches/OpenCodeInspector")
+  const initial = await scopedBytes(container, join(mailbox, "v1.json")).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") throw new Error(unavailable)
+    throw cause
+  })
+  const raw = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(initial.toString("utf8")))
+  if (raw.bundleId !== input.bundleId || !raw.refresh?.[capability] || !raw.build?.id) throw new Error(unavailable)
+  const buildId = raw.build.id
+  const runtimeSessionId = raw.refresh.sessionId
+  async function checkBuild() {
+    const bundle = await appContainer(udid, input.bundleId, "app", signal)
+    const manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(
+      JSON.parse((await scopedBytes(bundle, join(bundle, "InspectorEvidence.json"))).toString("utf8")),
+    )
+    if (manifest.build.id !== buildId) throw new Error("The installed build changed")
+  }
+  await checkBuild()
+  if (pendingRefresh.has(container)) throw new Error("An Inspector refresh is already pending for this app")
+  pendingRefresh.add(container)
+  const nonce = randomUUID().toUpperCase()
+  const args = ["-I", "-S", "-c", writeRequest, container, runtimeSessionId, nonce]
+  const issued = Date.now()
+  try {
+    const request = {
+      version: capability === "viewHierarchy" ? 3 : 2,
+      bundleId: input.bundleId,
+      ...argsForSDK,
+      buildId,
+      expiresAt: (issued + 10000) / 1000,
+    }
+    await run("/usr/bin/python3", [...args, JSON.stringify(request)], { signal, timeout: 5000 })
+    while (Date.now() <= issued + 10000) {
+      await delay(100, undefined, { signal })
+      const data = await scopedBytes(
+        container,
+        join(mailbox, "capture-" + nonce, "reply.json"),
+        capability === "viewHierarchy" ? 4 * 1024 * 1024 : 1200000,
+      ).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error
+      })
+      if (!data) continue
+      const r = JSON.parse(data.toString("utf8"))
+      if (
+        r.nonce !== nonce ||
+        r.bundleId !== input.bundleId ||
+        r.buildId !== buildId ||
+        r.sessionId !== runtimeSessionId
+      )
+        throw new Error("Unexpected component capture receipt")
+      if (typeof r.error === "string") throw new Error(r.error.slice(0, 512))
+      const time = typeof r.capturedAt === "string" ? Date.parse(r.capturedAt) : NaN
+      if (!Number.isFinite(time) || time < issued - 1000 || time > Date.now() + 1000)
+        throw new Error("Invalid capture timestamp")
+      const result = decode(r, { bundleId: input.bundleId, buildId, runtimeSessionId, capturedAt: r.capturedAt })
+      await checkBuild()
+      return result
+    }
+    throw new Error("The foreground app did not acknowledge the capture request")
+  } finally {
+    try {
+      await run("/usr/bin/python3", [...args, "cleanup"], { timeout: 5000 })
+    } finally {
+      pendingRefresh.delete(container)
+    }
+  }
+}
+
 export const captureComponent = Effect.fn(function* (
   directory: string,
   input: { udid: string; bundleId: string; identifier: string },
 ) {
   const udid = yield* selectDevice(input.udid)
   return yield* Effect.tryPromise({
-    try: async (signal) => {
-      Schema.decodeUnknownSync(IosSimulator.SourceMapInput)(input)
-      if ((await realpath(directory)) === sep) throw new Error("Select a project directory")
-      const container = await appContainer(udid, input.bundleId, "data", signal)
-      const mailbox = join(container, "Library/Caches/OpenCodeInspector")
-      const initial = await scopedBytes(container, join(mailbox, "v1.json")).catch((cause: NodeJS.ErrnoException) => {
-        if (cause.code === "ENOENT") throw new Error("The running app has not enabled app-bound component capture")
-        throw cause
-      })
-      const raw = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(initial.toString("utf8")))
-      if (raw.bundleId !== input.bundleId || !raw.refresh?.componentCapture || !raw.build?.id)
-        throw new Error("The running app has not enabled app-bound component capture")
-      const buildId = raw.build.id
-      const runtimeSessionId = raw.refresh.sessionId
-      async function checkBuild() {
-        const bundle = await appContainer(udid, input.bundleId, "app", signal)
-        const manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(
-          JSON.parse((await scopedBytes(bundle, join(bundle, "InspectorEvidence.json"))).toString("utf8")),
-        )
-        if (manifest.build.id !== buildId) throw new Error("The installed build changed")
-      }
-      await checkBuild()
-      if (pendingRefresh.has(container)) throw new Error("An Inspector refresh is already pending for this app")
-      pendingRefresh.add(container)
-      const nonce = randomUUID().toUpperCase()
-      const args = ["-I", "-S", "-c", writeRequest, container, runtimeSessionId, nonce]
-      const issued = Date.now()
-      try {
-        const request = {
-          version: 2,
-          bundleId: input.bundleId,
-          identifier: input.identifier,
-          buildId,
-          expiresAt: (issued + 10000) / 1000,
-        }
-        await run("/usr/bin/python3", [...args, JSON.stringify(request)], { signal, timeout: 5000 })
-        while (Date.now() <= issued + 10000) {
-          await delay(100, undefined, { signal })
-          const data = await scopedBytes(container, join(mailbox, "capture-" + nonce, "reply.json"), 1200000).catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code !== "ENOENT") throw error
-            },
-          )
-          if (!data) continue
-          const r = JSON.parse(data.toString("utf8"))
-          if (
-            r.nonce !== nonce ||
-            r.bundleId !== input.bundleId ||
-            r.identifier !== input.identifier ||
-            r.buildId !== buildId ||
-            r.sessionId !== runtimeSessionId
-          )
-            throw new Error("Unexpected component capture receipt")
-          if (typeof r.error === "string") throw new Error(r.error.slice(0, 512))
+    try: (signal) =>
+      captureApp(
+        directory,
+        udid,
+        input,
+        "componentCapture",
+        {
+          identifier: Schema.decodeUnknownSync(Schema.NonEmptyString.check(Schema.isMaxLength(1024)))(input.identifier),
+        },
+        signal,
+        (r, identity) => {
           const prefix = "data:image/png;base64,"
-          const time = typeof r.capturedAt === "string" ? Date.parse(r.capturedAt) : NaN
           if (
-            !Number.isFinite(time) ||
-            time < issued - 1000 ||
-            time > Date.now() + 1000 ||
+            r.identifier !== input.identifier ||
             typeof r.image !== "string" ||
             r.image.length > 1048576 ||
             !r.image.startsWith(prefix)
@@ -555,27 +617,139 @@ export const captureComponent = Effect.fn(function* (
             Math.max(png.readUInt32BE(16), png.readUInt32BE(20)) > 480
           )
             throw new Error("Invalid component PNG")
-          await checkBuild()
-          return { image: r.image as string, capturedAt: r.capturedAt as string, buildId, runtimeSessionId }
-        }
-        throw new Error("The foreground app did not acknowledge component capture")
-      } finally {
-        try {
-          await run("/usr/bin/python3", [...args, "cleanup"], { timeout: 5000 })
-        } finally {
-          pendingRefresh.delete(container)
-        }
-      }
-    },
+
+          return {
+            image: r.image,
+            capturedAt: identity.capturedAt,
+            buildId: identity.buildId,
+            runtimeSessionId: identity.runtimeSessionId,
+          }
+        },
+      ),
     catch: (cause) =>
       new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to capture component" }),
   })
 })
 
+export const viewScene = Effect.fn(function* (
+  directory: string,
+  input: typeof IosSimulator.ViewSceneInput.Type,
+  includeTextures = true,
+) {
+  const udid = yield* selectDevice(input.udid)
+  return yield* Effect.tryPromise({
+    try: (signal) =>
+      captureApp(directory, udid, input, "viewHierarchy", { includeTextures }, signal, (r, identity) => {
+        if (r.version !== 3) throw new Error("Unexpected view scene receipt")
+        return decodeViewScene({ ...r, ...identity })
+      }),
+    catch: (cause) =>
+      new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to capture native view scene" }),
+  })
+})
+export function decodeViewScene(raw: unknown) {
+  const scene = Option.getOrUndefined(Schema.decodeUnknownOption(IosSimulator.ViewSceneOutput)(raw))
+  if (!scene) throw new Error("Invalid or oversized native view scene")
+  if (scene.omittedSubtrees !== undefined && scene.truncated !== scene.omittedSubtrees > 0)
+    throw new Error("Invalid native layer truncation count")
+  const paths = new Map<string, string>()
+  const ids = new Set<string>()
+  let total = 0,
+    count = 0
+  for (const node of scene.nodes) {
+    const key = node.path.join("/")
+    if (node.path.at(-1) !== node.siblingIndex) throw new Error("Invalid native layer sibling order")
+    if (paths.has(key) || ids.has(node.instanceId)) throw new Error("Ambiguous native layer identity")
+    ids.add(node.instanceId)
+    paths.set(key, node.instanceId)
+    const t = node.texture
+    if (t.kind === "isolated") {
+      const prefix = "data:image/png;base64,"
+      if (!t.image.startsWith(prefix) || /[^A-Za-z0-9+/=]/.test(t.image.slice(prefix.length)))
+        throw new Error("Invalid layer PNG")
+      const data = Buffer.from(t.image.slice(prefix.length), "base64")
+      if (data.toString("base64") !== t.image.slice(prefix.length)) throw new Error("Invalid layer PNG encoding")
+      total += data.length
+      count++
+      if (
+        count > 64 ||
+        total > 1024 * 1024 ||
+        data.length < 33 ||
+        data.toString("hex", 0, 8) !== "89504e470d0a1a0a" ||
+        data.toString("ascii", 12, 16) !== "IHDR" ||
+        data.readUInt32BE(16) !== t.pixelWidth ||
+        data.readUInt32BE(20) !== t.pixelHeight
+      )
+        throw new Error("Invalid or oversized native layer texture")
+    }
+  }
+  for (const n of scene.nodes) {
+    const parent = paths.get(n.path.slice(0, -1).join("/"))
+    if ((n.path.length > 1 && !parent) || parent !== n.parentId) throw new Error("Invalid native layer parent")
+  }
+  return scene
+}
+export function selectedViewLayer(
+  scene: typeof IosSimulator.ViewSceneOutput.Type,
+  input: typeof IosSimulator.ViewLayerInput.Type,
+): typeof IosSimulator.ViewLayerOutput.Type {
+  const { bundleId, buildId, runtimeSessionId, capturedAt, truncated } = scene
+  const selected = scene.nodes.find(
+    (n) => n.instanceId === input.nativeInstanceId && n.path.join("/") === input.nativePath,
+  )
+  if (
+    !selected ||
+    bundleId !== input.bundleId ||
+    runtimeSessionId !== input.runtimeSessionId ||
+    buildId !== input.buildId
+  )
+    throw new Error("The selected native view or its runtime session changed")
+  const { texture, ...layer } = selected
+  const relative = (n: typeof selected) => ({
+    instanceId: n.instanceId,
+    path: n.path,
+    className: n.className,
+    ...(n.identifier !== undefined && { identifier: n.identifier }),
+  })
+  const parent = scene.nodes.find((n) => n.instanceId === selected.parentId)
+  const children = scene.nodes.filter((n) => n.parentId === selected.instanceId)
+  return {
+    bundleId,
+    buildId,
+    runtimeSessionId,
+    capturedAt,
+    layer,
+    ...(parent && { parent: relative(parent) }),
+    children: children.slice(0, 16).map(relative),
+    childCount: children.length,
+    truncated: truncated || children.length > 16,
+  }
+}
+export function viewScenePermission(input: typeof IosSimulator.ViewSceneInput.Type) {
+  return {
+    action: "ios_simulator_view_scene",
+    resources: [input.udid + "/" + input.bundleId],
+    save: ["*"],
+    metadata: input,
+  }
+}
+
 const lookup = Effect.fn(function* (
   directory: string,
   input: typeof IosSimulator.SourceMapInput.Type | typeof IosSimulator.SourceTargetsInput.Type,
 ) {
+  const exact =
+    "identifier" in input &&
+    [input.nativePath, input.nativeInstanceId, input.runtimeSessionId, input.buildId].some((v) => v !== undefined)
+  const native = exact
+    ? Option.getOrUndefined(Schema.decodeUnknownOption(IosSimulator.ViewLayerInput)(input))
+    : undefined
+  if (exact && !native)
+    return yield* Effect.fail(
+      new NativeSelectorError("Select a native instance with its path, build and runtime session"),
+    )
+  if ("identifier" in input && !native && !input.identifier)
+    return yield* Effect.fail(new NativeSelectorError("Select a component identifier"))
   const udid = yield* selectDevice(input.udid)
   return yield* Effect.tryPromise({
     try: async (signal) => {
@@ -583,8 +757,12 @@ const lookup = Effect.fn(function* (
       const json = await scopedBytes(container, join(container, "Library/Caches/OpenCodeInspector/v1.json"))
       const initial = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(json.toString("utf8")))
       if (initial.bundleId !== input.bundleId) throw new Error("Inspector export belongs to another bundle")
+      if (native && (initial.refresh?.sessionId !== native.runtimeSessionId || initial.build?.id !== native.buildId))
+        throw new Error("The selected native view or its runtime session changed")
       const raw =
-        "capture" in input && input.capture === "fresh" ? await freshExport(container, initial, signal) : initial
+        native || ("capture" in input && input.capture === "fresh")
+          ? await freshExport(container, initial, signal)
+          : initial
       let manifest: typeof IosSimulator.EvidenceManifest.Type | undefined
       if (raw.build || raw.buildId) {
         const bundle = await appContainer(udid, input.bundleId, "app", signal)
@@ -606,6 +784,7 @@ const lookup = Effect.fn(function* (
         manifest,
         signal,
         "peerIdentifier" in input ? input.peerIdentifier : undefined,
+        native,
       )
     },
     catch: (cause) =>

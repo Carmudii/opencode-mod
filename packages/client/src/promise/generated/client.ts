@@ -264,16 +264,22 @@ import type {
   ExperimentalIosReviewMutateInput,
   ExperimentalIosReviewMutateOutput,
   ExperimentalIosSimulatorDevicesOutput,
+  ExperimentalIosSimulatorLiveFrameInput,
+  ExperimentalIosSimulatorLiveFrameOutput,
   ExperimentalIosSimulatorFrameInput,
   ExperimentalIosSimulatorFrameOutput,
   ExperimentalIosSimulatorSnapshotInput,
   ExperimentalIosSimulatorSnapshotOutput,
+  ExperimentalIosSimulatorPointerInput,
+  ExperimentalIosSimulatorPointerOutput,
   ExperimentalIosSimulatorActionInput,
   ExperimentalIosSimulatorActionOutput,
   ExperimentalIosSimulatorCapabilitiesInput,
   ExperimentalIosSimulatorCapabilitiesOutput,
   ExperimentalIosSimulatorSystemInput,
   ExperimentalIosSimulatorSystemOutput,
+  ExperimentalIosSimulatorViewSceneInput,
+  ExperimentalIosSimulatorViewSceneOutput,
   ExperimentalIosSimulatorSourceMapInput,
   ExperimentalIosSimulatorSourceMapOutput,
   ExperimentalIosSimulatorSourceCandidatesInput,
@@ -1743,6 +1749,23 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        liveFrame: (input: ExperimentalIosSimulatorLiveFrameInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalIosSimulatorLiveFrameOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/ios-simulator/live-frame`,
+              query: {
+                udid: input["udid"],
+                after: input["after"],
+                visualOnly: input["visualOnly"],
+                responsive: input["responsive"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
         frame: (input: ExperimentalIosSimulatorFrameInput, requestOptions?: RequestOptions) =>
           request<ExperimentalIosSimulatorFrameOutput>(
             {
@@ -1761,6 +1784,28 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/experimental/ios-simulator/snapshot`,
               query: { udid: input["udid"], detail: input["detail"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        pointer: (input: ExperimentalIosSimulatorPointerInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalIosSimulatorPointerOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/ios-simulator/pointer`,
+              body: {
+                udid: input["udid"],
+                gesture: input["gesture"],
+                geometry: input["geometry"],
+                sequence: input["sequence"],
+                phase: input["phase"],
+                x: input["x"],
+                y: input["y"],
+                width: input["width"],
+                height: input["height"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 503],
               empty: false,
@@ -1803,6 +1848,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        viewScene: (input: ExperimentalIosSimulatorViewSceneInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalIosSimulatorViewSceneOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/ios-simulator/view-scene`,
+              body: { udid: input["udid"], bundleId: input["bundleId"], sessionID: input["sessionID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
         sourceMap: (input: ExperimentalIosSimulatorSourceMapInput, requestOptions?: RequestOptions) =>
           request<ExperimentalIosSimulatorSourceMapOutput>(
             {
@@ -1814,6 +1871,10 @@ export function make(options: ClientOptions) {
                 udid: input["udid"],
                 bundleId: input["bundleId"],
                 identifier: input["identifier"],
+                nativeInstanceId: input["nativeInstanceId"],
+                nativePath: input["nativePath"],
+                buildId: input["buildId"],
+                runtimeSessionId: input["runtimeSessionId"],
                 sessionID: input["sessionID"],
               },
               successStatus: 200,

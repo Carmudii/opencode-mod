@@ -62,6 +62,22 @@ a second capture.
 
 Advanced inspection requires the optional Debug-only SDK in the target. The build, install, removal and opt-in capture instructions are in the [SDK guide](README.md).
 
+### Watching the running app
+
+**Interact** follows the running simulator and forwards input. In **Inspect**, choose **Live** to watch an animation, timer or external app state change without touching the device. This choice is remembered for the session. Choose **Capture** to acquire a fresh screen and hierarchy before selecting an element. A comment keeps the measurements and source identity from its selected capture.
+
+On a supported host, a visible panel waits for the next changed video frame. An idle response carries a cursor without image data. Hiding the tab cancels its pending read. The fallback periodically samples the screen. Frame delivery follows the running application, including its next build or relaunch. Video frames stay in the panel.
+
+With native pointer support, a press, its changing coordinates and the release are delivered during the gesture. The host checks the calibrated device geometry and expires interrupted contacts. Hosts with discrete input automation deliver completed gestures through the existing action endpoint.
+
+### Exploring the captured view stack
+
+Choose **Inspect → 3D**. Drag to orbit, Shift-drag to pan, and adjust **Layer spacing** to expose an overlapping view. The depth sliders isolate part of the tree. Double-click a view to focus its subtree. Select a view in either the tree or the canvas to inspect it. Right-click the layer or use **Add review comment** in Properties to place one comment in the ordinary chat draft. The camera and the spacing affect only the inspection display. [Apple View Debugger](https://developer.apple.com/documentation/xcode/diagnosing-issues-in-the-appearance-of-your-running-app)
+
+Basic inspection displays accessibility bounds over the simulator screenshot. Select the disclosure above the canvas and enter your Debug app’s bundle ID to request UIKit layers. The app must be in the foreground with view hierarchy capture enabled in the development SDK. The inspector uses the four converted screen corners for picking. Where available, it displays the view’s isolated pixels, including contents covered by a sibling. GPU surfaces and views beyond the texture budget have a bounds-only representation. The SDK guide describes capture limits and setup. [Development SDK](README.md)
+
+A native layer comment carries its instance, parent, path, build, runtime session and measured geometry. The native source tool checks those identities on a fresh capture before reporting a declaration. A relaunched or replaced view requires a new selection. Accessibility-only comments carry the observed accessibility path when present.
+
 ## Sources and confidence
 
 | Evidence | Scope |
@@ -85,7 +101,7 @@ On the serving Mac, the optional idb companion and its matching Python client ac
 
 On the test Mac with iOS 18.6, seven warm tap requests to the authenticated API took 91–94 ms. The first tap opened the native connection and took 2.36 seconds. On the same app, a quick inspection with a PNG took a median of 1.21 seconds for five accessibility nodes. A full inspection took 21.95 seconds and returned 18 nodes. These timings measure API completion. Screen presentation has its own capture, transport and browser decode costs.
 
-For live display, the host samples the latest JPEG from the device-specific `sim-video` sender included in the companion archive. It checks the image against a recent oriented still. The measured delivery rate for a 30 Hz UIKit animation was 22.8–24.8 distinct frames per second across portrait and both landscape orientations on the same Mac. Display falls back to calibrated screenshots when the host cannot establish orientation or the sender is unavailable. Input uses separately measured logical screen dimensions. [Live frame implementation and limits](../../packages/core/src/ios-simulator-video.md)
+For live display, the host delivers changed JPEGs from the device-specific `sim-video` sender included in the companion archive. Once orientation is established, both Live and Interact can repaint while the host checks the next coordinate reference. Input uses separately measured logical dimensions. With a 30 Hz UIKit animation on the iOS 18.6 simulator, Chromium displayed 29.3 distinct frames per second in Live. Across eight large screen changes after idle, the median application-draw-to-display delay was 31 ms. Hosts without the sender fall back to periodic screenshots. [Live frame implementation and limits](../../packages/core/src/ios-simulator-video.md)
 
 A UIKit test app drew a timestamp and checksum at 30 Hz. In an 8.5-second portrait run on an iPhone 16 simulator, Chromium read 249 distinct timestamps from the visible session panel (29.3 fps). The median time from the app drawing a frame to the browser sampling it was 49 ms, with a 95th percentile of 66 ms.
 

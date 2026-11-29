@@ -1,5 +1,7 @@
 import type { MountedSession, ServerRef } from "@opencode/plugin/gui"
 import type { Snapshot } from "./review-evidence"
+import type { SceneCapture } from "./debugger-scene"
+import type { IosReview } from "@opencode/schema/ios-review"
 
 export type Detail = "quick" | "full"
 
@@ -18,6 +20,10 @@ export type SimulatorResume = {
   devices?: { items: Devices; revision: number; received: number }
   capture?: Capture
   received?: number
+  view3D?: boolean
+  layerRevision?: number
+  layers?: { capture: SceneCapture; received: number; request: number }
+  layerSelection?: { udid: string; scene: number; target: IosReview.ViewHierarchy }
   selection?: {
     udid: string
     scene: number

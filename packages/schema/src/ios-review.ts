@@ -25,6 +25,84 @@ export const Status = Schema.Literals([
   "CANNOT_VERIFY",
 ])
 
+const path = Schema.Array(NonNegativeInt).check(Schema.isMaxLength(128))
+const layer = IosSimulator.ViewLayerOutput.fields.layer.fields
+const spatial = {
+  path,
+  depth: NonNegativeInt,
+  siblingIndex: NonNegativeInt,
+  siblingCount: NonNegativeInt.pipe(optional),
+  parentPath: path.pipe(optional),
+  coordinateSpace: Schema.Literal("screen-points"),
+  frame: layer.bounds,
+  capturedAt: short,
+  runtime: short.pipe(optional),
+}
+// A note can carry measurements for one selected view. Its texture and the rest of the scene stay in the inspector.
+export const ViewHierarchy = Schema.Union([
+  Schema.Struct({
+    ...spatial,
+    kind: Schema.Literal("sdk"),
+    path: layer.path,
+    bundleId: IosSimulator.ViewLayerOutput.fields.bundleId,
+    buildId: IosSimulator.ViewLayerOutput.fields.buildId,
+    runtimeSessionId: IosSimulator.ViewLayerOutput.fields.runtimeSessionId,
+    instanceId: layer.instanceId,
+    parentInstanceId: layer.parentId,
+    className: layer.className.pipe(optional),
+    localBounds: layer.bounds.pipe(optional),
+    quad: layer.quad,
+    hidden: layer.hidden.pipe(optional),
+    effectivelyHidden: layer.effectivelyHidden,
+    alpha: layer.alpha.pipe(optional),
+    clipsToBounds: layer.clipsToBounds.pipe(optional),
+    zPosition: layer.zPosition.pipe(optional),
+    windowLevel: layer.windowLevel,
+  }),
+  Schema.Struct({ ...spatial, kind: Schema.Literal("accessibility"), hierarchyKind: IosSimulator.HierarchyKind }),
+]).annotate({ identifier: "IosReview.ViewHierarchy" })
+export type ViewHierarchy = typeof ViewHierarchy.Type
+type NativeView = Extract<ViewHierarchy, { kind: "sdk" }>
+
+const readView = Schema.decodeUnknownSync(ViewHierarchy)
+
+/** Detach just the selected measurements when opening a review, including its paths and screen geometry. */
+export function selectedView(value: ViewHierarchy) {
+  const { path, parentPath, frame, ...view } = readView(
+    Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)),
+  )
+  const position = { path: path.slice(), ...(parentPath && { parentPath: parentPath.slice() }), frame: { ...frame } }
+  if (view.kind === "accessibility") return { ...view, ...position }
+  const { quad, localBounds, ...node } = view
+  return {
+    ...node,
+    ...position,
+    ...(localBounds && { localBounds: { ...localBounds } }),
+    ...(quad && { quad: quad.map((point) => ({ ...point })) }),
+  }
+}
+
+export function nativeSelector(view: NativeView) {
+  return {
+    identifier: "",
+    nativeInstanceId: view.instanceId,
+    nativePath: view.path.join("/"),
+    buildId: view.buildId,
+    runtimeSessionId: view.runtimeSessionId,
+  }
+}
+
+export function matchesNativeView(view: NativeView, mapping: typeof IosSimulator.SourceMapOutput.Type) {
+  const [match] = mapping.matches
+  return (
+    mapping.build?.id === view.buildId &&
+    mapping.runtimeSessionId === view.runtimeSessionId &&
+    mapping.matches.length === 1 &&
+    match?.instanceId === view.instanceId &&
+    match.path.join("/") === view.path.join("/")
+  )
+}
+
 export const Draft = Schema.Struct({
   id,
   udid: short,
@@ -39,6 +117,7 @@ export const Draft = Schema.Struct({
   capturedAt: short.pipe(optional),
   buildId: short.pipe(optional),
   runtimeSessionId: short.pipe(optional),
+  viewHierarchy: ViewHierarchy.pipe(optional),
   peer: Schema.Struct({
     identifier: short,
     title: short.pipe(optional),
@@ -72,7 +151,11 @@ const readCard = Schema.decodeUnknownOption(
 )
 
 export function composerSubject(context: Omit<Draft, "note">): string {
-  return subjectPrefix + JSON.stringify(Struct.pick(context, Struct.keys(composerContext.fields)))
+  const fields = Struct.pick(context, Struct.keys(composerContext.fields))
+  return (
+    subjectPrefix +
+    JSON.stringify(fields.viewHierarchy ? { ...fields, viewHierarchy: selectedView(fields.viewHierarchy) } : fields)
+  )
 }
 
 export function composerDraft(value: unknown): Draft | undefined {

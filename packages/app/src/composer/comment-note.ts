@@ -75,6 +75,64 @@ function detail(value: typeof Schema.Json.Type | undefined, limit = 160) {
   return text.length > limit ? text.slice(0, limit - 1) + "…" : text
 }
 
+function formatViewHierarchy(view: IosReview.ViewHierarchy, udid: string, role?: string) {
+  const named = (key: string, value?: string) => {
+    const text = detail(value)
+
+    return text && key + " " + text
+  }
+
+  const origin = view.kind === "sdk" ? "UIKit runtime" : `Accessibility snapshot (${view.hierarchyKind})`
+  const box = view.frame
+
+  const relatives = [
+    view.parentPath && "parent path " + (view.parentPath.join("/") || "root"),
+    view.kind === "sdk" && named("parent instance", view.parentInstanceId),
+    `sibling index ${view.siblingIndex} (zero-based)`,
+    view.siblingCount !== undefined && `${view.siblingCount} views in this sibling group`,
+  ].filter(Boolean)
+
+  const lines = [
+    `${origin} path ${view.path.join("/") || "root"}, hierarchy depth ${view.depth}. Exploded layer spacing is visual only.`,
+    relatives.join(", "),
+    `Screen frame (${box.x}, ${box.y}), ${box.width} × ${box.height} pt`,
+  ]
+
+  if (view.kind === "sdk") {
+    lines.push(
+      [detail(view.className), named("instance", view.instanceId), named("bundle", view.bundleId)]
+        .filter(Boolean)
+        .join(", "),
+    )
+    const local = view.localBounds
+
+    if (local) lines.push(`View-local bounds (${local.x}, ${local.y}), ${local.width} × ${local.height} pt`)
+
+    if (view.quad)
+      lines.push("Screen quad in points (TL, TR, BR, BL) " + view.quad.map((p) => `(${p.x}, ${p.y})`).join(", "))
+
+    const flags = Object.entries({
+      hidden: view.hidden,
+      effectivelyHidden: view.effectivelyHidden,
+      alpha: view.alpha,
+      clipsToBounds: view.clipsToBounds,
+      zPosition: view.zPosition,
+      windowLevel: view.windowLevel,
+    }).flatMap(([key, value]) => (value === undefined ? [] : [key + "=" + value]))
+
+    if (flags.length) lines.push("UIKit layer " + flags.join(", "))
+    lines.push(
+      [named("Build", view.buildId), named("runtime session", view.runtimeSessionId)].filter(Boolean).join(", "),
+    )
+  } else if (role) lines.push("Role " + role)
+
+  lines.push(
+    [detail(view.runtime), named("device", udid), named("captured", view.capturedAt)].filter(Boolean).join(", "),
+  )
+
+  return lines.filter(Boolean)
+}
+
 function formatSimulatorNote(input: NoteComment) {
   const draft = IosReview.composerDraft(input)
   const title = detail(draft?.title ?? input.label) ?? "selected component"
@@ -122,7 +180,8 @@ function formatSimulatorNote(input: NoteComment) {
   const role = detail(ax?.role)
   const frame = ax?.frame
 
-  if (isRecord(frame) && [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
+  if (draft.viewHierarchy) lines.push(...formatViewHierarchy(draft.viewHierarchy, draft.udid, role))
+  else if (isRecord(frame) && [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
     lines.push(`${role ?? "Frame"} at (${frame.x}, ${frame.y}) pt, ${frame.width} × ${frame.height} pt`)
   else if (role) lines.push("Role: " + role)
 

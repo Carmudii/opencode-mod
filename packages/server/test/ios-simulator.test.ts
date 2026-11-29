@@ -27,17 +27,45 @@ it.live(
           }),
         ),
       )
-    for (const path of ["devices", "frame?udid=any", "snapshot?udid=any", "capabilities?udid=any", "source-map"])
+    for (const path of [
+      "devices",
+      "frame?udid=any",
+      "live-frame?udid=any",
+      "snapshot?udid=any",
+      "capabilities?udid=any",
+      "source-map",
+    ])
       expect((yield* request(path, false)).status).toBe(401)
-    for (const path of ["frame?udid=any&mode=invalid", "snapshot?udid=any&detail=invalid"])
+    for (const path of ["frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid"])
       expect((yield* request(path, true)).status).toBe(400)
+    const conflict = yield* request(
+      "live-frame?udid=00000000-0000-4000-8000-000000000000&visualOnly=true&responsive=true",
+      true,
+    )
+    expect(conflict.status).toBe(400)
+    expect(yield* Effect.promise(() => conflict.text())).toContain("Choose one live display mode")
     for (const [path, body] of [
       ["action", { udid: "device", action: { type: "tap", x: -2, y: 4 } }],
       ["system", { udid: "device", command: { action: "location", latitude: 100, longitude: 0 } }],
+      ["view-scene", { udid: "device" }],
+      ["pointer", { udid: "device", phase: "move" }],
     ] as const) {
       expect((yield* request(path, false, body)).status).toBe(401)
       expect((yield* request(path, true, body)).status).toBe(400)
     }
+    const absent = "00000000-0000-4000-8000-000000000000"
+    const move = yield* request("pointer", true, {
+      udid: absent,
+      gesture: absent,
+      phase: "move",
+      sequence: 1,
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+    })
+    expect(move.status).toBe(200)
+    expect(yield* Effect.promise(() => move.json())).toEqual({ status: "rejected" })
     if (process.platform === "darwin" && process.env.OPENCODE_TEST_SIMULATOR_UDID) {
       const udid = process.env.OPENCODE_TEST_SIMULATOR_UDID
       expect((yield* request("capabilities?udid=" + udid, true)).status).toBe(200)
@@ -327,11 +355,13 @@ it.live(
         location: { directory: folder.path },
         permissions: [
           { action: "ios_simulator_source_map", resource: app, effect: "deny" },
+          { action: "ios_simulator_view_scene", resource: app, effect: "deny" },
           { action: "ios_simulator_source_targets", resource: app, effect: "allow" },
           { action: "ios_simulator_source_targets", resource: file, effect: "deny" },
         ],
       })
       const common = { sessionID: session.id, udid, bundleId }
+      await expect(client.experimental.iosSimulator.viewScene(common)).rejects.toThrow(/permission denied/i)
       await expect(client.experimental.iosSimulator.sourceMap({ ...common, identifier: "badge" })).rejects.toThrow(
         /permission denied/i,
       )
@@ -357,3 +387,53 @@ it.live(
     })
   }),
 )
+
+if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_VIEW_SCENE)
+  it.live(
+    "captures a live native scene and resolves an exact selected instance through the authenticated client",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      yield* Effect.promise(async () => {
+        const session = await defaultSession(client, fixtureDirectory)
+        const scope = { sessionID: session.id, udid: device, bundleId: fixtureBundle }
+        const scene = await client.experimental.iosSimulator.viewScene(scope)
+        expect(scene.nodes.some((n) => n.texture.kind === "isolated")).toBe(true)
+        const node = scene.nodes.find((n) => !n.identifier)
+        if (!node) throw new Error("Fixture requires an anonymous native layer")
+        const selected = {
+          ...scope,
+          identifier: "",
+          nativeInstanceId: node.instanceId,
+          nativePath: node.path.join("/"),
+          runtimeSessionId: scene.runtimeSessionId,
+          buildId: scene.buildId,
+        }
+        const map = await client.experimental.iosSimulator.sourceMap(selected)
+        expect(map.matches.map((m) => m.instanceId)).toEqual([node.instanceId])
+        const badge = scene.nodes.find((n) => n.identifier === "demo.badge")
+        if (!badge) throw new Error("Fixture requires its registered UIKit badge")
+        const mappedBadge = await client.experimental.iosSimulator.sourceMap({
+          ...selected,
+          nativeInstanceId: badge.instanceId,
+          nativePath: badge.path.join("/"),
+        })
+        expect(mappedBadge.matches).toHaveLength(1)
+        expect(
+          mappedBadge.matches[0].bindings?.some(
+            (b) => b.verification === "exact" && b.source?.file === "Demo/Demo.swift",
+          ),
+        ).toBe(true)
+        await expect(
+          client.experimental.iosSimulator.sourceMap({ ...selected, runtimeSessionId: "stale" }),
+        ).rejects.toThrow(/changed/)
+      })
+    }),
+    60000,
+  )

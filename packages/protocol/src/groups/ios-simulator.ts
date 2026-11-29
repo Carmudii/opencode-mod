@@ -1,6 +1,7 @@
+import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Session } from "@opencode/schema/session"
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 import { HttpApiEndpoint, OpenApi } from "effect/http-api"
 import { SessionNotFoundError, InvalidRequestError, ServiceUnavailableError } from "../errors.js"
 
@@ -21,12 +22,48 @@ const element = Schema.Struct({
   height: Schema.Number,
 })
 
+const frameReference = Schema.Struct({ pixelWidth: Schema.Int, pixelHeight: Schema.Int, capturedAt: Schema.String })
+const booleanQuery = Schema.Literals(["true", "false"]).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((value) => value === "true"),
+    encode: SchemaGetter.transform((value): "true" | "false" => (value ? "true" : "false")),
+  }),
+)
+const cursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
+
 export const IosSimulatorEndpoints = [
   HttpApiEndpoint.get("iosSimulator.devices", "/api/experimental/ios-simulator/devices", {
     success: Schema.Struct({ devices: Schema.Array(Schema.Struct({ udid: Schema.String, name: Schema.String })) }),
     error: [ServiceUnavailableError],
   }).annotateMerge(
     OpenApi.annotations({ identifier: "experimental.iosSimulator.devices", summary: "List booted iOS simulators" }),
+  ),
+  HttpApiEndpoint.get("iosSimulator.liveFrame", "/api/experimental/ios-simulator/live-frame", {
+    query: {
+      udid: Schema.String,
+      after: Schema.optionalKey(cursor),
+      visualOnly: Schema.optionalKey(booleanQuery),
+      responsive: Schema.optionalKey(booleanQuery),
+    },
+    success: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("frame"),
+        cursor,
+        image: Schema.String,
+        pixelWidth: Schema.Int,
+        pixelHeight: Schema.Int,
+        capturedAt: Schema.String,
+        reference: Schema.optionalKey(frameReference),
+      }),
+      Schema.Struct({ kind: Schema.Literal("idle"), cursor }),
+    ]),
+    error: [InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.liveFrame",
+      summary: "Wait for a changed simulator frame or an idle heartbeat",
+      description: "Use visualOnly for passive display, or responsive for immediate display with a reference only on independently confirmed native pixels. Both modes reacquire orientation after size changes or expiry. A same-aspect external rotation may show transitional display pixels until remeasurement, for up to four seconds. Use a calibrated frame for input coordinates.",
+    }),
   ),
   HttpApiEndpoint.get("iosSimulator.frame", "/api/experimental/ios-simulator/frame", {
     query: { udid: Schema.String, mode: Schema.optionalKey(Schema.Literals(["calibrated", "passive"])) },
@@ -36,14 +73,10 @@ export const IosSimulatorEndpoints = [
       pixelHeight: Schema.Int,
       logicalWidth: Schema.optionalKey(Schema.Number),
       logicalHeight: Schema.optionalKey(Schema.Number),
+      pointer: Schema.optionalKey(Schema.Boolean),
+      pointerGeometry: Schema.optionalKey(Schema.String),
       capturedAt: Schema.String,
-      reference: Schema.optionalKey(
-        Schema.Struct({
-          pixelWidth: Schema.Int,
-          pixelHeight: Schema.Int,
-          capturedAt: Schema.String,
-        }),
-      ),
+      reference: Schema.optionalKey(frameReference),
     }),
     error: [InvalidRequestError, ServiceUnavailableError],
   }).annotateMerge(
@@ -67,6 +100,16 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.snapshot",
       summary: "Inspect a booted iOS simulator in screen points",
+    }),
+  ),
+  HttpApiEndpoint.post("iosSimulator.pointer", "/api/experimental/ios-simulator/pointer", {
+    payload: IosSimulatorPointer.Input,
+    success: IosSimulatorPointer.Output,
+    error: [InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.pointer",
+      summary: "Stream one sequenced pointer event to the selected simulator",
     }),
   ),
   HttpApiEndpoint.post("iosSimulator.action", "/api/experimental/ios-simulator/action", {
@@ -94,6 +137,16 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.system",
       summary: "Run a supported simulator system command",
+    }),
+  ),
+  HttpApiEndpoint.post("iosSimulator.viewScene", "/api/experimental/ios-simulator/view-scene", {
+    payload: Schema.Struct({ ...IosSimulator.ViewSceneInput.fields, sessionID: Session.ID }),
+    success: IosSimulator.ViewSceneOutput,
+    error: [SessionNotFoundError, InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.viewScene",
+      summary: "Capture native layers from the foreground simulator app",
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.sourceMap", "/api/experimental/ios-simulator/source-map", {

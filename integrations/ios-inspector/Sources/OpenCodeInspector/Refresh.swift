@@ -6,6 +6,7 @@ struct RefreshStamp: Encodable {
     let sessionId: UUID
     let nonce: UUID?
     let componentCapture: Bool
+    let viewHierarchy: Bool
 }
 
 /// Retain this handle while the app wants to serve local refresh requests.
@@ -15,11 +16,13 @@ struct RefreshStamp: Encodable {
     private let listener: DispatchSourceFileSystemObject
 
     public init(windows: @escaping @MainActor () -> [UIWindow], enablePreview: Bool = false, enableComponentCapture: Bool = false,
+                enableViewHierarchy: Bool = false,
                 onError: @escaping @MainActor (Error) -> Void) throws {
         let sessionId = UUID()
         var lastNonce: UUID?
         @MainActor func capture() throws {
-            let stamp = RefreshStamp(sessionId: sessionId, nonce: lastNonce, componentCapture: enableComponentCapture)
+            let stamp = RefreshStamp(sessionId: sessionId, nonce: lastNonce, componentCapture: enableComponentCapture,
+                                     viewHierarchy: enableViewHierarchy)
             try OpenCodeInspector.capture(windows: windows(), refresh: stamp,
                                           previewEnabled: enablePreview && InspectorPreviewChannel.enabled)
         }
@@ -36,6 +39,10 @@ struct RefreshStamp: Encodable {
                 guard let data = try file.read(upToCount: 8193), data.count <= 8192 else { return }
                 guard let request = try? JSONDecoder().decode(Request.self, from: data),
                       request.sessionId == sessionId else { return }
+                if request.version == 3, enableViewHierarchy {
+                    try ViewHierarchyCapture.serve(session: sessionId, nonce: request.nonce, directory: directory, windows: windows())
+                    return
+                }
                 if request.version == 2, enableComponentCapture {
                     try ComponentCapture.serve(session: sessionId, nonce: request.nonce, directory: directory, windows: windows())
                     return

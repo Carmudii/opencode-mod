@@ -1,0 +1,103 @@
+.sim-vd {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+  color: var(--v2-text-text-base);
+  background: var(--v2-background-bg-base);
+}
+.sim-vd-tools,
+.sim-vd-options,
+.sim-vd-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 8px;
+}
+.sim-vd-stage {
+  flex: 1 1 0;
+  min-block-size: 100px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  background: var(--v2-background-bg-layer-01);
+  border-block: 1px solid var(--v2-border-border-muted);
+}
+.sim-vd-stage:active {
+  cursor: grabbing;
+}
+.sim-vd-stage:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: -2px;
+}
+.sim-vd-plane,
+.sim-vd-reference {
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  transform-origin: top left;
+  max-inline-size: none;
+  max-block-size: none;
+}
+.sim-vd-plane {
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--v2-background-bg-base) 8%, transparent);
+  outline: 1px solid var(--v2-border-border-strong);
+}
+.sim-vd-plane[data-hidden="true"] {
+  outline-style: dashed;
+  opacity: 0.55;
+}
+.sim-vd-plane img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.sim-vd-stage[data-mode="contents"] .sim-vd-plane[data-texture="true"]:not([data-selected="true"]) {
+  outline-color: transparent;
+}
+.sim-vd-stage[data-mode="wire"] .sim-vd-plane {
+  background: transparent;
+}
+.sim-vd-stage .sim-vd-plane[data-selected="true"] {
+  outline: 3px solid var(--v2-border-border-focus);
+  outline-offset: -1px;
+}
+.sim-vd-options,
+.sim-vd-caption {
+  font-size: 12px;
+  color: var(--v2-text-text-muted);
+}
+.sim-vd-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sim-vd-options input {
+  accent-color: var(--v2-border-border-focus);
+}
+.sim-vd-options input[type="range"] {
+  inline-size: clamp(36px, 6vw, 80px);
+}
+.sim-vd-empty {
+  position: absolute;
+  inset: 45% 0 auto;
+  text-align: center;
+}
+.sim-vd-caption {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 520px) {
+  .sim-vd {
+    overflow: auto;
+  }
+  .sim-vd-stage {
+    min-block-size: 140px;
+  }
+}

@@ -13,7 +13,15 @@ import {
   simulatorSnapshot,
 } from "../../ios-simulator.js"
 import { lookupSourceCandidates } from "../../ios-source-candidate-lookup.js"
-import { sourceMap, sourceMapPermission, sourceTargets, sourceTargetsPermission } from "../../ios-simulator-source.js"
+import {
+  viewScene,
+  selectedViewLayer,
+  viewScenePermission,
+  sourceMap,
+  sourceMapPermission,
+  sourceTargets,
+  sourceTargetsPermission,
+} from "../../ios-simulator-source.js"
 import type { Session } from "@opencode/schema/session"
 import { Permission } from "../../permission.js"
 
@@ -60,6 +68,30 @@ export const Plugin = {
     if (process.platform !== "darwin") return
     yield* ctx.tool
       .transform((editor) => {
+        editor.add({
+          name: "ios_simulator_view_layer",
+          description:
+            "Inspect one native layer previously selected in the view debugger by its exact runtime session, build, instance and slash-separated path. Returns its geometry, flags and up to 16 child identities.",
+          options: { codemode: false },
+          input: IosSimulator.ViewLayerInput,
+          output: IosSimulator.ViewLayerOutput,
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              yield* permission.assert({
+                ...viewScenePermission(input),
+                action: "ios_simulator_view_layer",
+                ...Permission.invocation(context),
+              })
+              const directory = yield* sourceDirectory(context.sessionID)
+              const scene = yield* viewScene(directory, input, false)
+              const output = yield* Effect.try({
+                try: () => selectedViewLayer(scene, input),
+                catch: (cause) =>
+                  new ToolFailure({ message: cause instanceof Error ? cause.message : "Invalid layer selection" }),
+              })
+              return { output, content: JSON.stringify(output) }
+            }).pipe(Effect.mapError(failure)),
+        })
         editor.add({
           name: "ios_simulator_source_map",
           description:

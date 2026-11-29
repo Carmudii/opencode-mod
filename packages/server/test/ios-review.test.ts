@@ -129,17 +129,66 @@ if (process.platform === "darwin")
         subject: IosReview.composerSubject(target),
         comment: "Add help here.",
       }
+      const view = {
+        kind: "sdk" as const,
+        bundleId: "dev.example.app",
+        buildId: "build-a",
+        runtimeSessionId: "launch-a",
+        instanceId: "view-b",
+        parentInstanceId: "window",
+        className: "UIView",
+        path: [0, 1],
+        parentPath: [0],
+        siblingIndex: 1,
+        siblingCount: 3,
+        depth: 1,
+        coordinateSpace: "screen-points" as const,
+        frame: { x: 2, y: 3, width: 50, height: 25 },
+        zPosition: 2,
+        hidden: false,
+        capturedAt: "2026-01-10T10:00:00Z",
+      }
+      const spatial = {
+        ...target,
+        id: crypto.randomUUID(),
+        title: "Anonymous view",
+        target: "element",
+        viewHierarchy: view,
+      }
+      const inspector = {
+        ...spatial,
+        viewHierarchy: { ...view, texture: { image: "private-layer-texture" }, nodes: ["unselected-sibling"] },
+      }
+      const layerCard = {
+        ...card,
+        href: spatial.id,
+        subject: IosReview.composerSubject(inspector),
+        comment: "Inspect this selected view.",
+      }
       yield* llm.push(
         TestLLM.toolCall("read-review", "ios_review_get", { id: target.id }),
+        TestLLM.toolCall("read-layer", "ios_review_get", { id: spatial.id }),
         TestLLM.toolCall("verify-review", "ios_visual_verify_comment", { id: target.id, revision: 1 }),
         TestLLM.text("Reviewed.", "done"),
       )
       yield* Effect.promise(() =>
-        client.session.prompt({ sessionID, text: "Review this region.", metadata: { comments: [card] } }),
+        client.session.prompt({
+          sessionID,
+          text: "Review this region and view.",
+          metadata: { comments: [card, layerCard] },
+        }),
       )
       yield* llm.wait(1).pipe(Effect.timeout("5 seconds"))
       yield* Effect.promise(() => client.experimental.session.wait({ sessionID }))
-      expect(yield* llm.requests()).toHaveLength(3)
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(4)
+      const delivered = requests[2]?.messages
+        .flatMap((m) => (m.role === "tool" ? m.content : []))
+        .find((part) => part.type === "tool-result" && part.id === "read-layer")
+      expect(delivered).toBeDefined()
+      const payload = JSON.stringify(delivered)
+      for (const field of ["view-b", "launch-a", "build-a", "screen-points"]) expect(payload).toContain(field)
+      for (const omitted of ["private-layer-texture", "unselected-sibling"]) expect(payload).not.toContain(omitted)
       const { data: messages } = yield* Effect.promise(() => client.message.list({ sessionID, order: "asc" }))
       expect(messages.filter((m) => m.type === "user")).toHaveLength(1)
       const calls = messages.flatMap((m) =>
@@ -147,19 +196,31 @@ if (process.platform === "darwin")
       )
       expect(calls.map((call) => [call.name, call.state.status])).toEqual([
         ["ios_review_get", "completed"],
+        ["ios_review_get", "completed"],
         ["ios_visual_verify_comment", "completed"],
       ])
       expect(JSON.stringify(calls[0]?.state)).toContain(card.comment)
+      const layerCall = calls[1]?.state
+      if (layerCall?.status !== "completed") throw new Error("The model did not receive the selected UIKit layer.")
+      const part = layerCall.content[0]
+      if (part.type !== "text") throw new Error("Expected measured UIKit context as text.")
+      expect(layerCall.content).toHaveLength(1)
+      expect(JSON.parse(part.text)).toMatchObject({ ...spatial, note: layerCard.comment, revision: 1 })
       const result = yield* Effect.promise(() => client.experimental.iosReview.list({ sessionID }))
-      expect(result.comments).toMatchObject([
-        {
-          ...target,
-          note: card.comment,
-          revision: 2,
-          status: "CANNOT_VERIFY",
-          verification: { outcome: "unavailable" },
-        },
-      ])
+      expect(result.comments).toHaveLength(2)
+      expect(result.comments.find((c) => c.id === spatial.id)).toMatchObject({
+        ...spatial,
+        note: layerCard.comment,
+        status: "OPEN",
+        revision: 1,
+      })
+      expect(result.comments.find((c) => c.id === target.id)).toMatchObject({
+        ...target,
+        note: card.comment,
+        revision: 2,
+        status: "CANNOT_VERIFY",
+        verification: { outcome: "unavailable" },
+      })
     }),
   )
 

@@ -1,14 +1,31 @@
 import hierarchy from "../hierarchy-i18n"
+import debuggerWords from "../view-debugger-i18n"
 
 export default {
   ...hierarchy,
+  ...debuggerWords,
+  view3D: "3D View Hierarchy",
+  liveDisplay: "Live",
+  watchLive: "Watch live simulator",
+  takeCapture: "Capture",
+  captureToInspect: "Capture to inspect",
+  watchHierarchy: "Capture the live screen to inspect its hierarchy.",
+  watchProperties: "Select an element after capturing the screen.",
+  nativeLayers: "UIKit view layers",
+  axLayers: "Accessibility bounds",
+  capturingLayers: "Capturing app layers…",
+  captureLayers: "Capture app layers",
+  layerFallback: "App layers unavailable.",
+  capturedLayers: "{{shown}} of {{captured}} captured views have screen coordinates.",
+  partialLayers: "Capture limit reached.",
   annotationEditor: "Draw on screenshot",
   annotationTools: "Drawing tools",
   freehand: "Freehand",
   arrow: "Arrow",
   rectangle: "Rectangle",
   annotationCanvas: "Screenshot drawing area",
-  annotationHelp: "Drag to draw. With the keyboard, move with the arrow keys, hold Shift for larger steps, and press Enter or Space to start and finish. Escape discards the current mark.",
+  annotationHelp:
+    "Drag to draw. With the keyboard, move with the arrow keys, hold Shift for larger steps, and press Enter or Space to start and finish. Escape discards the current mark.",
   annotationPosition: "Cursor {{x}}%, {{y}}%",
   undoMark: "Undo",
   resetMarks: "Reset drawing",

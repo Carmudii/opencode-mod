@@ -1,3 +1,5 @@
+import { ClientError } from "@opencode/client/promise"
+import { Predicate } from "effect"
 import { createSignal, onCleanup } from "solid-js"
 import { createKeyed, usePanel, type ServerRef } from "@opencode/plugin/gui"
 import { capture } from "./api"
@@ -16,6 +18,9 @@ export type Picture = {
   reference?: { pixelWidth: number; pixelHeight: number; capturedAt: string }
   capturedAt?: number
   live: boolean
+  visualOnly?: boolean
+  pointer?: boolean
+  pointerGeometry?: string
 }
 
 /** Official stills are full size. sim-video rounds each 40% encoder axis independently. */
@@ -113,6 +118,10 @@ export function liveFrame(props: FrameProps) {
       let unchanged = 0
       let failures = 0
       let legacy = false
+      let monitorAfter = 0
+      let monitorFailures = 0
+      let cursor: string | undefined
+      let waiting: AbortController | undefined
       let calibratedOnly = false
       let displayedThisActivation = false
       let lastAttempt = -Infinity
@@ -120,6 +129,7 @@ export function liveFrame(props: FrameProps) {
       let holdUntil = 0
       reveal = (picture) => {
         sample = undefined
+        cursor = undefined
         holdUntil = performance.now() + idlePeriod
         setLast({ ...key, picture })
 
@@ -128,6 +138,8 @@ export function liveFrame(props: FrameProps) {
 
       confirm = () => {
         pending ??= Promise.withResolvers<Picture>()
+
+        waiting?.abort()
 
         if (!running) schedule(0)
 
@@ -151,6 +163,7 @@ export function liveFrame(props: FrameProps) {
       onCleanup(() => {
         sample = undefined
         controller.abort()
+        waiting?.abort()
         clearTimeout(timer)
         pending?.reject(new DOMException("Simulator selection changed", "AbortError"))
         reveal = undefined
@@ -161,16 +174,71 @@ export function liveFrame(props: FrameProps) {
       })
       setError("")
 
-      async function read(mode: "passive" | "calibrated"): Promise<Picture> {
-        if (!legacy) {
+      async function changed() {
+        const request = new AbortController()
+        waiting = request
+
+        try {
+          const result = await key.api.liveFrame(
+            { udid: key.udid, after: cursor, ...(key.interactive ? { responsive: true } : { visualOnly: true }) },
+            { signal: request.signal },
+          )
+
+          signal.throwIfAborted()
+          request.signal.throwIfAborted()
+          // Older hosts can answer unknown API paths with their HTML shell.
+
+          if (result?.kind !== "idle" && result?.kind !== "frame") {
+            monitorAfter = Infinity
+
+            return
+          }
+
+          monitorAfter = 0
+          monitorFailures = 0
+          calibratedOnly = false
+          legacy = false
+          // Fetch the current head again if these pixels were suppressed by a calibrated reveal.
+          cursor = performance.now() >= holdUntil ? result.cursor : undefined
+
+          return result
+        } catch (cause) {
+          if (signal.aborted) throw cause
+
+          if (request.signal.aborted) return
+          cursor = undefined
+
+          const unsupported =
+            cause instanceof ClientError &&
+            ((cause.reason === "UnexpectedStatus" &&
+              Predicate.hasProperty(cause.cause, "status") &&
+              cause.cause.status === 404) ||
+              (cause.reason === "UnsupportedContentType" && cause.message.includes("text/html")))
+
+          monitorAfter = unsupported
+            ? Infinity
+            : performance.now() + Math.min(30_000, 1000 * 2 ** Math.min(5, monitorFailures++))
+        } finally {
+          waiting = undefined
+        }
+      }
+
+      const reconnecting = () => monitorAfter > 0 && started >= monitorAfter
+
+      async function read(mode: "passive" | "calibrated"): Promise<Picture | undefined> {
+        if (!legacy || reconnecting()) {
           try {
-            const frame = await key.api.frame({ udid: key.udid, mode }, { signal })
+            const update = mode === "passive" && started >= monitorAfter ? await changed() : undefined
+            signal.throwIfAborted()
+
+            if (update?.kind === "idle" || (pending && mode === "passive")) return
+            const frame = update ?? (await key.api.frame({ udid: key.udid, mode }, { signal }))
             signal.throwIfAborted()
 
             if (!frame.image.startsWith("data:image/jpeg;base64,") || !(frame.pixelWidth > 0 && frame.pixelHeight > 0))
               throw new Error("Invalid simulator frame")
-            const w = frame.logicalWidth
-            const h = frame.logicalHeight
+            const w = "logicalWidth" in frame ? frame.logicalWidth : undefined
+            const h = "logicalHeight" in frame ? frame.logicalHeight : undefined
 
             // Some older servers ignore mode and include geometry on every response.
             // Use explicit calibrated requests there; passive replies never authorize input.
@@ -195,8 +263,14 @@ export function liveFrame(props: FrameProps) {
               aspect: frame.pixelWidth / frame.pixelHeight,
               live: true,
               capturedAt: Date.parse(frame.capturedAt),
-              ...(mode === "passive" && { reference: frame.reference }),
-              ...(measured && { width: w, height: h }),
+              ...(!key.interactive && { visualOnly: true }),
+              ...(key.interactive && mode === "passive" && { reference: frame.reference }),
+              ...(measured && {
+                width: w,
+                height: h,
+                pointer: "pointer" in frame && frame.pointer === true,
+                pointerGeometry: "pointerGeometry" in frame ? frame.pointerGeometry : undefined,
+              }),
             }
           } catch (cause) {
             if (signal.aborted || frameSupported || props.interactive === false) throw cause
@@ -232,7 +306,8 @@ export function liveFrame(props: FrameProps) {
         const interactive = props.interactive !== false
 
         const mode =
-          interactive && (pending || calibratedOnly || (!measured() && started - lastAttempt >= idlePeriod))
+          interactive &&
+          (pending || (!reconnecting() && (calibratedOnly || (!measured() && started - lastAttempt >= idlePeriod))))
             ? "calibrated"
             : "passive"
 
@@ -241,7 +316,7 @@ export function liveFrame(props: FrameProps) {
         try {
           const picture = await read(mode)
 
-          if (signal.aborted) return
+          if (signal.aborted || !picture) return
           const display = photo()
 
           const separate =
@@ -288,6 +363,7 @@ export function liveFrame(props: FrameProps) {
             !separate &&
             performance.now() >= holdUntil &&
             (!same ||
+              previous.visualOnly !== picture.visualOnly ||
               previous.width !== picture.width ||
               previous.height !== picture.height ||
               previous.aspect !== picture.aspect ||
@@ -313,6 +389,8 @@ export function liveFrame(props: FrameProps) {
           if (!signal.aborted) {
             if (failures) schedule(Math.min(6000, 400 * 2 ** Math.min(4, failures - 1)))
             else if (pending) schedule(0)
+            else if (monitorAfter === 0 && cursor && !calibratedOnly)
+              schedule(Math.max(0, started + motionPeriod - performance.now(), holdUntil - performance.now()))
             else if (again || !legacy) {
               const now = performance.now()
               const elapsed = now - started
@@ -321,7 +399,8 @@ export function liveFrame(props: FrameProps) {
               // Slow simctl captures need a rest even when every returned frame changed.
               const rest = elapsed >= 100 ? Math.min(idlePeriod, elapsed / 2) : 0
               schedule(Math.max(rest, period - elapsed, holdUntil - now, 0))
-            }
+            } else if (Number.isFinite(monitorAfter) && monitorAfter > 0)
+              schedule(Math.max(0, monitorAfter - performance.now()))
 
             again = false
           }
@@ -331,13 +410,12 @@ export function liveFrame(props: FrameProps) {
       void next()
     },
     {
-      // Enabling gestures can reuse an in-flight passive JPEG. Entering passive mode
-      // cancels any legacy AX work unless this device already has a working JPEG feed.
+      // A viewing-mode transition cancels the old cursor and establishes a fresh input basis.
       equals: (before, after) =>
         before.api === after.api &&
         before.udid === after.udid &&
         before.revision === after.revision &&
-        (after.interactive || photo()?.live === true),
+        before.interactive === after.interactive,
     },
   )
 

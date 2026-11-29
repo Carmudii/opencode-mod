@@ -11,6 +11,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
+import { viewScene } from "@opencode/core/ios-simulator-source"
 import { IosSimulatorTools } from "@opencode/core/tool/plugin/ios-simulator"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
@@ -67,7 +68,28 @@ if (process.platform === "darwin")
       ]) {
         expect((yield* run("system", { udid: "device", command })).status).toBe("error")
       }
+      expect(
+        (yield* run("view_layer", {
+          udid: "denied",
+          bundleId: "test.inspector",
+          nativeInstanceId: "a",
+          nativePath: "../x",
+          runtimeSessionId: "r",
+          buildId: "b",
+        })).status,
+      ).toBe("error")
       expect(approvals.length).toBe(count)
+      expect(
+        (yield* run("view_layer", {
+          udid: "denied",
+          bundleId: "test.inspector",
+          nativeInstanceId: "a",
+          nativePath: "0/2",
+          runtimeSessionId: "r",
+          buildId: "b",
+        })).status,
+      ).toBe("error")
+      expect(approvals.at(-1)).toBe("denied/test.inspector")
       const denied = yield* run("system", { udid: "denied", command: { action: "appearance", value: "dark" } })
       expect(denied.status).toBe("error")
       expect(approvals.at(-1)).toBe("denied/appearance")
@@ -167,3 +189,53 @@ it.live(
     expect(approvals.length).toBe(count)
   }),
 )
+
+const sceneDirectory = process.env.INSPECTOR_FIXTURE_DIR,
+  sceneBundle = process.env.INSPECTOR_FIXTURE_BUNDLE
+if (udid && sceneDirectory && sceneBundle && process.env.INSPECTOR_VIEW_SCENE)
+  it.live(
+    "inspects a real native layer through the registry without exposing scene textures",
+    Effect.gen(function* () {
+      const scope = { udid, bundleId: sceneBundle }
+      const scene = yield* viewScene(sceneDirectory, scope)
+      const node = scene.nodes.find((n) => n.parentId !== undefined)
+      if (!node) throw new Error("Fixture must include a child view")
+      const session = Session.Info.make({
+        id: Session.ID.make("ses_ios_layer"),
+        projectID: Project.ID.global,
+        cost: Money.USD.zero,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+        location: Location.Ref.make({ directory: AbsolutePath.make(sceneDirectory) }),
+      })
+      yield* registerToolPlugin(IosSimulatorTools.Plugin, { session: { get: () => Effect.succeed(session) } })
+      const registry = yield* Tool.Service
+      const input = {
+        ...scope,
+        nativeInstanceId: node.instanceId,
+        nativePath: node.path.join("/"),
+        buildId: scene.buildId,
+        runtimeSessionId: scene.runtimeSessionId,
+      }
+      const run = (runtimeSessionId: string) =>
+        executeTool(registry, {
+          ...toolIdentity,
+          sessionID: session.id,
+          call: {
+            type: "tool-call",
+            id: "view-layer",
+            name: "ios_simulator_view_layer",
+            input: { ...input, runtimeSessionId },
+          },
+        })
+      const result = yield* run(scene.runtimeSessionId)
+      expect(result.error?.message).toBeUndefined()
+      expect(result.output).toMatchObject({
+        layer: { instanceId: node.instanceId, path: node.path },
+        parent: { instanceId: node.parentId },
+      })
+      expect(JSON.stringify(result)).not.toContain("data:image")
+      expect((yield* run("previous-session")).status).toBe("error")
+    }),
+    60000,
+  )

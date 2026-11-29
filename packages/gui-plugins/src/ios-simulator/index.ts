@@ -42,6 +42,7 @@ const comment = Schema.Struct({
   bundleId: Schema.optionalKey(Schema.String),
   buildId: IosReview.Draft.fields.buildId,
   runtimeSessionId: IosReview.Draft.fields.runtimeSessionId,
+  viewHierarchy: IosReview.Draft.fields.viewHierarchy,
   targetPath: Schema.optionalKey(Schema.Array(Schema.Int)),
   hierarchyKind: Schema.optionalKey(IosSimulator.HierarchyKind),
   matchPath: Schema.optionalKey(Schema.Array(Schema.Int)),
@@ -81,6 +82,7 @@ export default Plugin.define({
     review: Store.session(Schema.Array(comment), []),
     bundles: Store.session(Schema.Record(Schema.String, Schema.String), {}),
     device: Store.session(Schema.Struct({ udid: Schema.String }), { udid: "" }),
+    watchLive: Store.session(Schema.Struct({ enabled: Schema.Boolean }), { enabled: false }),
   },
   i18n: { en },
 })

@@ -214,12 +214,13 @@ const verify = Effect.fn("IosReview.verify")(function* (row: IosReview.Comment, 
     outcome: "unavailable",
     reason,
   })
+  const view = row.viewHierarchy?.kind === "sdk" ? row.viewHierarchy : undefined
   const verification =
-    row.bundleId && row.identifier && row.expected
+    row.bundleId && (view ? row.bundleId === view.bundleId : row.identifier) && row.expected
       ? yield* sourceMap(directory, {
           bundleId: row.bundleId,
           udid: row.udid,
-          identifier: row.identifier,
+          ...(view ? IosReview.nativeSelector(view) : { identifier: row.identifier }),
           ...(row.peer && { peerIdentifier: row.peer.identifier }),
           capture: "fresh",
         }).pipe(

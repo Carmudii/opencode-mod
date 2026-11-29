@@ -2534,6 +2534,61 @@ export type ExperimentalIosReviewListOutput = {
     readonly capturedAt?: string | undefined
     readonly buildId?: string | undefined
     readonly runtimeSessionId?: string | undefined
+    readonly viewHierarchy?:
+      | (
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "sdk"
+              readonly bundleId: string
+              readonly buildId: string
+              readonly runtimeSessionId: string
+              readonly instanceId: string
+              readonly parentInstanceId?: string
+              readonly className?: string | undefined
+              readonly localBounds?:
+                | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+                | undefined
+              readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+              readonly hidden?: boolean | undefined
+              readonly effectivelyHidden?: boolean
+              readonly alpha?: number | undefined
+              readonly clipsToBounds?: boolean | undefined
+              readonly zPosition?: number | undefined
+              readonly windowLevel?: number
+            }
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "accessibility"
+              readonly hierarchyKind: "accessibility" | "full"
+            }
+        )
+      | undefined
     readonly peer?:
       | {
           readonly identifier: string
@@ -2622,6 +2677,61 @@ export type ExperimentalIosReviewSubmitInput = {
     readonly capturedAt?: string | undefined
     readonly buildId?: string | undefined
     readonly runtimeSessionId?: string | undefined
+    readonly viewHierarchy?:
+      | (
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "sdk"
+              readonly bundleId: string
+              readonly buildId: string
+              readonly runtimeSessionId: string
+              readonly instanceId: string
+              readonly parentInstanceId?: string
+              readonly className?: string | undefined
+              readonly localBounds?:
+                | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+                | undefined
+              readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+              readonly hidden?: boolean | undefined
+              readonly effectivelyHidden?: boolean
+              readonly alpha?: number | undefined
+              readonly clipsToBounds?: boolean | undefined
+              readonly zPosition?: number | undefined
+              readonly windowLevel?: number
+            }
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "accessibility"
+              readonly hierarchyKind: "accessibility" | "full"
+            }
+        )
+      | undefined
     readonly peer?:
       | {
           readonly identifier: string
@@ -2660,6 +2770,61 @@ export type ExperimentalIosReviewSubmitOutput = {
     readonly capturedAt?: string | undefined
     readonly buildId?: string | undefined
     readonly runtimeSessionId?: string | undefined
+    readonly viewHierarchy?:
+      | (
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "sdk"
+              readonly bundleId: string
+              readonly buildId: string
+              readonly runtimeSessionId: string
+              readonly instanceId: string
+              readonly parentInstanceId?: string
+              readonly className?: string | undefined
+              readonly localBounds?:
+                | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+                | undefined
+              readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+              readonly hidden?: boolean | undefined
+              readonly effectivelyHidden?: boolean
+              readonly alpha?: number | undefined
+              readonly clipsToBounds?: boolean | undefined
+              readonly zPosition?: number | undefined
+              readonly windowLevel?: number
+            }
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "accessibility"
+              readonly hierarchyKind: "accessibility" | "full"
+            }
+        )
+      | undefined
     readonly peer?:
       | {
           readonly identifier: string
@@ -2810,6 +2975,61 @@ export type ExperimentalIosReviewMutateOutput = {
     readonly capturedAt?: string | undefined
     readonly buildId?: string | undefined
     readonly runtimeSessionId?: string | undefined
+    readonly viewHierarchy?:
+      | (
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "sdk"
+              readonly bundleId: string
+              readonly buildId: string
+              readonly runtimeSessionId: string
+              readonly instanceId: string
+              readonly parentInstanceId?: string
+              readonly className?: string | undefined
+              readonly localBounds?:
+                | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+                | undefined
+              readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+              readonly hidden?: boolean | undefined
+              readonly effectivelyHidden?: boolean
+              readonly alpha?: number | undefined
+              readonly clipsToBounds?: boolean | undefined
+              readonly zPosition?: number | undefined
+              readonly windowLevel?: number
+            }
+          | {
+              readonly path: ReadonlyArray<number>
+              readonly depth: number
+              readonly siblingIndex: number
+              readonly siblingCount?: number | undefined
+              readonly parentPath?: ReadonlyArray<number> | undefined
+              readonly coordinateSpace: "screen-points"
+              readonly frame: {
+                readonly x: number
+                readonly y: number
+                readonly width: number
+                readonly height: number
+              }
+              readonly capturedAt: string
+              readonly runtime?: string | undefined
+              readonly kind: "accessibility"
+              readonly hierarchyKind: "accessibility" | "full"
+            }
+        )
+      | undefined
     readonly peer?:
       | {
           readonly identifier: string
@@ -2890,6 +3110,27 @@ export type ExperimentalIosSimulatorDevicesOperation<E = never> = () => Effect.E
   E
 >
 
+export type ExperimentalIosSimulatorLiveFrameInput = {
+  readonly udid: string
+  readonly after?: string
+  readonly visualOnly?: boolean
+  readonly responsive?: boolean
+}
+export type ExperimentalIosSimulatorLiveFrameOutput =
+  | {
+      readonly kind: "frame"
+      readonly cursor: string
+      readonly image: string
+      readonly pixelWidth: number
+      readonly pixelHeight: number
+      readonly capturedAt: string
+      readonly reference?: { readonly pixelWidth: number; readonly pixelHeight: number; readonly capturedAt: string }
+    }
+  | { readonly kind: "idle"; readonly cursor: string }
+export type ExperimentalIosSimulatorLiveFrameOperation<E = never> = (
+  input: ExperimentalIosSimulatorLiveFrameInput,
+) => Effect.Effect<ExperimentalIosSimulatorLiveFrameOutput, E>
+
 export type ExperimentalIosSimulatorFrameInput = { readonly udid: string; readonly mode?: "calibrated" | "passive" }
 export type ExperimentalIosSimulatorFrameOutput = {
   readonly image: string
@@ -2897,6 +3138,8 @@ export type ExperimentalIosSimulatorFrameOutput = {
   readonly pixelHeight: number
   readonly logicalWidth?: number
   readonly logicalHeight?: number
+  readonly pointer?: boolean
+  readonly pointerGeometry?: string
   readonly capturedAt: string
   readonly reference?: { readonly pixelWidth: number; readonly pixelHeight: number; readonly capturedAt: string }
 }
@@ -2932,6 +3175,22 @@ export type ExperimentalIosSimulatorSnapshotOutput = {
 export type ExperimentalIosSimulatorSnapshotOperation<E = never> = (
   input: ExperimentalIosSimulatorSnapshotInput,
 ) => Effect.Effect<ExperimentalIosSimulatorSnapshotOutput, E>
+
+export type ExperimentalIosSimulatorPointerInput = {
+  readonly udid: string
+  readonly gesture: string
+  readonly geometry?: string
+  readonly sequence: number
+  readonly phase: "down" | "move" | "up" | "cancel" | "keepalive"
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+export type ExperimentalIosSimulatorPointerOutput = { readonly status: "accepted" | "unavailable" | "rejected" }
+export type ExperimentalIosSimulatorPointerOperation<E = never> = (
+  input: ExperimentalIosSimulatorPointerInput,
+) => Effect.Effect<ExperimentalIosSimulatorPointerOutput, E>
 
 export type ExperimentalIosSimulatorActionInput = {
   readonly udid: string
@@ -2990,12 +3249,60 @@ export type ExperimentalIosSimulatorSystemOperation<E = never> = (
   input: ExperimentalIosSimulatorSystemInput,
 ) => Effect.Effect<ExperimentalIosSimulatorSystemOutput, E>
 
+export type ExperimentalIosSimulatorViewSceneInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalIosSimulatorViewSceneOutput = {
+  readonly bundleId: string
+  readonly runtimeSessionId: string
+  readonly buildId: string
+  readonly capturedAt: string
+  readonly screen: {
+    readonly contentSizeCategory?: string
+    readonly userInterfaceStyle?: "light" | "dark"
+    readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    readonly width: number
+    readonly height: number
+  }
+  readonly truncated: boolean
+  readonly omittedSubtrees?: number
+  readonly nodes: ReadonlyArray<{
+    readonly instanceId: string
+    readonly path: ReadonlyArray<number>
+    readonly className: string
+    readonly identifier?: string
+    readonly parentId?: string
+    readonly label?: string
+    readonly effectivelyHidden?: boolean
+    readonly windowLevel?: number
+    readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+    readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    readonly siblingIndex: number
+    readonly zPosition: number
+    readonly hidden: boolean
+    readonly alpha: number
+    readonly clipsToBounds: boolean
+    readonly texture:
+      | { readonly kind: "isolated"; readonly image: string; readonly pixelWidth: number; readonly pixelHeight: number }
+      | { readonly kind: "unavailable"; readonly reason: string }
+  }>
+}
+export type ExperimentalIosSimulatorViewSceneOperation<E = never> = (
+  input: ExperimentalIosSimulatorViewSceneInput,
+) => Effect.Effect<ExperimentalIosSimulatorViewSceneOutput, E>
+
 export type ExperimentalIosSimulatorSourceMapInput = {
   readonly peerIdentifier?: string
   readonly capture?: "fresh"
   readonly udid: string
   readonly bundleId: string
   readonly identifier: string
+  readonly nativeInstanceId?: string
+  readonly nativePath?: string
+  readonly buildId?: string
+  readonly runtimeSessionId?: string
   readonly sessionID: Session.ID
 }
 export type ExperimentalIosSimulatorSourceMapOutput = {
@@ -3457,11 +3764,14 @@ export interface ExperimentalApi<E = never> {
   }
   readonly iosSimulator: {
     readonly devices: ExperimentalIosSimulatorDevicesOperation<E>
+    readonly liveFrame: ExperimentalIosSimulatorLiveFrameOperation<E>
     readonly frame: ExperimentalIosSimulatorFrameOperation<E>
     readonly snapshot: ExperimentalIosSimulatorSnapshotOperation<E>
+    readonly pointer: ExperimentalIosSimulatorPointerOperation<E>
     readonly action: ExperimentalIosSimulatorActionOperation<E>
     readonly capabilities: ExperimentalIosSimulatorCapabilitiesOperation<E>
     readonly system: ExperimentalIosSimulatorSystemOperation<E>
+    readonly viewScene: ExperimentalIosSimulatorViewSceneOperation<E>
     readonly sourceMap: ExperimentalIosSimulatorSourceMapOperation<E>
     readonly sourceCandidates: ExperimentalIosSimulatorSourceCandidatesOperation<E>
     readonly sourceTargets: ExperimentalIosSimulatorSourceTargetsOperation<E>

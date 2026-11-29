@@ -95,6 +95,7 @@ const serialize = (item: LocalReviewComment): IosReview.Draft => ({
   ...(item.bundleId && { bundleId: item.bundleId }),
   ...(item.buildId && { buildId: item.buildId }),
   ...(item.runtimeSessionId && { runtimeSessionId: item.runtimeSessionId }),
+  ...(item.viewHierarchy && { viewHierarchy: item.viewHierarchy }),
   ...(item.before !== undefined && { before: item.before }),
   ...(item.includeSource &&
     item.source && { mapping: JSON.stringify({ ...item.source, provenance: "client-submitted source suggestion" }) }),
@@ -221,6 +222,8 @@ export function ReviewTarget(
     onCommentOpenChange?: (open: boolean) => void
     initialBundleId?: string
     capturedAt?: string
+    viewHierarchy?: IosReview.ViewHierarchy
+    isolatedTexture?: string
     shot: Snapshot
     element: Component
     udid: string
@@ -229,20 +232,32 @@ export function ReviewTarget(
   },
 ) {
   const ctx = usePlugin<typeof Simulator>()
+
+  const native = () => {
+    const view = props.viewHierarchy
+
+    return view?.kind === "sdk" ? view : undefined
+  }
+
   const preferences = () => ctx.stores.bundles(props.session)
   const savedBundle = createMemo(() => preferences().value?.[props.udid] ?? props.initialBundleId ?? "")
   const [editedBundle, setBundle] = createSignal<string>()
-  const bundle = () => editedBundle() ?? savedBundle()
+  const bundle = () => native()?.bundleId ?? editedBundle() ?? savedBundle()
   const [manual, lookup] = createSignal<{ bundleId: string; capture?: "fresh" }>()
 
-  const query = () =>
-    props.identifier
+  const query = () => {
+    const view = native()
+
+    if (view) return { bundleId: view.bundleId, ...IosReview.nativeSelector(view), capture: "fresh" as const }
+
+    return props.identifier
       ? editedBundle() === undefined
         ? savedBundle()
           ? { bundleId: savedBundle() }
           : undefined
         : manual()
       : undefined
+  }
 
   const [candidate, choose] = createSignal<number>()
   const [guides, setGuides] = createSignal(false)
@@ -256,7 +271,7 @@ export function ReviewTarget(
   const [saving, save] = createSignal(false)
 
   const [peerID, selectPeer] = createSignal("")
-  const peers = createMemo(() => comparisonPeers(props.shot.elements, props.identifier))
+  const peers = createMemo(() => (native() ? [] : comparisonPeers(props.shot.elements, props.identifier)))
   const peer = () => peers().find((element) => element.identifier === peerID())
 
   const measurements = () => {
@@ -270,14 +285,14 @@ export function ReviewTarget(
       const choice = query()
 
       return choice
-        ? { ...choice, udid: props.udid, identifier: props.identifier, sessionID: props.session.id }
+        ? { identifier: props.identifier, ...choice, udid: props.udid, sessionID: props.session.id }
         : undefined
     },
     async (input, signal) => {
       const store = preferences()
       const result = await props.session.server.client.experimental.iosSimulator.sourceMap(input, { signal })
 
-      if (!signal.aborted && store.value?.[input.udid] !== input.bundleId)
+      if (!signal.aborted && !("nativeInstanceId" in input) && store.value?.[input.udid] !== input.bundleId)
         await store.update((values) => {
           values[input.udid] = input.bundleId
         })
@@ -286,17 +301,34 @@ export function ReviewTarget(
     },
   )
 
-  const mapping = () =>
-    query()?.bundleId === bundle().trim() && !result.loading && !result.error ? result.latest?.data : undefined
+  const mapping = () => {
+    const data = result.latest?.data
+
+    if (!data || query()?.bundleId !== bundle().trim() || result.loading || result.error) return
+    const view = native()
+
+    return !view || IosReview.matchesNativeView(view, data) ? data : undefined
+  }
 
   const matches = () => mapping()?.matches ?? []
   const match = () => (matches().length === 1 ? matches()[0] : matches()[candidate() ?? -1])
 
-  const values = () => ({
-    ...properties(props.element),
+  const values = (view = native()) => ({
+    ...(!view && properties(props.element)),
     ...match()?.frame,
     ...match()?.appearance,
     ...match()?.properties,
+    ...(view && {
+      identifier: props.identifier,
+      ...view.frame,
+      className: view.className,
+      isHidden: view.hidden,
+      effectivelyHidden: view.effectivelyHidden,
+      alpha: view.alpha,
+      clipsToBounds: view.clipsToBounds,
+      zPosition: view.zPosition,
+      windowLevel: view.windowLevel,
+    }),
   })
 
   const layoutKeys = ["x", "y", "width", "height"]
@@ -363,7 +395,7 @@ export function ReviewTarget(
       }) ?? []
 
     if (!relevant.length)
-      return node.source
+      return !native() && node.source
         ? [{ ...node.source, confidence: "heuristic" as const, evidenceKind: "identifier" as const }]
         : []
 
@@ -407,6 +439,7 @@ export function ReviewTarget(
     )
 
   const [anchor, setAnchor] = createSignal<CommentAnchor>()
+  let opened: { view: ReturnType<typeof IosReview.selectedView>; texture?: string } | undefined
   let section!: HTMLElement
   onCleanup(() => setAnchor(undefined))
   createKeyed(
@@ -419,12 +452,22 @@ export function ReviewTarget(
 
   function closeComment() {
     const trigger = anchor()?.trigger
+    opened = undefined
     setAnchor(undefined)
     write("")
     fail("")
     props.onCommentClose?.()
 
     if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
+
+  function openAt(point: CommentAnchor) {
+    const view = props.viewHierarchy
+    opened = view && {
+      view: IosReview.selectedView(view),
+      texture: view.kind === "sdk" ? props.isolatedTexture : undefined,
+    }
+    setAnchor(point)
   }
 
   function startComment(key: string, trigger?: HTMLElement) {
@@ -434,7 +477,7 @@ export function ReviewTarget(
     const rect = button.getBoundingClientRect()
     changeTarget(key)
     fail("")
-    setAnchor({ x: rect.left, y: rect.bottom, trigger: button })
+    openAt({ x: rect.left, y: rect.bottom, trigger: button })
   }
 
   createKeyed(
@@ -442,7 +485,7 @@ export function ReviewTarget(
     (point) => {
       changeTarget("element")
       fail("")
-      setAnchor(point)
+      openAt(point)
       onCleanup(() => {
         if (anchor() === point) setAnchor(undefined)
       })
@@ -462,7 +505,7 @@ export function ReviewTarget(
   const includeSource = () => sourceOverride() ?? (matches().length === 1 && sources().length === 1 && verifiedSource())
 
   createKeyed(savedBundle, (id) => {
-    if (!id || manual()?.bundleId === id) return
+    if (native() || !id || manual()?.bundleId === id) return
     setBundle(undefined)
     lookup(undefined)
     choose(undefined)
@@ -526,7 +569,7 @@ export function ReviewTarget(
       return
     }
 
-    if (result.loading) {
+    if (result.loading && !native()) {
       fail("The SDK lookup is still running. Save again when it finishes.")
 
       return
@@ -540,6 +583,8 @@ export function ReviewTarget(
 
     try {
       const store = ctx.stores.review(session)
+      const spatial = opened?.view
+      const view = spatial?.kind === "sdk" ? spatial : undefined
       const picked = match()
       const focus = target()
 
@@ -557,7 +602,7 @@ export function ReviewTarget(
 
       if ((focus.startsWith("spacing:") || focus.startsWith("alignment:")) && !comparison)
         throw new Error("Select two uniquely identified elements in the current screenshot.")
-      const fields = values()
+      const fields = values(view)
       const source = chosenSource()
       let before = measurement ? String(measurement.value) : props.title.slice(0, 256)
 
@@ -600,18 +645,20 @@ export function ReviewTarget(
       const selectedKey = focus.replace(/^property:/, "")
 
       const context = JSON.stringify({
-        ax: {
-          identifier: element.identifier.slice(0, 256),
-          label: element.label.slice(0, 256),
-          role: element.role.slice(0, 128),
-          frame: { x: element.x, y: element.y, width: element.width, height: element.height },
-          units: "pt",
-          capturedAt: props.capturedAt,
-          runtime: props.shot.runtime?.slice(0, 128),
-          hierarchyKind: props.shot.hierarchyKind ?? "full",
-          path: element.path?.slice(0, 64),
-          attributes: contextFields(element.attributes ?? {}, selectedKey.replace(/^attributes\./, "")),
-        },
+        ...(!view && {
+          ax: {
+            identifier: element.identifier.slice(0, 256),
+            label: element.label.slice(0, 256),
+            role: element.role.slice(0, 128),
+            frame: { x: element.x, y: element.y, width: element.width, height: element.height },
+            units: "pt",
+            capturedAt: props.capturedAt,
+            runtime: props.shot.runtime?.slice(0, 128),
+            hierarchyKind: props.shot.hierarchyKind ?? "full",
+            path: element.path?.slice(0, 64),
+            attributes: contextFields(element.attributes ?? {}, selectedKey.replace(/^attributes\./, "")),
+          },
+        }),
         ...(picked && {
           sdk: {
             capture: result.latest?.mode,
@@ -635,16 +682,26 @@ export function ReviewTarget(
       const record = {
         ...(expected && { expected }),
         includeSource: !!chosenSource() && includeSource(),
-        ...((mapping()?.capturedAt || props.capturedAt) && { capturedAt: mapping()?.capturedAt || props.capturedAt }),
+        ...((snapshot?.capturedAt || props.capturedAt) && { capturedAt: snapshot?.capturedAt || props.capturedAt }),
         ...(snapshot?.build?.id && { buildId: snapshot.build.id }),
         ...(snapshot?.runtimeSessionId && { runtimeSessionId: snapshot.runtimeSessionId }),
         screen: sdkScreen ?? { width: props.shot.width, height: props.shot.height },
-        target: !props.identifier && element.role === "Region" && focus === "element" ? "region" : focus,
+        target: !view && !props.identifier && element.role === "Region" && focus === "element" ? "region" : focus,
         ...(comparison && { peer: comparison }),
-        bundleId: props.identifier ? bundle().trim() : "",
-        hierarchyKind: props.shot.hierarchyKind ?? "full",
-        ...(props.element.path && { targetPath: props.element.path }),
-        ...(picked && { matchPath: picked.path }),
+        bundleId: view?.bundleId ?? (props.identifier ? bundle().trim() : ""),
+        ...(spatial && { viewHierarchy: spatial }),
+        ...(view
+          ? {
+              capturedAt: view.capturedAt,
+              buildId: view.buildId,
+              runtimeSessionId: view.runtimeSessionId,
+              matchPath: view.path,
+            }
+          : {
+              hierarchyKind: props.shot.hierarchyKind ?? "full",
+              ...(element.path && { targetPath: element.path }),
+              ...(picked && { matchPath: picked.path }),
+            }),
         ...(source && { source }),
         before,
         id: uuid(),
@@ -659,18 +716,18 @@ export function ReviewTarget(
       } satisfies LocalReviewComment
 
       if (ctx.sessions.current()?.visit !== session.visit) return
-      const shot = props.shot
+      const picture = view ? Promise.resolve(opened?.texture) : thumbnail(props.shot, element)
       props.screen.composer.attach(reviewNote(ctx.id, record))
 
       if (sendNow) props.screen.composer.send(record.id)
 
       if (anchor() === opening) closeComment()
 
-      // Keep the component crop for later comparison. The composer owns the draft and its delivery.
-      void thumbnail(shot, element)
+      // The component image stays local. The composer owns the draft and its delivery.
+      void picture
         .then((beforeImage) =>
           store.update((items) => {
-            items.push({ ...record, beforeImage })
+            items.push({ ...record, ...(beforeImage && { beforeImage }) })
           }),
         )
         .catch((cause) => console.debug("[ios-simulator] Could not save review evidence", cause))
@@ -683,6 +740,19 @@ export function ReviewTarget(
 
   function sameElement(row: IosReview.Draft) {
     if (row.udid !== props.udid || (row.bundleId && bundle() && row.bundleId !== bundle())) return false
+    const view = native()
+    const recorded = row.viewHierarchy
+
+    if (view || recorded?.kind === "sdk")
+      return (
+        !!view &&
+        recorded?.kind === "sdk" &&
+        view.bundleId === recorded.bundleId &&
+        view.buildId === recorded.buildId &&
+        view.runtimeSessionId === recorded.runtimeSessionId &&
+        view.instanceId === recorded.instanceId &&
+        view.path.join("/") === recorded.path.join("/")
+      )
 
     if (props.element.role === "Region") return row.target === "region" && row.title === props.title
 
@@ -725,33 +795,41 @@ export function ReviewTarget(
 
   return (
     <section ref={section} tabIndex={-1} class="flex flex-col gap-2">
-      <Show when={props.identifier}>
-        <details class="grid gap-2">
-          <summary>{savedBundle() ? "App · " + savedBundle() : "Choose instrumented app"}</summary>
-          <label>
-            {ctx.t("reviewBundle")}
-            <TextInput
-              value={bundle()}
-              onInput={(e) => {
-                setBundle(e.currentTarget.value)
-                choose(undefined)
-                changeTarget("element")
-                lookup(undefined)
-              }}
-            />
-          </label>
-          <Button
-            size="small"
-            disabled={!bundle().trim() || result.loading}
-            title="Look up the saved SDK capture"
-            onClick={() => requestMapping()}
-          >
-            {ctx.t("lookup")} · Saved SDK capture
-          </Button>
-          <Button size="small" disabled={!bundle().trim() || result.loading} onClick={() => requestMapping("fresh")}>
-            Request fresh SDK capture
-          </Button>
-        </details>
+      <Show when={props.identifier || native()}>
+        <Show when={!native()}>
+          <details class="grid gap-2">
+            <summary>{savedBundle() ? "App · " + savedBundle() : "Choose instrumented app"}</summary>
+            <label>
+              {ctx.t("reviewBundle")}
+              <TextInput
+                value={bundle()}
+                onInput={(e) => {
+                  setBundle(e.currentTarget.value)
+                  choose(undefined)
+                  changeTarget("element")
+                  lookup(undefined)
+                }}
+              />
+            </label>
+            <div class="sim-sdk-actions">
+              <Button
+                size="small"
+                disabled={!bundle().trim() || result.loading}
+                title="Look up the saved SDK capture"
+                onClick={() => requestMapping()}
+              >
+                {ctx.t("lookup")} · Saved SDK capture
+              </Button>
+              <Button
+                size="small"
+                disabled={!bundle().trim() || result.loading}
+                onClick={() => requestMapping("fresh")}
+              >
+                Request fresh SDK capture
+              </Button>
+            </div>
+          </details>
+        </Show>
         <Show when={result.error && query()?.bundleId === bundle().trim()}>
           <p role="alert">{String(result.error)}</p>
         </Show>
@@ -810,6 +888,7 @@ export function ReviewTarget(
       </Show>
       <InspectorDetails
         element={props.element}
+        viewHierarchy={props.viewHierarchy}
         match={match()}
         udid={props.udid}
         runtime={props.shot.runtime}
@@ -833,7 +912,7 @@ export function ReviewTarget(
             </For>
             <Show when={!references().length}>
               <p class="text-text-weak">No verified source references.</p>
-              <Show when={props.identifier}>
+              <Show when={!native() && props.identifier}>
                 <SourceCandidates {...props} identifier={props.identifier} />
               </Show>
             </Show>
@@ -1053,7 +1132,7 @@ export function ReviewMarkers(props: {
     const groups = new Map<number, { id: string; count: number }>()
 
     for (const item of props.pending) {
-      if (item.udid !== props.udid) continue
+      if (item.udid !== props.udid || item.viewHierarchy?.kind === "sdk") continue
 
       const index = matchingElement(props.shot, {
         identifier: item.identifier,
@@ -1376,7 +1455,7 @@ function SentCommentEvidence(
         </Show>
         <Button
           size="small"
-          disabled={busy() || !row().bundleId || !row().identifier}
+          disabled={busy() || row().viewHierarchy?.kind === "sdk" || !row().bundleId || !row().identifier}
           onClick={() => void evidence("after")}
         >
           {ctx.t("recaptureEvidence")}

@@ -1,7 +1,8 @@
 export * as Simulator from "./ios-simulator.js"
-import { idbAction, idbHierarchy } from "./ios-simulator-idb.js"
+import { idbAction, idbHierarchy, idbPointer, idbPointerAvailable } from "./ios-simulator-idb.js"
 import { maestroPath, runMaestroAction } from "./ios-simulator-maestro.js"
 import { simulatorSystemCapabilities, simulatorSystemCommand } from "./ios-simulator-system.js"
+import type { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Data, Effect } from "effect"
 import { execFile } from "node:child_process"
@@ -194,13 +195,16 @@ export const simulatorAction = Effect.fn(function* (input: typeof IosSimulator.A
   return { ok: true as const }
 })
 
+export const simulatorPointer = (input: IosSimulatorPointer.Input) =>
+  Effect.tryPromise({ try: (signal) => idbPointer(input, signal), catch: unavailable })
+
 export const capabilities = Effect.fn(function* (requested: string) {
   const udid = yield* selectDevice(requested)
-  const capabilities = yield* Effect.tryPromise({
-    try: (signal) => simulatorSystemCapabilities(udid, signal),
+  const [capabilities, pointer] = yield* Effect.tryPromise({
+    try: (signal) => Promise.all([simulatorSystemCapabilities(udid, signal), idbPointerAvailable()]),
     catch: unavailable,
   })
-  return { capabilities: { ...capabilities, frame: capabilities.screenshot } }
+  return { capabilities: { ...capabilities, frame: capabilities.screenshot, pointer } }
 })
 export const system = Effect.fn(function* (input: typeof IosSimulator.SystemInput.Type) {
   const udid = yield* selectDevice(input.udid)

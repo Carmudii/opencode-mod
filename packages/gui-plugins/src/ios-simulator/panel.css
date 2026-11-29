@@ -93,6 +93,63 @@
 .sim-properties-pane {
   border-inline-start: 1px solid var(--v2-border-border-muted);
 }
+.sim-properties-pane
+  :is(section, details, label, input, [data-component="text-input"], [data-component="text-input-v2"]) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+}
+.sim-properties-pane details,
+.sim-properties-pane label {
+  overflow-wrap: anywhere;
+}
+.sim-properties-pane details.grid,
+.sim-sdk-actions {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sim-sdk-actions {
+  display: grid;
+  gap: 6px;
+  margin-block-start: 6px;
+}
+.sim-sdk-actions > button {
+  inline-size: 100%;
+  min-inline-size: 0;
+  height: auto;
+  min-block-size: 26px;
+  padding-block: 5px;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.sim-layer-source {
+  padding: 5px 10px;
+  border-block-end: 1px solid var(--v2-border-border-muted);
+  font-size: 12px;
+}
+.sim-layer-source summary {
+  cursor: pointer;
+  color: var(--v2-text-text-muted);
+}
+.sim-layer-source form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px;
+  padding-block: 6px;
+}
+.sim-layer-source label {
+  flex: 1 1 14ch;
+  min-inline-size: 0;
+}
+.sim-layer-source input {
+  inline-size: 100%;
+}
+.sim-tools button[aria-pressed="true"] {
+  background: var(--v2-background-bg-layer-01);
+}
 .sim-pane-heading {
   position: sticky;
   inset-block-start: 0;

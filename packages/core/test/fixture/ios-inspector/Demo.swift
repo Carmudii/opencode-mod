@@ -100,6 +100,9 @@ final class Demo: UIResponder, UIApplicationDelegate {
                                      inset.topAnchor.constraint(equalTo: rotated.topAnchor, constant: 5),
                                      inset.widthAnchor.constraint(equalToConstant: 20),
                                      inset.heightAnchor.constraint(equalToConstant: 12)])
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--scene-fixture") { installViewScene(in: controller.view) }
+        #endif
         self.window = window
         window.makeKeyAndVisible()
         #if DEBUG && targetEnvironment(simulator)
@@ -120,6 +123,7 @@ final class Demo: UIResponder, UIApplicationDelegate {
                     let enablePreview = ProcessInfo.processInfo.arguments.contains("--enable-inspector-preview")
                     self.refresh = try InspectorRefresh(windows: { [window] in [window] }, enablePreview: enablePreview,
                                                         enableComponentCapture: true,
+                                                        enableViewHierarchy: ProcessInfo.processInfo.arguments.contains("--enable-view-hierarchy"),
                                                         onError: { NSLog("Refresh failed %@", $0.localizedDescription) })
                     try Data().write(to: url.deletingLastPathComponent().appendingPathComponent("complete"))
                 } catch { NSLog("Inspector export failed %@", error.localizedDescription) }
@@ -129,3 +133,60 @@ final class Demo: UIResponder, UIApplicationDelegate {
         return true
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private final class SceneSwatch: UIView {
+    override func draw(_ rect: CGRect) {
+        UIColor.red.setFill()
+        UIRectFill(bounds)
+        UIColor.yellow.setFill()
+        UIRectFill(CGRect(x: 4, y: 4, width: 14, height: 10))
+    }
+}
+
+private final class SceneMetalView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+}
+
+@MainActor private func installViewScene(in root: UIView) {
+    let parent = UIView(frame: CGRect(x: 40, y: 330, width: 180, height: 140))
+    parent.accessibilityIdentifier = "scene.parent"
+    parent.backgroundColor = .green
+    parent.clipsToBounds = true
+    root.addSubview(parent)
+
+    let area = CGRect(x: 12, y: 14, width: 100, height: 56)
+    let back = SceneSwatch(frame: area) // inspector-evidence
+    OpenCodeInspector.register(back, .creation, "SceneSwatch", line: #line - 1)
+    back.accessibilityIdentifier = "scene.back"
+    back.accessibilityLabel = "Covered swatch"
+    parent.addSubview(back)
+    let front = UIView(frame: area)
+    front.accessibilityIdentifier = "scene.front"
+    front.backgroundColor = .blue
+    front.layer.zPosition = 2
+    parent.addSubview(front)
+
+    let rotated = UIView(frame: CGRect(x: 0, y: 0, width: 48, height: 24))
+    rotated.center = CGPoint(x: 124, y: 96)
+    rotated.transform = CGAffineTransform(rotationAngle: .pi / 6)
+    rotated.backgroundColor = .cyan
+    rotated.accessibilityIdentifier = "scene.rotated"
+    parent.addSubview(rotated)
+
+    let hidden = UIView(frame: area)
+    hidden.accessibilityIdentifier = "scene.hidden"
+    hidden.isHidden = true
+    let child = UIView(frame: hidden.bounds)
+    child.accessibilityIdentifier = "scene.hidden.child"
+    hidden.addSubview(child)
+    parent.addSubview(hidden)
+
+    let metal = SceneMetalView(frame: CGRect(x: 155, y: 2, width: 12, height: 12))
+    metal.accessibilityIdentifier = "scene.metal"
+    parent.addSubview(metal)
+    if ProcessInfo.processInfo.arguments.contains("--scene-limit") {
+        for _ in 0..<520 { parent.addSubview(UIView()) }
+    }
+}
+#endif

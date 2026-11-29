@@ -21,7 +21,17 @@ import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { makeArtifact } from "./artifact"
 import { makeBlobGet } from "./blob"
 import { makeAutomation } from "./automation"
-import { frame, makeSourceMap, capabilities, system, simulatorAction, simulatorDevices, simulatorSnapshot } from "./ios-simulator"
+import {
+  frame,
+  liveFrame,
+  makeSourceMap,
+  capabilities,
+  system,
+  simulatorPointer,
+  simulatorAction,
+  simulatorDevices,
+  simulatorSnapshot,
+} from "./ios-simulator"
 import { makeIosProject } from "./ios-project"
 import { makeIosPreview } from "./ios-preview"
 import { makeJob } from "./job"
@@ -59,11 +69,14 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("iosReview.mutate", (ctx) => review.mutate(ctx.payload))
       .handle("iosSimulator.sourceCandidates", (ctx) => lookup.candidates(ctx.payload))
       .handle("iosSimulator.sourceTargets", (ctx) => lookup.targets(ctx.payload))
+      .handle("iosSimulator.viewScene", (ctx) => lookup.scene(ctx.payload))
       .handle("iosSimulator.sourceMap", (ctx) => lookup.map(ctx.query))
       .handle("iosSimulator.capabilities", (ctx) => capabilities(ctx.query.udid))
       .handle("iosSimulator.system", (ctx) => system(ctx.payload))
+      .handle("iosSimulator.pointer", (ctx) => simulatorPointer(ctx.payload))
       .handle("iosSimulator.action", (ctx) => simulatorAction(ctx.payload))
       .handle("iosSimulator.devices", simulatorDevices)
+      .handle("iosSimulator.liveFrame", (ctx) => liveFrame(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive))
       .handle("iosSimulator.frame", (ctx) => frame(ctx.query.udid, ctx.query.mode))
       .handle("iosSimulator.snapshot", (ctx) => simulatorSnapshot(ctx.query.udid, ctx.query.detail))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))

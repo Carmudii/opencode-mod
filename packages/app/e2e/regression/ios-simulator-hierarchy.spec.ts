@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
-import { mockReviewPhones } from "../utils/ios-review"
+import { mockIosReview, mockReviewPhones, mockViewHierarchy } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
 const content = [0, 0, 0, 0, 0]
@@ -216,3 +216,380 @@ for (const theme of ["light", "dark"] as const) {
     await checkGutters("drawer")
   })
 }
+
+async function openLayerWorkspace(page: Page, mobile = false) {
+  const sessionID = "ses_viewlayers"
+  const prompts: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "ViewLayers",
+    seed: { panes: { [sessionID]: { review: true } } },
+    onPrompt: ({ sessionID }) => prompts.push(sessionID),
+  })
+
+  await mockIosReview(page, sessionID)
+  const fixture = await mockViewHierarchy(page, sessionID)
+
+  if (mobile) await page.getByRole("tab", { name: "More...", exact: true }).click()
+
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  const hierarchy = panel.getByRole("region", { name: "View hierarchy", exact: true })
+  const toggle = panel.getByRole("button", { name: "3D View Hierarchy", exact: true })
+  const stage = panel.getByRole("region", { name: "3D view hierarchy", exact: true })
+  const comment = page.getByRole("dialog", { name: "Review comment", exact: true })
+  const composer = page.locator('[data-component="composer"]').filter({ has: editor })
+  const cards = composer.locator('[data-component="attachment-card"]')
+  await expect(viewport.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute(
+    "src",
+    fixture.images.screen,
+  )
+
+  return {
+    ...fixture,
+    sessionID,
+    prompts,
+    panel,
+    viewport,
+    properties,
+    hierarchy,
+    toggle,
+    stage,
+    comment,
+    composer,
+    cards,
+  }
+}
+
+test("selecting Photos keeps review explicit and its SDK actions readable in a narrow Properties pane", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { viewport, properties, comment, cards, prompts, lookups, bundleId } = await openLayerWorkspace(page)
+  const photo = viewport.getByRole("button", { name: "Photos", exact: true })
+  await photo.click()
+  await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
+  await expect(photo).toHaveAttribute("aria-pressed", "true")
+  await expect(comment).toHaveCount(0)
+  await expect(cards).toHaveCount(0)
+  await properties.getByText("Choose instrumented app", { exact: true }).click()
+  const bundle = properties.getByLabel("App bundle ID")
+  const saved = properties.getByRole("button", { name: /Find constraints and source.*Saved SDK capture/ })
+  const fresh = properties.getByRole("button", { name: "Request fresh SDK capture", exact: true })
+  await expect(bundle).toHaveValue("")
+  await expect(saved).toBeDisabled()
+  await expect(fresh).toBeDisabled()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+
+  for (const [width, min, max] of [
+    [1050, 160, 174],
+    [1300, 215, 235],
+    [1750, 305, 320],
+  ]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect
+      .poll(async () => {
+        const box = await properties.boundingBox()
+
+        return !!box && box.width >= min && box.width <= max
+      })
+      .toBe(true)
+    await fresh.scrollIntoViewIfNeeded()
+
+    const bounds = await Promise.all(
+      [saved, fresh].map((button) =>
+        button.evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+          const text: DOMRect[] = []
+
+          while (walker.nextNode()) {
+            if (!walker.currentNode.textContent?.trim()) continue
+            const range = document.createRange()
+            range.selectNodeContents(walker.currentNode)
+            text.push(...range.getClientRects())
+          }
+
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+            spill: text.map((rect) =>
+              Math.max(box.left - rect.left, rect.right - box.right, box.top - rect.top, rect.bottom - box.bottom),
+            ),
+          }
+        }),
+      ),
+    )
+
+    const pane = (await properties.boundingBox())!
+
+    for (const action of bounds) {
+      expect(action.spill.length).toBeGreaterThan(0)
+      expect(Math.max(...action.spill)).toBeLessThanOrEqual(1)
+      expect(action.left).toBeGreaterThanOrEqual(pane.x)
+      expect(action.right).toBeLessThanOrEqual(pane.x + pane.width)
+    }
+
+    const [a, b] = bounds
+    expect(a.bottom <= b.top || a.right <= b.left || b.bottom <= a.top || b.right <= a.left).toBe(true)
+    expect(await properties.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+
+    if (width === 1050) await page.screenshot({ path: info.outputPath("photos-narrow.png") })
+  }
+
+  expect(lookups).toHaveLength(0)
+  await bundle.fill(bundleId)
+  await saved.click()
+  await expect(properties.getByText("Saved SDK capture · 2026-11-29T10:01:00Z")).toBeVisible()
+  await fresh.click()
+  await expect(properties.getByText("Fresh SDK capture · 2026-11-29T10:02:00Z")).toBeVisible()
+  expect(lookups.map((query) => [query.get("identifier"), query.get("capture")])).toEqual([
+    ["Photos", null],
+    ["Photos", "fresh"],
+  ])
+  await bundle.fill(" ")
+  await expect(saved).toBeDisabled()
+  await expect(fresh).toBeDisabled()
+  await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+  await expect(comment.getByRole("textbox", { name: "Review comment", exact: true })).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(comment).toHaveCount(0)
+  await photo.click({ button: "right" })
+  await expect(comment.getByRole("textbox", { name: "Review comment", exact: true })).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(comment).toHaveCount(0)
+  await expect(cards).toHaveCount(0)
+  expect(prompts).toEqual([])
+})
+
+async function center(locator: Locator) {
+  const box = await locator.boundingBox()
+
+  if (!box) throw new Error("Missing projected layer")
+
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+test("3D hierarchy picks overlapping runtime instances and sends only the reviewed layer's measured context", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1700, height: 1000 })
+
+  const {
+    viewport,
+    properties,
+    hierarchy,
+    panel,
+    stage,
+    toggle,
+    comment,
+    composer,
+    cards,
+    prompts,
+    sessionID,
+    bundleId,
+    scene,
+    images,
+    frame,
+    backId,
+    frontId,
+    captures,
+    lookups,
+  } = await openLayerWorkspace(page)
+
+  await viewport.getByRole("button", { name: "Review", exact: true }).click()
+  await properties.getByText("Choose instrumented app", { exact: true }).click()
+  await properties.getByLabel("App bundle ID").fill(bundleId)
+  await properties.getByRole("button", { name: /Find constraints and source/ }).click()
+  await expect(properties.getByText(/Saved SDK capture ·/)).toBeVisible()
+  expect(captures).toHaveLength(0)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  const backIndex = scene.nodes.findIndex((node) => node.instanceId === backId)
+  const frontIndex = scene.nodes.findIndex((node) => node.instanceId === frontId)
+  const back = stage.locator(`[data-index="${backIndex}"]`)
+  const front = stage.locator(`[data-index="${frontIndex}"]`)
+  const backRow = hierarchy.getByRole("treeitem", { name: /Balance/ })
+  const frontRow = hierarchy.getByRole("treeitem", { name: /Review/ })
+  await expect(back.locator("img")).toHaveAttribute("src", images.back)
+  await expect(front.locator("img")).toHaveAttribute("src", images.front)
+  const spacing = panel.getByRole("slider", { name: "Layer spacing" })
+  await spacing.press("Home")
+  await expect(spacing).toHaveValue("0")
+  await expect
+    .poll(async () => {
+      const rear = await center(back)
+      const forward = await center(front)
+
+      return Math.hypot(forward.x - rear.x, forward.y - rear.y)
+    })
+    .toBeLessThan(1)
+  const overlap = await center(back)
+  await page.mouse.click(overlap.x, overlap.y)
+  await expect(frontRow).toHaveAttribute("aria-selected", "true")
+  await expect(stage).toHaveAttribute("data-selected-index", String(frontIndex))
+  await expect(properties.getByRole("heading", { name: "Review", exact: true })).toBeVisible()
+  await expect.poll(() => lookups.at(-1)?.get("nativeInstanceId")).toBe(frontId)
+
+  await backRow.click()
+  await expect(stage).toHaveAttribute("data-selected-index", String(backIndex))
+  await expect(back).toHaveAttribute("data-selected", "true")
+  await expect(properties.getByRole("heading", { name: "Balance", exact: true })).toBeVisible()
+  await expect.poll(() => lookups.at(-1)?.get("nativeInstanceId")).toBe(backId)
+  const section = (name: string) =>
+    properties.getByRole("heading", { name, exact: true }).locator("xpath=ancestor::section[1]")
+  await expect(section("Screen frame")).toContainText("UIKit runtime · screen points")
+  const measurements = section("Screen frame").locator("dd")
+  await expect(measurements).toContainText(["30 pt", "102 pt", "100 pt", "52 pt"])
+  await expect(section("Local bounds").locator("dd")).toHaveText(["0 pt", "0 pt", "100 pt", "52 pt"])
+  const original = await measurements.allTextContents()
+  const maxDepth = panel.getByRole("slider", { name: "Maximum depth" })
+  await maxDepth.press("ArrowLeft")
+  await expect(front).toHaveCount(0)
+  await expect(back).toBeVisible()
+  const transform = () => back.evaluate((el) => getComputedStyle(el).transform)
+  const flat = await transform()
+  await spacing.press("End")
+  await expect.poll(transform).not.toBe(flat)
+  const separated = await transform()
+  const stageCenter = await center(stage)
+  await page.mouse.move(stageCenter.x, stageCenter.y)
+  await page.mouse.down()
+  await page.mouse.move(stageCenter.x + 50, stageCenter.y - 20, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(transform).not.toBe(separated)
+  await expect(backRow).toHaveAttribute("aria-selected", "true")
+  await expect(properties.getByRole("heading", { name: "Balance", exact: true })).toBeVisible()
+  await expect(measurements).toHaveText(original)
+  await page.screenshot({ path: info.outputPath("native-hidden-front.png") })
+  await maxDepth.press("End")
+  await expect(front).toBeVisible()
+  await page.screenshot({ path: info.outputPath("native-exploded-workspace.png") })
+  await maxDepth.press("ArrowLeft")
+  await expect(front).toHaveCount(0)
+  const revealed = await center(back)
+  await page.mouse.click(revealed.x, revealed.y, { button: "right" })
+  const note = "Increase contrast for the Balance card behind Review."
+  await comment.getByRole("textbox", { name: "Review comment", exact: true }).fill(note)
+  await comment.getByRole("button", { name: "Comment", exact: true }).click()
+  await expect(cards).toHaveCount(1)
+  await expect(cards).toContainText(note)
+  expect(prompts).toEqual([])
+  await page.screenshot({ path: info.outputPath("native-review-draft.png") })
+  const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
+  await composer.getByRole("button", { name: "Send", exact: true }).click()
+  const { metadata, text } = (await sent).postDataJSON()
+  expect(metadata.comments).toHaveLength(1)
+  const [draft] = IosReview.composerDrafts(metadata.comments)
+  expect(draft).toMatchObject({
+    note,
+    viewHierarchy: {
+      kind: "sdk",
+      bundleId,
+      buildId: scene.buildId,
+      runtimeSessionId: scene.runtimeSessionId,
+      instanceId: backId,
+      path: [0, 0],
+      coordinateSpace: "screen-points",
+      frame,
+      quad: scene.nodes[backIndex].quad,
+      alpha: 0.75,
+    },
+  })
+  expect(draft.viewHierarchy).not.toHaveProperty("texture")
+  expect(text.split(note)).toHaveLength(2)
+  expect(text).toContain("UIKit runtime path 0/0")
+  expect(text).toContain("Screen frame (30, 102), 100 × 52 pt")
+  expect(text).toContain(backId)
+  expect(text).not.toContain(frontId)
+  await expect.poll(() => prompts).toEqual([sessionID])
+  await expect(cards).toHaveCount(0)
+  await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  await expect(stage).toHaveCount(0)
+})
+
+test("mobile 3D inspection falls back to accessibility, reconnects to app layers, and returns to the 2D capture", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const {
+    panel,
+    stage,
+    toggle,
+    viewport,
+    hierarchy,
+    properties,
+    scene,
+    images,
+    bundleId,
+    frontId,
+    connection,
+    captures,
+  } = await openLayerWorkspace(page, true)
+
+  await toggle.click()
+  await expect(stage).toBeInViewport()
+  const summary = panel.getByText("Accessibility bounds", { exact: true })
+  await expect(summary).toBeVisible()
+  await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
+  await expect(stage.locator('[data-texture="true"]')).toHaveCount(0)
+  expect(captures).toHaveLength(0)
+  await summary.click()
+  const form = panel.locator("form").filter({ has: page.getByRole("button", { name: "Capture app layers" }) })
+  const capture = form.getByRole("button", { name: "Capture app layers", exact: true })
+  await expect(capture).toBeDisabled()
+  connection.available = false
+  await form.getByLabel("App bundle ID").fill(bundleId)
+  await capture.click()
+  await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toContainText(
+    "App is disconnected",
+  )
+  await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
+  await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
+  await hierarchy.getByRole("treeitem", { name: /Photos/ }).click()
+  await panel.getByRole("button", { name: "Properties", exact: true }).click()
+  await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Properties", exact: true }).click()
+
+  connection.available = true
+  await capture.click()
+  const native = panel.getByText("UIKit view layers", { exact: true })
+  await expect(native).toBeVisible()
+  await native.click()
+  const frontIndex = scene.nodes.findIndex((node) => node.instanceId === frontId)
+  await expect(stage.locator(`[data-index="${frontIndex}"] img`)).toHaveAttribute("src", images.front)
+  expect(captures).toHaveLength(2)
+  await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
+  await hierarchy.getByRole("treeitem", { name: /Review/ }).click()
+  await expect(stage).toHaveAttribute("data-selected-index", String(frontIndex))
+  await panel.getByRole("button", { name: "Properties", exact: true }).click()
+  await expect(properties.getByRole("heading", { name: "Review", exact: true })).toBeVisible()
+
+  const identity = properties
+    .getByRole("heading", { name: "View identity", exact: true })
+    .locator("xpath=ancestor::section[1]")
+
+  await expect(identity.getByText(frontId, { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Properties", exact: true }).click()
+  await expect(stage).toBeInViewport()
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: info.outputPath("native-mobile-workspace.png") })
+  connection.available = false
+  await native.click()
+  await capture.click()
+  await expect(summary).toBeVisible()
+  await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toBeVisible()
+  await expect(stage.locator('[data-texture="true"]')).toHaveCount(0)
+  await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
+  expect(captures).toHaveLength(3)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-pressed", "false")
+  await expect(stage).toHaveCount(0)
+  await expect(viewport.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", images.screen)
+  await expect(viewport.getByRole("button", { name: "Photos", exact: true })).toBeVisible()
+})

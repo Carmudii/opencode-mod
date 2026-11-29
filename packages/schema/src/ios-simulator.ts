@@ -70,12 +70,26 @@ export const SystemOutput = Schema.Struct({
 })
 
 const componentIdentifier = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))
+const identityString = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+const nativePath = Schema.String.check(Schema.isMaxLength(1024), Schema.isPattern(/^\d+(?:\/\d+)*$/))
+const nativeIdentity = {
+  nativeInstanceId: identityString,
+  nativePath,
+  runtimeSessionId: identityString,
+  buildId: identityString,
+}
+export const ViewSceneInput = Schema.Struct({ udid: Schema.NonEmptyString, bundleId })
+export const ViewLayerInput = Schema.Struct({ ...ViewSceneInput.fields, ...nativeIdentity })
 export const SourceMapInput = Schema.Struct({
   peerIdentifier: Schema.optionalKey(componentIdentifier),
   capture: Schema.optionalKey(Schema.Literal("fresh")),
   udid: Schema.String,
   bundleId,
-  identifier: componentIdentifier,
+  identifier: Schema.String.check(Schema.isMaxLength(1024)),
+  nativeInstanceId: Schema.optionalKey(identityString),
+  nativePath: Schema.optionalKey(nativePath),
+  buildId: Schema.optionalKey(identityString),
+  runtimeSessionId: Schema.optionalKey(identityString),
 })
 const Frame = Schema.Struct({ x: Schema.Number, y: Schema.Number, width: Schema.Number, height: Schema.Number })
 const Screen = Schema.Struct({
@@ -86,6 +100,71 @@ const Screen = Schema.Struct({
   ),
   width: Schema.Finite.check(Schema.isGreaterThan(0)),
   height: Schema.Finite.check(Schema.isGreaterThan(0)),
+})
+const scenePath = Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+)
+const point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
+const layerFields = {
+  instanceId: identityString,
+  path: scenePath,
+  className: identityString,
+  identifier: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+  parentId: Schema.optionalKey(identityString),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+  effectivelyHidden: Schema.optionalKey(Schema.Boolean),
+  windowLevel: Schema.optionalKey(Schema.Finite),
+  quad: Schema.optionalKey(Schema.Array(point).check(Schema.isMinLength(4), Schema.isMaxLength(4))),
+  bounds: Schema.Struct({ x: Schema.Finite, y: Schema.Finite, width: Schema.Finite, height: Schema.Finite }),
+  siblingIndex: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  zPosition: Schema.Finite,
+  hidden: Schema.Boolean,
+  alpha: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  clipsToBounds: Schema.Boolean,
+}
+const sceneIdentity = {
+  bundleId,
+  runtimeSessionId: identityString,
+  buildId: identityString,
+  capturedAt: Schema.NonEmptyString,
+}
+export const ViewSceneOutput = Schema.Struct({
+  ...sceneIdentity,
+  screen: Screen,
+  truncated: Schema.Boolean,
+  omittedSubtrees: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  nodes: Schema.Array(
+    Schema.Struct({
+      ...layerFields,
+      texture: Schema.Union([
+        Schema.Struct({
+          kind: Schema.Literal("isolated"),
+          image: Schema.String.check(Schema.isMaxLength(1400000)),
+          pixelWidth: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+          pixelHeight: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+        }),
+        Schema.Struct({
+          kind: Schema.Literal("unavailable"),
+          reason: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
+        }),
+      ]),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+})
+const viewRelative = Schema.Struct({
+  instanceId: identityString,
+  path: scenePath,
+  className: identityString,
+  identifier: layerFields.identifier,
+})
+export const ViewLayerOutput = Schema.Struct({
+  ...sceneIdentity,
+  layer: Schema.Struct(layerFields),
+  parent: Schema.optionalKey(viewRelative),
+  children: Schema.Array(viewRelative).check(Schema.isMaxLength(16)),
+  childCount: Schema.Int,
+  truncated: Schema.Boolean,
 })
 const Build = Schema.Struct({
   id: Schema.String,
@@ -213,6 +292,7 @@ export const RuntimeExport = Schema.Struct({
       sessionId: Schema.String,
       nonce: Schema.optionalKey(Schema.String),
       componentCapture: Schema.optionalKey(Schema.Boolean),
+      viewHierarchy: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   schemaVersion: Schema.Literal(1),

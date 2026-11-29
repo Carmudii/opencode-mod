@@ -398,10 +398,13 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
     )
 
     const payload = Buffer.from(await response.arrayBuffer())
+    // A simulator host predating live frames returns 404 so the viewport can use its existing frame endpoint.
+    const legacyFrame =
+      route.request().method() === "GET" && url.pathname === "/api/experimental/ios-simulator/live-frame"
 
     // A handler's 404 carries a tagged error; a route the mock does not define must not reach the app server, whose
     // SPA fallback would answer HTML 200. Answer 501 and fail the test from the route handler.
-    if (response.status === 404 && !payload.toString().includes('"_tag"')) {
+    if (response.status === 404 && !legacyFrame && !payload.toString().includes('"_tag"')) {
       const request = `${route.request().method()} ${url.pathname}`
       await route.fulfill({
         status: 501,

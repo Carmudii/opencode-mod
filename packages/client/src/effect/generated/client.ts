@@ -264,16 +264,22 @@ import type {
   ExperimentalIosReviewMutateInput,
   ExperimentalIosReviewMutateOutput,
   ExperimentalIosSimulatorDevicesOutput,
+  ExperimentalIosSimulatorLiveFrameInput,
+  ExperimentalIosSimulatorLiveFrameOutput,
   ExperimentalIosSimulatorFrameInput,
   ExperimentalIosSimulatorFrameOutput,
   ExperimentalIosSimulatorSnapshotInput,
   ExperimentalIosSimulatorSnapshotOutput,
+  ExperimentalIosSimulatorPointerInput,
+  ExperimentalIosSimulatorPointerOutput,
   ExperimentalIosSimulatorActionInput,
   ExperimentalIosSimulatorActionOutput,
   ExperimentalIosSimulatorCapabilitiesInput,
   ExperimentalIosSimulatorCapabilitiesOutput,
   ExperimentalIosSimulatorSystemInput,
   ExperimentalIosSimulatorSystemOutput,
+  ExperimentalIosSimulatorViewSceneInput,
+  ExperimentalIosSimulatorViewSceneOutput,
   ExperimentalIosSimulatorSourceMapInput,
   ExperimentalIosSimulatorSourceMapOutput,
   ExperimentalIosSimulatorSourceCandidatesInput,
@@ -1759,6 +1765,19 @@ const EndpointExperimentalIosSimulatorDevices = (raw: RawClient["server.experime
     raw["iosSimulator.devices"]({}).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalIosSimulatorLiveFrame =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorLiveFrameInput) =>
+    preserveEffect<ExperimentalIosSimulatorLiveFrameOutput>()(
+      raw["iosSimulator.liveFrame"]({
+        query: {
+          udid: input["udid"],
+          after: input["after"],
+          visualOnly: input["visualOnly"],
+          responsive: input["responsive"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalIosSimulatorFrame =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorFrameInput) =>
     preserveEffect<ExperimentalIosSimulatorFrameOutput>()(
@@ -1773,6 +1792,24 @@ const EndpointExperimentalIosSimulatorSnapshot =
       raw["iosSimulator.snapshot"]({ query: { udid: input["udid"], detail: input["detail"] } }).pipe(
         Effect.mapError(mapClientError),
       ),
+    )
+
+const EndpointExperimentalIosSimulatorPointer =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorPointerInput) =>
+    preserveEffect<ExperimentalIosSimulatorPointerOutput>()(
+      raw["iosSimulator.pointer"]({
+        payload: {
+          udid: input["udid"],
+          gesture: input["gesture"],
+          geometry: input["geometry"],
+          sequence: input["sequence"],
+          phase: input["phase"],
+          x: input["x"],
+          y: input["y"],
+          width: input["width"],
+          height: input["height"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
     )
 
 const EndpointExperimentalIosSimulatorAction =
@@ -1797,6 +1834,14 @@ const EndpointExperimentalIosSimulatorSystem =
       ),
     )
 
+const EndpointExperimentalIosSimulatorViewScene =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorViewSceneInput) =>
+    preserveEffect<ExperimentalIosSimulatorViewSceneOutput>()(
+      raw["iosSimulator.viewScene"]({
+        payload: { udid: input["udid"], bundleId: input["bundleId"], sessionID: input["sessionID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalIosSimulatorSourceMap =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSourceMapInput) =>
     preserveEffect<ExperimentalIosSimulatorSourceMapOutput>()(
@@ -1807,6 +1852,10 @@ const EndpointExperimentalIosSimulatorSourceMap =
           udid: input["udid"],
           bundleId: input["bundleId"],
           identifier: input["identifier"],
+          nativeInstanceId: input["nativeInstanceId"],
+          nativePath: input["nativePath"],
+          buildId: input["buildId"],
+          runtimeSessionId: input["runtimeSessionId"],
           sessionID: input["sessionID"],
         },
       }).pipe(Effect.mapError(mapClientError)),
@@ -2117,11 +2166,14 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   },
   iosSimulator: {
     devices: EndpointExperimentalIosSimulatorDevices(raw),
+    liveFrame: EndpointExperimentalIosSimulatorLiveFrame(raw),
     frame: EndpointExperimentalIosSimulatorFrame(raw),
     snapshot: EndpointExperimentalIosSimulatorSnapshot(raw),
+    pointer: EndpointExperimentalIosSimulatorPointer(raw),
     action: EndpointExperimentalIosSimulatorAction(raw),
     capabilities: EndpointExperimentalIosSimulatorCapabilities(raw),
     system: EndpointExperimentalIosSimulatorSystem(raw),
+    viewScene: EndpointExperimentalIosSimulatorViewScene(raw),
     sourceMap: EndpointExperimentalIosSimulatorSourceMap(raw),
     sourceCandidates: EndpointExperimentalIosSimulatorSourceCandidates(raw),
     sourceTargets: EndpointExperimentalIosSimulatorSourceTargets(raw),

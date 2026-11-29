@@ -412,3 +412,89 @@ test("sends readable iOS review text once while preserving delivered review meta
   expect(result.comments).toEqual([card])
   expect(IosReview.composerDraft(result.comments[0])).toEqual({ ...draft, note: card.comment })
 })
+
+test("ordinary Send describes the selected UIKit view independently of its accessibility identifier and camera", () => {
+  const view = {
+    kind: "sdk" as const,
+    path: [0, 2],
+    parentPath: [0],
+    parentInstanceId: "window-1",
+    depth: 1,
+    siblingIndex: 2,
+    siblingCount: 4,
+    className: "UILabel",
+    instanceId: "label-2",
+    bundleId: "dev.example.app",
+    buildId: "debug-1",
+    runtimeSessionId: "launch-7",
+    capturedAt: "2026-01-10T10:00:00Z",
+    runtime: "iOS 18.6",
+    coordinateSpace: "screen-points" as const,
+    frame: { x: -1, y: 6, width: 16, height: 16 },
+    localBounds: { x: 0, y: 0, width: 15, height: 15 },
+    quad: [
+      { x: 0, y: 6 },
+      { x: 15, y: 7 },
+      { x: 14, y: 22 },
+      { x: -1, y: 21 },
+    ],
+    alpha: 0.5,
+    hidden: false,
+    effectivelyHidden: true,
+    clipsToBounds: false,
+    zPosition: -2,
+  }
+
+  const context = { id: "layer-2", udid: "sim-1", identifier: "", title: "Header", target: "element" }
+
+  const card = {
+    type: "note" as const,
+    origin: "ios-simulator",
+    href: context.id,
+    icon: "monitor",
+    label: context.title,
+    subject: IosReview.composerSubject({ ...context, viewHierarchy: view }),
+    comment: "Check the clipped header.",
+  }
+
+  const result = buildPromptRequest({
+    prompt: [{ type: "text", content: "Please investigate.", start: 0, end: 19 }],
+    context: [{ ...card, key: "note:2", commentID: "2" }],
+    images: [],
+    text: "Please investigate.",
+    sessionDirectory: "/repo",
+  })
+
+  for (const s of [
+    "Please investigate.",
+    "UIKit runtime path 0/2",
+    "hierarchy depth 1",
+    "spacing is visual only",
+    "parent instance window-1",
+    "sibling index 2",
+    "4 views in this sibling group",
+    "View-local bounds (0, 0), 15 × 15 pt",
+    "(-1, 6)",
+    "16 × 16 pt",
+    "TL, TR, BR, BL",
+    "(-1, 21)",
+    "UILabel",
+    "label-2",
+    "dev.example.app",
+    "zPosition=-2",
+    "hidden=false",
+    "effectivelyHidden=true",
+    "alpha=0.5",
+    "clipsToBounds=false",
+    "debug-1",
+    "launch-7",
+    view.capturedAt,
+    "iOS 18.6",
+    "sim-1",
+  ])
+    expect(result.text).toContain(s)
+  expect(result.text.split(card.comment)).toHaveLength(2)
+  expect(result.text).not.toContain("AX")
+  expect(result.comments).toEqual([card])
+  expect(IosReview.composerDraft(result.comments[0])?.viewHierarchy).toEqual(view)
+})

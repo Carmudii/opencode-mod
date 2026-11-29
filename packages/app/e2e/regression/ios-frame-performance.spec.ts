@@ -621,3 +621,103 @@ test("returning to Interact paints fresh calibration before the next passive res
   expect(elapsed).toBeLessThan(400)
   await expect(surface).toHaveAttribute("aria-disabled", "false")
 })
+
+test("a held simulator drag moves before release, coalesces pending motion, and never replays a tap", async ({
+  page,
+}) => {
+  await openSession(page, { name: "Pointer", seed: { panes: { ses_pointer: { review: true } } } })
+  await mockIosReview(page, "ses_pointer")
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 100
+    canvas.height = 200
+    return canvas.toDataURL("image/jpeg")
+  })
+  const udid = "11111111-2222-4333-8444-555555555555"
+  await page.route("**/ios-simulator/snapshot?*", (r) => r.fulfill({ status: 503, json: { message: "No inspection" } }))
+  await page.route("**/ios-simulator/devices", (r) => r.fulfill({ json: { devices: [{ udid, name: "Pointer" }] } }))
+  await page.route("**/ios-simulator/capabilities?*", (r) =>
+    r.fulfill({ json: { capabilities: { frame: true, pointer: true } } }),
+  )
+  await page.route("**/ios-simulator/frame?*", (r) =>
+    r.fulfill({
+      json: {
+        image,
+        pixelWidth: 100,
+        pixelHeight: 200,
+        logicalWidth: 100,
+        logicalHeight: 200,
+        pointer: true,
+        pointerGeometry: udid,
+        capturedAt: new Date().toISOString(),
+      },
+    }),
+  )
+  const phases: { phase: string; sequence: number; gesture: string; x: number }[] = []
+  let support: "accepted" | "unavailable" | "disconnect" = "accepted"
+  const held = Promise.withResolvers<void>()
+  const actions: unknown[] = []
+  await page.route("**/ios-simulator/action", (r) => {
+    actions.push(r.request().postDataJSON())
+    return r.fulfill({ json: { ok: true } })
+  })
+  await page.route("**/ios-simulator/pointer", async (r) => {
+    const message = r.request().postDataJSON()
+    phases.push(message)
+    if (message.phase === "move" && phases.filter((p) => p.phase === "move").length === 1) await held.promise
+    if (support === "disconnect" && message.phase === "down") return r.abort()
+    await r.fulfill({ json: { status: support === "unavailable" ? "unavailable" : "accepted" } })
+  })
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  const surface = panel.getByRole("region", { name: "Control simulator screen" })
+  await expect(surface).toHaveAttribute("aria-disabled", "false")
+  const rect = (await surface.boundingBox())!
+  const x = (f: number) => rect.x + rect.width * f
+  const y = rect.y + rect.height / 2
+  await page.mouse.move(x(0.2), y)
+  await page.mouse.down()
+  try {
+    await expect.poll(() => phases[0]?.phase).toBe("down")
+    await page.mouse.move(x(0.4), y)
+    await expect.poll(() => phases.some((p) => p.phase === "move")).toBe(true)
+    await page.mouse.move(x(0.8), y, { steps: 12 })
+    expect(phases.filter((p) => p.phase === "move")).toHaveLength(1)
+  } finally {
+    held.resolve()
+    await page.mouse.up()
+  }
+  await expect.poll(() => phases.at(-1)?.phase).toBe("up")
+  expect(new Set(phases.map((p) => p.gesture)).size).toBe(1)
+  expect(phases.map((p) => p.sequence)).toEqual(phases.map((_, i) => i))
+  expect(phases.at(-1)!.x).toBeGreaterThan(70)
+  expect(actions).toEqual([])
+
+  phases.length = 0
+  await page.mouse.wheel(0, 32)
+  await expect.poll(() => phases.at(-1)?.phase).toBe("up")
+  expect(phases.map((p) => p.phase)).toEqual(["down", "move", "up"])
+  phases.length = 0
+  await surface.dispatchEvent("wheel", { deltaY: 120, clientX: x(0.1), clientY: rect.y })
+  await page.mouse.move(x(0.6), y)
+  await page.mouse.down()
+  try {
+    await expect.poll(() => phases[0]?.x).toBeGreaterThan(50)
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+    await expect.poll(() => phases.at(-1)?.phase).toBe("cancel")
+  } finally {
+    await page.mouse.up()
+  }
+  expect(phases.map((p) => p.phase)).toEqual(["down", "cancel"])
+  phases.length = 0
+  support = "unavailable"
+  await surface.click()
+  await expect.poll(() => actions.length).toBe(1)
+  expect(actions[0]).toMatchObject({ action: { type: "tap" } })
+  phases.length = 0
+  support = "disconnect"
+  await surface.click()
+  await expect.poll(() => phases.at(-1)?.phase).toBe("cancel")
+  expect(actions).toHaveLength(1)
+})

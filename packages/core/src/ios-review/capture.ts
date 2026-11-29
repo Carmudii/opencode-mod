@@ -16,6 +16,10 @@ export const captureTarget = Effect.fn("IosReview.captureTarget")(function* (
   directory: string,
   kind: "before" | "after",
 ) {
+  if (row.viewHierarchy?.kind === "sdk")
+    return yield* new ReviewError({
+      message: "Capture this UIKit view in the view debugger to preserve its instance and path.",
+    })
   if (!row.bundleId || !row.identifier)
     return yield* new ReviewError({ message: "Select an instrumented app and a uniquely identified element." })
   if (kind === "before" && (!row.buildId || !row.runtimeSessionId))
