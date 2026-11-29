@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
@@ -10,6 +10,7 @@ import {
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
+import type { StreamOptions } from "@opencode/ai/route"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
@@ -54,6 +55,17 @@ import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
 let requests: LLMRequest[] = []
+let streamOptions: (StreamOptions | undefined)[] = []
+let rejection: "context-overflow" | "payload-too-large" | undefined
+beforeEach(() => {
+  requests = []
+  streamOptions = []
+  rejection = undefined
+})
+afterEach(() => {
+  rejection = undefined
+})
+
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
@@ -73,8 +85,18 @@ const cost = [
   },
 ]
 const client = Layer.mock(LLMClient.Service)({
-  stream: (request: LLMRequest) => {
+  stream: (request: LLMRequest, options?: StreamOptions) => {
     requests.push(request)
+    streamOptions.push(options)
+    if (rejection) {
+      const classification = rejection
+      rejection = undefined
+      return Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({ message: "Compaction request is too large", classification }),
+        }),
+      )
+    }
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
@@ -580,6 +602,7 @@ const compactManually = (
   session: Session.Info,
   messages: readonly SessionMessage.Info[],
   inputID = SessionMessage.ID.create(),
+  context: SessionContext.Loaded = loaded(session, messages),
 ) =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
@@ -589,7 +612,7 @@ const compactManually = (
       reason: "manual",
       inputID,
     })
-    return yield* compaction.compact({ reason: "manual", context: loaded(session, messages), inputID })
+    return yield* compaction.compact({ reason: "manual", context, inputID })
   })
 
 /** Stores messages as the session's history so far, ahead of anything published next. */
@@ -645,6 +668,483 @@ const recentWithToolOutput = (id: Session.ID, content: SessionMessage.ToolStateC
     const stored = (yield* store.context(id))[0]
     return stored?.type === "compaction" && stored.status === "completed" ? stored.metadata?.recent : ""
   })
+
+const completeToolOutput = `${"tool result ".repeat(180)}last tool result marker`
+
+/** Two real exchanges, with a measured final response after the latest tool result. */
+const structuredContext = (
+  session: Session.Info,
+  tokens = 10_000,
+  limit: SessionRunnerModel.Resolved["limit"] = resolved.limit,
+  earlierAnswer = "Earlier answer",
+  toolOutput = completeToolOutput,
+): SessionContext.Loaded => ({
+  ...loaded(session, [
+    SessionMessage.User.make({
+      id: SessionMessage.ID.create(),
+      type: "user",
+      text: "Earlier request",
+      time: { created: DateTime.makeUnsafe(0) },
+    }),
+    Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: "summary-model", providerID: "test" },
+      content: [{ type: "text", text: earlierAnswer }],
+      time: { created: 1, completed: 2 },
+    }),
+    SessionMessage.User.make({
+      id: SessionMessage.ID.create(),
+      type: "user",
+      text: "Latest request",
+      time: { created: DateTime.makeUnsafe(3) },
+    }),
+    Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: "summary-model", providerID: "test" },
+      content: [
+        { type: "reasoning", text: "Keep the final tool result in history.", time: { created: 4, completed: 5 } },
+        {
+          type: "tool",
+          id: "call_full_history",
+          name: "read",
+          state: {
+            status: "completed",
+            input: { filePath: "/project/state.ts" },
+            content: [{ type: "text", text: toolOutput }],
+          },
+          time: { created: 5, completed: 6 },
+        },
+      ],
+      time: { created: 4, completed: 6 },
+    }),
+    Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: "summary-model", providerID: "test" },
+      content: [{ type: "text", text: "Latest answer" }],
+      tokens: { input: tokens, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: 7, completed: 8 },
+    }),
+  ]),
+  model: SessionRunnerModel.resolved(model, { capabilities: resolved.capabilities, cost, limit }),
+  agent: {
+    id: Agent.defaultID,
+    info: { ...Agent.Info.default(Agent.defaultID), system: "Keep the active agent system prefix." },
+  },
+  initial: [{ key: Instructions.Key.make("test/project"), text: "Keep the initial project instructions." }],
+  tools: {
+    definitions: [ToolDefinition.make({ name: "read", description: "Read files", inputSchema: { type: "object" } })],
+    execute: () => Effect.die("Compaction must not execute tools"),
+  },
+})
+
+const retainedLatestExchange = [
+  "[User]: Latest request",
+  [
+    '[Assistant tool call]: read({"filePath":"/project/state.ts"})',
+    `[Tool result]: ${completeToolOutput.slice(0, 1_250)}\n[truncated]`,
+  ].join("\n"),
+  "[Assistant]: Latest answer",
+].join("\n\n")
+
+for (const scenario of [
+  "consumed tool images",
+  "consumed user images",
+  "unseen tool images",
+  "unseen remote tool image",
+  "unseen user image",
+  "unfinished primary",
+  "failed primary",
+  "unknown finish",
+  "below image budget",
+  "automatic compaction disabled",
+  "unsupported images",
+  "native compaction",
+] as const) {
+  it.effect(`image byte compaction: ${scenario}`, () =>
+    Effect.gen(function* () {
+      const session = yield* insertSession(Session.ID.create())
+      const context = structuredContext(session, 0)
+      const data = "a".repeat(4 * 1024 * 1024)
+      const images = Array.from({ length: scenario === "below image budget" ? 6 : 7 }, (_, index) => ({
+        type: "file" as const,
+        mime: "image/png",
+        uri: `data:image/png;base64,${data}`,
+        name: `image-${index}.png`,
+      }))
+      const messages = context.messages.map((message, index): SessionMessage.Info => {
+        if (index === 2 && scenario === "consumed user images" && message.type === "user")
+          return { ...message, files: images.map((image) => ({ mime: image.mime, data, source: { type: "inline" } })) }
+        if (index === 3 && message.type === "assistant" && scenario !== "consumed user images")
+          return {
+            ...message,
+            finish: "tool-calls",
+            content: message.content.map(
+              (part): SessionMessage.AssistantContent =>
+                part.type === "tool"
+                  ? {
+                      ...part,
+                      state: { status: "completed", input: {}, content: [{ type: "text", text: "Images" }, ...images] },
+                    }
+                  : part,
+            ),
+          }
+        if (index === 4 && message.type === "assistant")
+          return {
+            ...message,
+            finish: scenario === "unknown finish" ? "unknown" : "stop",
+            error:
+              scenario === "failed primary"
+                ? { type: "provider.invalid-request", message: "The primary response failed" }
+                : undefined,
+            tokens: undefined,
+            time: scenario === "unfinished primary" ? { created: message.time.created } : message.time,
+          }
+        return message
+      })
+      if (scenario === "unseen tool images") messages.pop()
+      if (scenario === "unseen remote tool image")
+        messages.push(
+          Schema.decodeUnknownSync(SessionMessage.Assistant)({
+            id: SessionMessage.ID.create(),
+            type: "assistant",
+            agent: Agent.defaultID,
+            model: { id: "summary-model", providerID: "test" },
+            finish: "tool-calls",
+            content: [
+              {
+                type: "tool",
+                id: "read_remote",
+                name: "read",
+                time: { created: 9 },
+                state: {
+                  status: "completed",
+                  input: {},
+                  content: [{ type: "file", mime: "image/png", uri: "https://fixture.invalid/new.png" }],
+                },
+              },
+            ],
+            time: { created: 9, completed: 10 },
+          }),
+        )
+      if (scenario === "unseen user image")
+        messages.push(
+          Schema.decodeUnknownSync(SessionMessage.User)({
+            id: SessionMessage.ID.create(),
+            type: "user",
+            text: "Inspect this newest image first",
+            files: [{ mime: "image/png", data: "aGVsbG8=", source: { type: "inline" } }],
+            time: { created: 9 },
+          }),
+        )
+      const compaction = yield* SessionCompaction.Service
+      if (scenario === "automatic compaction disabled")
+        yield* compaction.transform((editor) => editor.configure({ auto: false }))
+      const current = {
+        ...context,
+        messages,
+        model:
+          scenario === "unsupported images"
+            ? { ...context.model, capabilities: { ...context.model.capabilities, input: ["text"] } }
+            : scenario === "native compaction"
+              ? { ...context.model, compaction: { type: "native" as const } }
+              : context.model,
+      }
+      const consumesImages = scenario === "consumed tool images" || scenario === "consumed user images"
+      expect(yield* compaction.compact({ reason: "auto", context: current })).toEqual({
+        status: consumesImages ? "completed" : "skipped",
+      })
+      expect(requests).toHaveLength(consumesImages ? 1 : 0)
+      if (consumesImages) {
+        const base = SessionModelRequest.baseTranscript({ ...current, agent: current.agent.info })
+        expect(requests[0]?.messages.slice(0, -1)).toEqual(base.messages)
+        expect(requests[0]?.system).toEqual(base.system)
+        const store = yield* SessionStore.Service
+        expect(
+          yield* compaction.compact({
+            reason: "auto",
+            context: { ...current, messages: yield* store.context(session.id) },
+          }),
+        ).toEqual({ status: "skipped" })
+        expect(requests).toHaveLength(1)
+      }
+    }),
+  )
+}
+
+it.effect("manual compaction appends its prompt to the complete structured history", () =>
+  Effect.gen(function* () {
+    requests = []
+    const session = yield* insertSession(Session.ID.make("ses_full_history_manual"))
+    const context = structuredContext(session)
+    yield* storeMessages(session.id, context.messages)
+    const base = SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info })
+    const hooks = yield* PluginHooks.Service
+    let preparations = 0
+    yield* hooks.register("session", "compaction", () => Effect.sync(() => preparations++))
+
+    expect(yield* compactManually(session, context.messages, SessionMessage.ID.create(), context)).toEqual({
+      status: "completed",
+    })
+
+    expect(requests).toHaveLength(1)
+    expect(preparations).toBe(1)
+    expect(requests[0]?.messages).toEqual([...base.messages, Message.user(SessionCompaction.buildPrompt(false))])
+    expect(requests[0]?.system).toEqual(base.system)
+    expect(requests[0]?.tools).toEqual(context.tools.definitions)
+    expect(requests[0]?.maxTokens).toBe(30_000)
+    expect(requests[0]?.messages.map((message) => message.content).flat()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "reasoning", text: "Keep the final tool result in history." }),
+        expect.objectContaining({ type: "tool-call", name: "read", input: { filePath: "/project/state.ts" } }),
+        expect.objectContaining({ type: "tool-result", result: { type: "text", value: completeToolOutput } }),
+      ]),
+    )
+    const store = yield* SessionStore.Service
+    expect(yield* store.context(session.id)).toMatchObject([
+      {
+        type: "compaction",
+        status: "completed",
+        summary: "## Objective\n- manual summary",
+        metadata: { keepID: context.messages[2].id, recent: retainedLatestExchange },
+      },
+    ])
+  }),
+)
+
+for (const scenario of [
+  {
+    name: "keeps full history at the Qwen automatic threshold",
+    reason: "auto",
+    tokens: 417_792,
+    limit: { context: 491_520, output: 32_768 },
+    full: true,
+    // Locally about 448k tokens: above the 85% ceiling, inside the full-history allowance.
+    earlierAnswer: "Earlier answer\n" + "x".repeat(1_790_000),
+    output: 32_768,
+  },
+  {
+    name: "uses older history above the Qwen full-history allowance",
+    reason: "auto",
+    tokens: 475_521,
+    limit: { context: 491_520, output: 32_768 },
+    full: false,
+    latestSize: 1_902_084,
+    output: 32_768,
+  },
+  {
+    name: "reserves room for the summary prompt at the full-history boundary",
+    reason: "auto",
+    tokens: 475_000,
+    limit: { context: 491_520, output: 32_768 },
+    full: false,
+    latestSize: 1_898_000,
+    output: 32_768,
+  },
+  {
+    name: "keeps full history below a separate input limit",
+    reason: "auto",
+    tokens: 360_000,
+    limit: { context: 491_520, input: 400_000, output: 32_768 },
+    full: true,
+    latestSize: 1_400_000,
+    output: 32_768,
+  },
+  {
+    name: "uses older history above a separate input limit",
+    reason: "auto",
+    tokens: 400_001,
+    limit: { context: 491_520, input: 400_000, output: 32_768 },
+    full: false,
+    latestSize: 1_600_004,
+    output: 32_768,
+  },
+  {
+    name: "keeps the summary output allowance when a smaller context cannot fit full history",
+    reason: "auto",
+    tokens: 190_000,
+    limit: { context: 200_000, output: 32_000 },
+    full: false,
+    latestSize: 760_000,
+    output: 30_000,
+  },
+] as const) {
+  it.effect(`compaction ${scenario.name}`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const session = yield* insertSession(Session.ID.create())
+      const history = structuredContext(
+        session,
+        scenario.tokens,
+        scenario.limit,
+        "earlierAnswer" in scenario ? scenario.earlierAnswer : undefined,
+      )
+      // Upstream sizes the actual prepared request, so exercise the boundary with real transcript text too.
+      const latest =
+        "latestSize" in scenario && scenario.latestSize !== undefined
+          ? `Latest request ${"x".repeat(scenario.latestSize)}`
+          : "Latest request"
+      const context = {
+        ...history,
+        messages: history.messages.map((message) =>
+          message.type === "user" && message.text === "Latest request" ? { ...message, text: latest } : message,
+        ),
+      }
+      yield* storeMessages(session.id, context.messages)
+      const base = SessionModelRequest.baseTranscript({
+        ...context,
+        agent: context.agent.info,
+        messages: scenario.full ? context.messages : context.messages.slice(0, 2),
+      })
+      expect(SessionCompaction.estimateContext(context)).toBe(scenario.tokens)
+      const compaction = yield* SessionCompaction.Service
+      expect(yield* compaction.compact({ reason: scenario.reason, context })).toEqual({ status: "completed" })
+
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.messages).toEqual([...base.messages, Message.user(SessionCompaction.buildPrompt(false))])
+      expect(requests[0]?.system).toEqual(base.system)
+      expect(requests[0]?.tools).toEqual(context.tools.definitions)
+      expect(requests[0]?.maxTokens).toBe(scenario.output)
+      const store = yield* SessionStore.Service
+      expect(yield* store.context(session.id)).toMatchObject([
+        {
+          type: "compaction",
+          status: "completed",
+          metadata: {
+            keepID: context.messages[2].id,
+            recent: retainedLatestExchange.replace("Latest request", latest),
+          },
+        },
+      ])
+    }),
+  )
+}
+
+for (const failure of ["context-overflow", "payload-too-large", "local estimate"] as const) {
+  it.effect(`compaction tries the unchanged older prefix before flattening after ${failure}`, () =>
+    Effect.gen(function* () {
+      const session = yield* insertSession(Session.ID.create())
+      const previous = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
+        id: SessionMessage.ID.create(),
+        type: "compaction",
+        status: "completed",
+        reason: "auto",
+        summary: "## Objective\n- Preserve the prior checkpoint marker.",
+        metadata: { recent: "[User]: Prior retained question\n[Assistant]: Prior retained answer" },
+        time: { created: 0, completed: 0 },
+      })
+      const history = structuredContext(
+        session,
+        failure === "local estimate" ? 0 : 442_368,
+        failure === "local estimate" ? { context: 20_000, output: 8_000 } : { context: 491_520, output: 32_768 },
+      )
+      // Only the newest exchange is locally oversized; the original older prefix still fits.
+      const latest = failure === "local estimate" ? `Latest request ${"x".repeat(80_000)}` : "Latest request"
+      const context = {
+        ...history,
+        messages: [
+          previous,
+          ...history.messages.map((message) =>
+            message.type === "user" && message.text === "Latest request" ? { ...message, text: latest } : message,
+          ),
+        ],
+      }
+      const full = SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info })
+      yield* storeMessages(session.id, context.messages)
+      const older = SessionModelRequest.baseTranscript({
+        ...context,
+        agent: context.agent.info,
+        messages: context.messages.slice(0, 3),
+      })
+      const prompt = Message.user(SessionCompaction.buildPrompt(true))
+      const hooks = yield* PluginHooks.Service
+      let preparations = 0
+      yield* hooks.register("session", "compaction", (event) =>
+        Effect.sync(() => {
+          preparations++
+          expect(event.messages).toEqual(full.messages)
+        }),
+      )
+      // Upstream prepares once, then takes the older prefix from that same hooked request and HTTP wrapper.
+      yield* hooks.register("session", "http.request", () => Effect.void)
+      rejection = failure === "local estimate" ? undefined : failure
+
+      expect(yield* compactManually(session, context.messages, SessionMessage.ID.create(), context)).toEqual({
+        status: "completed",
+      })
+
+      // Hooks see stored metadata. The model request strips it before sending.
+      const wire = (messages: typeof full.messages) => messages.map(({ metadata, ...message }) => Message.make(message))
+      expect(preparations).toBe(1)
+      expect(requests).toHaveLength(failure === "local estimate" ? 1 : 2)
+      if (failure !== "local estimate") {
+        expect(requests[0]?.messages).toEqual([...wire(full.messages), prompt])
+        expect(streamOptions[0]?.http).toBeFunction()
+        expect(streamOptions[1]?.http).toBeFunction()
+        expect(streamOptions[1]?.http).toBe(streamOptions[0]?.http)
+      }
+      const successful = requests.at(-1)
+      expect(successful?.messages).toEqual([...wire(older.messages), prompt])
+      expect(successful?.messages[0]).toEqual(wire(full.messages)[0])
+      expect(JSON.stringify(successful?.messages)).not.toContain("Latest request")
+      for (const request of requests) {
+        expect(request.system).toEqual(full.system)
+        expect(request.tools).toEqual(context.tools.definitions)
+      }
+      const store = yield* SessionStore.Service
+      expect(yield* store.context(session.id)).toMatchObject([
+        {
+          type: "compaction",
+          status: "completed",
+          summary: "## Objective\n- manual summary",
+          metadata: {
+            keepID: context.messages[3].id,
+            recent: retainedLatestExchange.replace("Latest request", latest),
+          },
+        },
+      ])
+    }),
+  )
+}
+
+it.effect("one-exchange compaction does not retry an identical older prefix after overflow", () =>
+  Effect.gen(function* () {
+    const session = yield* insertSession(Session.ID.create())
+    const history = structuredContext(
+      session,
+      10_000,
+      resolved.limit,
+      "Earlier answer",
+      "large tool result ".repeat(2_000),
+    )
+    const context = { ...history, messages: history.messages.slice(2) }
+    const base = SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info })
+    const hooks = yield* PluginHooks.Service
+    let preparations = 0
+    yield* hooks.register("session", "compaction", () => Effect.sync(() => preparations++))
+    rejection = "context-overflow"
+
+    expect(yield* compactManually(session, context.messages, SessionMessage.ID.create(), context)).toEqual({
+      status: "completed",
+    })
+
+    expect(preparations).toBe(1)
+    expect(requests).toHaveLength(2)
+    expect(requests[0]?.messages).toEqual([...base.messages, Message.user(SessionCompaction.buildPrompt(false))])
+    expect(requests[1]?.messages).not.toEqual(requests[0]?.messages)
+    expect(JSON.stringify(requests[1]?.messages)).toContain("characters omitted")
+    const store = yield* SessionStore.Service
+    const stored = yield* store.context(session.id)
+    expect(stored).toMatchObject([{ type: "compaction", status: "completed" }])
+    expect(stored[0].metadata?.keepID).toBeUndefined()
+    expect(stored[0].metadata?.recent ?? "").toBe("")
+  }),
+)
 
 it.effect("manual compaction summarizes short context instead of no-op", () =>
   Effect.gen(function* () {
@@ -1189,9 +1689,35 @@ it.effect("summary measured recovery shrinks from the rejected measured size", (
       }),
     )
     expect(yield* fixture.run()).toEqual({ status: "completed" })
-    // The retained exchange fits the 85% and 70% targets; 50% of the measured input forces truncation.
-    expect(requests).toHaveLength(4)
+    // One unchanged older-prefix attempt precedes recovery; 85% and 70% still fit the retained exchange,
+    // and 50% of the original measured input forces truncation.
+    expect(requests).toHaveLength(5)
+    expect(requests[1].messages.length).toBeLessThan(requests[0].messages.length)
+    expect(requests[1].messages.every((message) => message.role === "user")).toBeTrue()
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain("characters omitted")
+  }),
+)
+
+it.effect("summary does not resend rejected prefixes when measured usage exceeds the character estimate", () =>
+  Effect.gen(function* () {
+    const fixture = yield* summaryFixture([
+      textUser(tokenText(20_000)),
+      measured("Earlier answer", 80_000),
+      textUser("Latest question"),
+      measured("Latest answer", summaryCeiling),
+    ])
+    reject = (request) => request.tools.length > 0
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reject = undefined
+      }),
+    )
+
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(3)
+    expect(requests[1].messages).toEqual([...requests[0].messages.slice(0, -3), ...requests[0].messages.slice(-1)])
+    expect(requests[2].tools).toEqual([])
+    expect(JSON.stringify(requests[2].messages)).not.toContain("Latest question")
   }),
 )
 
@@ -1239,9 +1765,11 @@ it.effect("summary resends as text when a hook makes the request larger than the
       }),
     )
     expect(yield* fixture.run()).toEqual({ status: "completed" })
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
     expect(requests[0].tools).toEqual(fixture.context.tools.definitions)
-    expect(requests[1].tools).toEqual([])
+    expect(requests[1].tools).toEqual(fixture.context.tools.definitions)
+    expect(requests[1].messages.length).toBeLessThan(requests[0].messages.length)
+    expect(requests[2].tools).toEqual([])
   }),
 )
 
@@ -1705,7 +2233,13 @@ const runningShell = (sessionID: Session.ID, shellID: string, command = `run ${s
 
 /** Keeps a background subagent job for `childSessionID` running until the test ends. */
 const runningSubagent = (parentSessionID: Session.ID, childSessionID: Session.ID) =>
-  runningJob(childSessionID, { kind: "subagent", parentSessionID, childSessionID, agent: "explore", description: "Run" })
+  runningJob(childSessionID, {
+    kind: "subagent",
+    parentSessionID,
+    childSessionID,
+    agent: "explore",
+    description: "Run",
+  })
 
 const runningJob = (id: string, recovery: Job.Recovery) =>
   Effect.gen(function* () {

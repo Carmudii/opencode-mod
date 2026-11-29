@@ -11,6 +11,7 @@ import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
+import { createPacedMarkdown } from "../../util/paced-markdown"
 import { Locale } from "../../util/locale"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
@@ -42,6 +43,7 @@ export function toolDisplay(tool: string) {
 }
 
 export function ReasoningPart(props: {
+  initial?: string
   last: boolean
   part: SessionMessageAssistantReasoning
   message: SessionMessageAssistant
@@ -95,7 +97,7 @@ export function ReasoningPart(props: {
               borderColor={theme.decrease(theme.background.base)}
               paddingLeft={inMinimal() ? 3 : 1}
             >
-              <ReasoningBody content={content()} streaming={!isDone()} sourceStreaming={true} />
+              <ReasoningBody initial={props.initial} content={content()} streaming={!isDone()} sourceStreaming={true} />
             </box>
           </box>
         </Show>
@@ -108,7 +110,12 @@ export function ReasoningPart(props: {
  * Reasoning in the reasoning colors. Rendered mode draws it with OpenTUI's native Markdown, as answers are drawn, so
  * none of it goes to the highlighter; source mode keeps the highlighted Markdown source.
  */
-export function ReasoningBody(props: { content: string; streaming: boolean; sourceStreaming: boolean }) {
+export function ReasoningBody(props: {
+  initial?: string
+  content: string
+  streaming: boolean
+  sourceStreaming: boolean
+}) {
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
@@ -116,6 +123,13 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
   const thinkingSyntax = createSyntaxStyleMemo(() =>
     generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
   )
+  const display = createPacedMarkdown({
+    initial: props.initial,
+    text: () => props.content,
+    live: () => props.streaming,
+    enabled: () => ctx.config.animations !== false,
+    renderOptions: () => [thinkingSyntax(), ctx.markdownMode()],
+  })
   return (
     <Show
       when={ctx.markdownMode() === "rendered"}
@@ -132,7 +146,8 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
       }
     >
       <markdown
-        streaming={props.streaming}
+        ref={display.ref}
+        streaming={display.streaming()}
         syntaxStyle={thinkingSyntax()}
         content={props.content}
         tableOptions={{ style: "grid", cellPaddingX: 1 }}
@@ -198,6 +213,7 @@ function ReasoningHeader(props: {
 }
 
 export function TextPart(props: {
+  initial?: string
   last: boolean
   part: SessionMessageAssistantText
   message: SessionMessageAssistant
@@ -206,16 +222,27 @@ export function TextPart(props: {
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
+  const links = useSessionLinks()
+  const display = createPacedMarkdown({
+    initial: props.initial,
+    text: () => props.part.text,
+    live: () => props.message.time.completed === undefined,
+    enabled: () => ctx.config.animations !== false,
+    renderOptions: () => [syntax(), plugins.markdown(), ctx.markdownMode()],
+  })
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
-          ref={useSessionLinks()}
+          ref={(node) => {
+            links(node)
+            display.ref(node)
+          }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
           content={props.part.text.trim()}
-          streaming={props.message.time.completed === undefined}
+          streaming={display.streaming()}
           tableOptions={{ style: "grid", cellPaddingX: 1 }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}

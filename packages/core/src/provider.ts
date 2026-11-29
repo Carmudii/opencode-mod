@@ -225,7 +225,7 @@ export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: s
   return yield* importPackage(specifier, entrypoint)
 })
 
-const settingsKeys = Struct.keys(Provider.Settings.schema.fields)
+const settingsKeys = [...Struct.keys(Provider.Settings.schema.fields), "fetchVerbose"] as const
 const providerOnlyKeys = settingsKeys.filter((key) => !(key in Model.Settings.schema.fields))
 
 /** The provider options: every settings key OpenCode doesn't read itself. */

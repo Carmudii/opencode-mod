@@ -93,7 +93,7 @@ export interface MockServerConfig {
   onVcsInit?: (input: { directory: string; provider?: string }) => void
   // `directory` is the requested `location[directory]`, such as an untracked folder the review opened.
   /** `context` is the patch's lines of context, sent when the review asks for a large file's full patch. */
-  vcsDiff?: unknown[] | ((input: { mode?: string; directory: string; context?: string }) => unknown[])
+  vcsDiff?: unknown[] | ((input: { mode?: string; directory: string; context?: string; path?: string; folder?: string }) => unknown[])
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
   beforeAgentsResponse?: () => Promise<void>
   onMessages?: (input: { sessionID: string; before?: string; phase: "start" | "end" }) => void
@@ -809,6 +809,7 @@ function mockHandlers(
         }),
       )
       .handleAll({
+        iosReviewList: () => Effect.succeed({ comments: [] }),
         info: () =>
           Effect.succeed({
             version: "2.0.0",
@@ -1064,6 +1065,8 @@ function mockHandlers(
             data: Predicate.isFunction(config.vcsDiff)
               ? config.vcsDiff({
                   mode: ctx.query.mode,
+                  path: ctx.query.path,
+                  folder: ctx.query["experimental.folder"],
                   directory: requestDirectory(config, ctx.request),
                   context: ctx.query.context,
                 })

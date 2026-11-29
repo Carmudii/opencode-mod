@@ -689,6 +689,8 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     storage,
     serialize,
     deserialize: Schema.decodeUnknownSync(json),
+    // Composer attachment edits must survive an immediate reload after Save or Remove.
+    immediateField: config.draft ? "context" : undefined,
     sync: channel ? messageSync(channel) : undefined,
     // Drafts take the encoded document itself so large text is externalized without the store
     // re-parsing the serialized form on every save.

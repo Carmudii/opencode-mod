@@ -650,6 +650,14 @@ export interface Composer {
    */
   attach(part: ComposerFile | ComposerNote | ComposerQuote): void
   /**
+   * Reads the notes from this origin in the routed session's current draft, in composer order. Reactive.
+   * Returns an empty list while the draft loads and in a subagent's session. Each note carries its saved
+   * subject and link. Use its current `commentID` for updates and removal, including after an undo.
+   *
+   * @param origin - The origin supplied when attaching the notes, usually the plugin ID.
+   */
+  notes(origin: string): readonly Readonly<Omit<ComposerNote, "icon" | "live">>[]
+  /**
    * Whether the composer takes quotes now. False in a subagent's session, which has no composer, and while the
    * composer runs shell commands. Reactive.
    *

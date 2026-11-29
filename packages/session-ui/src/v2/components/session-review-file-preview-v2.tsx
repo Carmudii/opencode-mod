@@ -5,10 +5,13 @@ import { FileIcon } from "@opencode/ui/file-icon"
 import { useFileComponent } from "@opencode/ui/context/file"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { mediaKindFromPath } from "../../pierre/media"
+import { findDiffLineNumber, findElement, readShadowLineSelection } from "../../pierre/file-selection"
+import { findDiffSide } from "../../pierre/diff-selection"
+import { getViewerRoot } from "../../pierre/file-runtime"
 import { previewSelectedLines } from "../../pierre/selection-bridge"
 import type { FileDiffInfo } from "@opencode/client/promise"
 import type { PresentationFileContent, PresentationFileDiff } from "../../file-presentation"
-import { children, createMemo, Show, type JSX } from "solid-js"
+import { children, createEffect, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { normalize, text, type ViewDiff } from "../../components/session-diff"
 import type {
@@ -31,6 +34,7 @@ import "./session-review-v2.css"
 type ReviewDiff = (PresentationFileDiff & { file: string }) | FileDiffInfo
 
 export type SessionReviewFilePreviewV2Props = {
+  selectionAction?: (range: { start: number; end: number; matches: (contents: string) => boolean }) => JSX.Element
   file: string
   diff: ReviewDiff
   diffStyle: SessionReviewDiffStyle
@@ -181,6 +185,82 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
   const expandUnchanged = () => props.expandMode === "expand"
   const placeholder = children(() => props.placeholder)
 
+  const [selectedView, setSelectedView] = createSignal<ViewDiff>()
+  const [native, setNative] = createSignal<{ view: ViewDiff; range: SelectedLineRange }>()
+  createEffect(() => {
+    if (!props.selectionAction) return
+
+    function sample() {
+      const root = getViewerRoot(scrollRef)
+
+      const selected =
+        root &&
+        readShadowLineSelection({
+          root,
+          lineForNode: findDiffLineNumber,
+          sideForNode(node) {
+            const element = findElement(node)
+
+            return element && findDiffSide(element)
+          },
+        })
+
+      setNative(selected ? { view: view(), range: selected.range } : undefined)
+    }
+
+    document.addEventListener("selectionchange", sample)
+    onCleanup(() => document.removeEventListener("selectionchange", sample))
+  })
+
+  const sourceRange = createMemo(() => {
+    if (!props.selectionAction || view().status === "deleted") return
+    const snapshot = native()
+
+    const range = snapshot
+      ? snapshot.view === view()
+        ? snapshot.range
+        : undefined
+      : selectedView() === view()
+        ? commentsUi.selected()
+        : undefined
+
+    if (!range || range.side !== "additions" || (range.endSide && range.endSide !== "additions")) return
+    const start = Math.min(range.start, range.end)
+    const end = Math.max(range.start, range.end)
+    const diff = view().fileDiff
+    const hunk = diff.hunks.find((h) => start >= h.additionStart && end < h.additionStart + h.additionCount)
+
+    if (!hunk) return
+    // A unified drag may cross deleted rows even when both endpoints are on the new side.
+
+    if (
+      props.diffStyle === "unified" &&
+      hunk.hunkContent.some((block) => {
+        const boundary = hunk.additionStart + block.additionLineIndex - hunk.additionLineIndex
+
+        return block.type === "change" && block.deletions > 0 && start < boundary && boundary <= end
+      })
+    )
+      return
+
+    return {
+      start,
+      end,
+      matches(contents: string) {
+        if (!diff.isPartial) return contents === diff.additionLines.join("")
+        const lines = contents.match(/[^\n]*\n|[^\n]+$/g) ?? []
+
+        return diff.hunks.every((h) => {
+          const expected = diff.additionLines.slice(h.additionLineIndex, h.additionLineIndex + h.additionCount)
+
+          return (
+            expected.length === h.additionCount && expected.every((line, i) => line === lines[h.additionStart - 1 + i])
+          )
+        })
+      },
+    }
+  })
+
   const diffViewer = () => (
     <Dynamic
       component={fileComponent}
@@ -199,10 +279,14 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
       enableGutterUtility={lineCommentsEnabled()}
       onLineSelected={(range: SelectedLineRange | null) => {
         if (!lineCommentsEnabled()) return
+
+        if (props.selectionAction) setSelectedView(range ? view() : undefined)
         commentsUi.onLineSelected(range)
       }}
       onLineSelectionEnd={(range: SelectedLineRange | null) => {
         if (!lineCommentsEnabled()) return
+
+        if (props.selectionAction) setSelectedView(range ? view() : undefined)
         commentsUi.onLineSelectionEnd(range)
       }}
       annotations={commentsUi.annotations()}
@@ -234,6 +318,9 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
           </Show>
         </div>
         <div data-slot="session-review-v2-file-diff">
+          <Show when={sourceRange()} keyed>
+            {(range) => props.selectionAction?.(range)}
+          </Show>
           <DiffChanges changes={view()} />
         </div>
       </div>

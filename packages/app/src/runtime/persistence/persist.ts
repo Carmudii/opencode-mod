@@ -44,6 +44,8 @@ export function persistStore<T extends object>(input: {
   deserialize: (raw: string) => T
   sync?: PersistenceSyncAPI
   delay?: number
+  /** Begin saving edits to this top-level field before yielding to the next browser event. */
+  immediateField?: string
   /** Replaces `storage.setItem` for stores whose storage can take the value itself; rejects when it fails. */
   write?: (value: T, serialized: string) => Promise<void>
 }) {
@@ -123,6 +125,7 @@ export function persistStore<T extends object>(input: {
     apply(...values)
 
     dispatch(baseline === undefined ? EDITED : { type: "edited", baseline })
+    if (input.immediateField && values[0] === input.immediateField && isPersistReady(current)) queueMicrotask(flush)
   }) as unknown as SetStoreFunction<T>
 
   initial.effects.forEach(run)

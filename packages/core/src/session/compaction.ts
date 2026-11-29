@@ -152,6 +152,9 @@ const TRANSCRIPT_LEVELS = [0, OUTPUTS_CLIPPED, OUTPUTS_REMOVED, USER_ONLY, OMITT
 const TRANSCRIPT_CLIP = 2_000
 const IMAGE_TOKEN_ESTIMATE = 1_500
 const PDF_TOKEN_ESTIMATE = 2_000
+// A soft byte threshold: wait until the primary model has consumed newly attached images.
+const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024
+
 /**
  * Tokens before the ceiling at which a background summary starts. Writing one takes 30–60 s, and in that time the
  * conversation grows by a few thousand tokens at the median but by 25k or more one time in twenty, when large file
@@ -471,7 +474,7 @@ export const layer = Layer.effect(
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
-      return total(estimate ?? estimatePrompt(context)) >= ceiling
+      return total(estimate ?? estimatePrompt(context)) >= ceiling || imageCompactionDue(context)
     }
 
     /**
@@ -635,7 +638,8 @@ export const layer = Layer.effect(
     /**
      * Sends the request as-is if it is estimated to fit `shrink.fit`, else `shrink.history` as-is if it fits `target`,
      * and otherwise `shrink.history` as text aimed at `target` (see `flattenAndDropOldest`). `shrink.measured`, when
-     * given, sizes the unchanged request until the provider rejects it; after that it is only sent as text.
+     * given, sizes the unchanged request until the provider rejects it. A size rejection first tries the older
+     * prefix unchanged when it fits; after that, rejected content is only sent as text.
      * Limits and estimates can be wrong, so until the provider rejects something as too long, a request that cannot
      * be made to fit is sent whole: unchanged, or as text once its media has to go. A "too long" rejection means the
      * estimate ran low, so the next attempts aim at 85%, 70%, 50%, then 35% of the first rejected request's estimate,
@@ -705,6 +709,18 @@ export const layer = Layer.effect(
         const error = toSessionError(cause)
         const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
 
+        // Try the unchanged older prefix before flattening it. The omitted tail stays verbatim through keepID.
+        if (
+          (tooLarge || isContextOverflowFailure(cause)) &&
+          request === prepared.request &&
+          shrink.history !== prepared.request
+        ) {
+          // Keep the provider's measured size as the recovery budget if the shorter prefix is rejected too.
+          if (size) rejected ??= total(size)
+          fit = Number.NEGATIVE_INFINITY
+          continue
+        }
+
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
@@ -714,9 +730,8 @@ export const layer = Layer.effect(
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
-          // The characters can still say a rejected request fits, so the conversation or the history before the tail
-          // only goes out again as text.
-          if (size || request === shrink.history) asText = true
+          // Character estimates may still admit either rejected prefix; neither can go out unchanged again.
+          asText = true
           target = Math.floor(rejected * step)
           fit = target
           rejections++
@@ -1057,6 +1072,31 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
     messages,
   })
 
+const imageCompactionDue = (context: SessionContext.Loaded) => {
+  // Provider-native checkpoints may retain images; byte pressure must not repeatedly compact them.
+  if (context.model.compaction?.type === "native") return false
+  const seen = context.messages.findLastIndex(
+    (message) =>
+      message.type === "assistant" &&
+      message.model.providerID === context.model.ref.providerID &&
+      message.model.id === context.model.ref.id &&
+      message.time.completed !== undefined &&
+      message.error === undefined &&
+      (message.finish === "stop" || message.finish === "length" || message.finish === "tool-calls"),
+  )
+  if (seen < 0) return false
+  const supported = (messages: ReadonlyArray<SessionMessage.Info>) =>
+    SessionModelRequest.unsupportedParts(
+      toLLMMessages(messages, context.model.ref),
+      context.model.capabilities,
+      context.model.model.provider,
+    )
+  // That assistant's local tool outputs arrived after its model request. They and all later
+  // attachments must reach a primary request before a textual summary can replace the epoch.
+  if (SessionModelRequest.hasImages(supported(context.messages.slice(seen)))) return false
+  return SessionModelRequest.imageBytes(supported(context.messages)) > IMAGE_BYTES_TRIGGER
+}
+
 /**
  * The newest messages within `keep` tokens, from `keepID` on, are kept verbatim beside the summary.
  * Undefined when there is nothing to compact.
@@ -1090,7 +1130,12 @@ const recentStart = (
   // message. One token more per message covers the separator between them and rounding, so the joined text stays
   // within `keep`. A newest message larger than `keep` on its own is summarized with the rest.
   const start = oldestToDrop(entries, (entry) => Token.estimate(entry.text) + 1, keep)
-  if (start > 0) return start
+  // Keep an oversized prompt with its retained response when the rest of that exchange fits.
+  if (start > 1 && start < entries.length && entries[start - 1].message.type === "user") return start - 1
+  if (start > 0) {
+    const nextUser = entries.findIndex((entry, index) => index >= start && entry.message.type === "user")
+    return nextUser < 0 ? start : nextUser
+  }
 
   // Everything fits. Keep only the latest exchange rather than duplicating the whole conversation beside the summary.
   const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
@@ -1164,9 +1209,7 @@ export const recentUserMessages = (
   const users = messages
     .filter((message) => message.type === "user")
     .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities),
-  )
+  const sendable = SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities)
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
 
@@ -1179,12 +1222,8 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
   const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
   const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
-  // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the
-  // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
-  // so image-heavy sessions can estimate high.
-  const sent = SessionModelRequest.boundImages(
-    SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities),
-  )
+  // Estimate the same unchanged media history that the runner sends.
+  const sent = SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities)
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
   const unmeasured = sent.filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
 

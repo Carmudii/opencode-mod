@@ -35,6 +35,7 @@ import { useFile } from "@/workspaces/files/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { pathKey } from "@/workspaces/path-key"
 import { usePluginAttachment } from "./host-apis"
+import { createComposerNotes } from "./composer-notes"
 import {
   createComposerWriteState,
   transitionComposerWrite,
@@ -282,6 +283,7 @@ export function createMountedSession(session: SessionModel) {
       return true
     },
     attach: (part) => write((draft) => draft.context.add(part)),
+    notes: createComposerNotes(composer, session.data.isChild),
     quotable: () => !!prompt()?.quotable(),
     focus(commentID, options) {
       if (commentID === undefined) return prompt()?.focus()

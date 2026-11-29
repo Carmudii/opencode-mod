@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { ai, LanguageModel, LLMEvent } from "@opencode/ai/effect"
+import { ai, AIError, InvalidRequestError, LanguageModel, LLMEvent, Media, Message } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -24,7 +24,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -36,6 +36,160 @@ const it = testEffect(
   ),
 )
 
+const rejectedStep = (response: TestLLM.Response, recover: boolean) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    let recoveries = 0
+    let retries = 0
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(Layer.mock(Snapshot.Service)({ capture: () => Effect.succeed(undefined) })),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      {
+        capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    const request = ai.request({
+      model: model.model,
+      messages: [
+        Message.user([
+          { type: "text", text: "Inspect the images" },
+          {
+            type: "media",
+            media: Media.base64(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "image/png",
+            ),
+          },
+        ]),
+      ],
+    })
+    const requestBefore = JSON.stringify(request)
+    yield* llm.push(response)
+    const result = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request,
+          options: {},
+          executeTool: () => Effect.die("No complete tool call should execute"),
+        },
+        retry: () =>
+          Effect.sync(() => {
+            retries++
+            return { retry: false as const }
+          }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.sync(() => {
+          recoveries++
+          return recover
+        }),
+      })
+      .pipe(Effect.exit)
+    const message = yield* db
+      .select()
+      .from(SessionMessageTable)
+      .where(eq(SessionMessageTable.id, assistantMessageID))
+      .get()
+    const events = yield* db
+      .select({ type: EventTable.type })
+      .from(EventTable)
+      .where(eq(EventTable.aggregate_id, sessionID))
+      .orderBy(asc(EventTable.seq))
+      .all()
+    return { result, recoveries, retries, message, events, requestBefore, requests: yield* llm.requests() }
+  })
+
+const rejected = (classification: "context-overflow" | "payload-too-large" | undefined, output: LLMEvent[] = []) =>
+  Stream.fromIterable(output).pipe(
+    Stream.concat(
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({ message: "Request payload too large", classification }),
+        }),
+      ),
+    ),
+  )
+
+it.effect(`recovers stream context-overflow before durable output`, () =>
+  Effect.gen(function* () {
+    const state = yield* rejectedStep(rejected("context-overflow"), true)
+    expect(state.result).toEqual(Exit.succeed(SessionStep.Outcome.Compacted()))
+    expect(state.recoveries).toBe(1)
+    expect(state.retries).toBe(0)
+    expect(state.requests).toHaveLength(1)
+    expect(state.message).toBeUndefined()
+    expect(state.events).toEqual([])
+  }),
+)
+
+for (const recover of [true, false])
+  it.effect(`fails stream payload-too-large before output with overflow recovery ${recover}`, () =>
+    Effect.gen(function* () {
+      const state = yield* rejectedStep(rejected("payload-too-large"), recover)
+      expect(Exit.isFailure(state.result)).toBeTrue()
+      if (Exit.isFailure(state.result)) expect(Cause.pretty(state.result.cause)).toContain("Request payload too large")
+      expect(state.recoveries).toBe(0)
+      expect(state.retries).toBe(0)
+      expect(state.requests).toHaveLength(1)
+      expect(JSON.stringify(state.requests[0])).toBe(state.requestBefore)
+      expect(state.message?.data).toMatchObject({ finish: "error", error: { message: "Request payload too large" } })
+      expect(state.events.filter((event) => event.type === "session.step.failed.1")).toHaveLength(1)
+    }),
+  )
+
+for (const output of [
+  { kind: "text", events: [LLMEvent.textStart({ id: "text" }), LLMEvent.textDelta({ id: "text", text: "Partial" })] },
+  {
+    kind: "reasoning",
+    events: [
+      LLMEvent.reasoningStart({ id: "reasoning" }),
+      LLMEvent.reasoningDelta({ id: "reasoning", text: "Partial" }),
+    ],
+  },
+  { kind: "tool input", events: [LLMEvent.toolInputStart({ id: "call", name: "test" })] },
+])
+  it.effect(`does not recover stream payload-too-large after durable ${output.kind}`, () =>
+    Effect.gen(function* () {
+      const state = yield* rejectedStep(rejected("payload-too-large", output.events), true)
+      expect(Exit.isFailure(state.result)).toBeTrue()
+      expect(state.recoveries).toBe(0)
+      expect(state.retries).toBe(0)
+      expect(state.requests).toHaveLength(1)
+      expect(state.message?.data).toMatchObject({ finish: "error", error: { message: "Request payload too large" } })
+      expect(state.events.filter((event) => event.type === "session.step.failed.1")).toHaveLength(1)
+    }),
+  )
+
+it.effect(`does not compact an unclassified stream request error`, () =>
+  Effect.gen(function* () {
+    const state = yield* rejectedStep(rejected(undefined), true)
+    expect(Exit.isFailure(state.result)).toBeTrue()
+    expect(state.recoveries).toBe(0)
+    expect(state.retries).toBe(1)
+    expect(state.requests).toHaveLength(1)
+    expect(state.message?.data).toMatchObject({ finish: "error", error: { message: "Request payload too large" } })
+  }),
+)
 for (const fixture of [
   { finish: "stop", toolChoice: undefined },
   { finish: "content-filter", toolChoice: undefined },

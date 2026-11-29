@@ -247,6 +247,39 @@ import type {
   ExperimentalPersistentPtyRemoveOutput,
   ExperimentalPersistentPtyConnectTokenInput,
   ExperimentalPersistentPtyConnectTokenOutput,
+  ExperimentalIosProjectRunInput,
+  ExperimentalIosProjectRunOutput,
+  ExperimentalIosPreviewRunInput,
+  ExperimentalIosPreviewRunOutput,
+  ExperimentalIosReviewListInput,
+  ExperimentalIosReviewListOutput,
+  ExperimentalIosReviewSubmitInput,
+  ExperimentalIosReviewSubmitOutput,
+  ExperimentalIosReviewEvidenceInput,
+  ExperimentalIosReviewEvidenceOutput,
+  ExperimentalIosReviewAttachInput,
+  ExperimentalIosReviewAttachOutput,
+  ExperimentalIosReviewCaptureInput,
+  ExperimentalIosReviewCaptureOutput,
+  ExperimentalIosReviewMutateInput,
+  ExperimentalIosReviewMutateOutput,
+  ExperimentalIosSimulatorDevicesOutput,
+  ExperimentalIosSimulatorFrameInput,
+  ExperimentalIosSimulatorFrameOutput,
+  ExperimentalIosSimulatorSnapshotInput,
+  ExperimentalIosSimulatorSnapshotOutput,
+  ExperimentalIosSimulatorActionInput,
+  ExperimentalIosSimulatorActionOutput,
+  ExperimentalIosSimulatorCapabilitiesInput,
+  ExperimentalIosSimulatorCapabilitiesOutput,
+  ExperimentalIosSimulatorSystemInput,
+  ExperimentalIosSimulatorSystemOutput,
+  ExperimentalIosSimulatorSourceMapInput,
+  ExperimentalIosSimulatorSourceMapOutput,
+  ExperimentalIosSimulatorSourceCandidatesInput,
+  ExperimentalIosSimulatorSourceCandidatesOutput,
+  ExperimentalIosSimulatorSourceTargetsInput,
+  ExperimentalIosSimulatorSourceTargetsOutput,
   ExperimentalAutomationCreateInput,
   ExperimentalAutomationCreateOutput,
   ExperimentalAutomationListInput,
@@ -1641,6 +1674,170 @@ const EndpointExperimentalPersistentPtyConnectToken =
       ),
     )
 
+const EndpointExperimentalIosProjectRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosProjectRunInput) =>
+    preserveEffect<ExperimentalIosProjectRunOutput>()(
+      raw["iosProject.run"]({ payload: { sessionID: input["sessionID"], command: input["command"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosPreviewRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosPreviewRunInput) =>
+    preserveEffect<ExperimentalIosPreviewRunOutput>()(
+      raw["iosPreview.run"]({
+        payload: {
+          sessionID: input["sessionID"],
+          udid: input["udid"],
+          bundleId: input["bundleId"],
+          buildId: input["buildId"],
+          runtimeSessionId: input["runtimeSessionId"],
+          command: input["command"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosReviewList =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewListInput) =>
+    preserveEffect<ExperimentalIosReviewListOutput>()(
+      raw["iosReview.list"]({ query: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosReviewSubmit =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewSubmitInput) =>
+    preserveEffect<ExperimentalIosReviewSubmitOutput>()(
+      raw["iosReview.submit"]({ payload: { sessionID: input["sessionID"], comments: input["comments"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosReviewEvidence =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewEvidenceInput) =>
+    preserveEffect<ExperimentalIosReviewEvidenceOutput>()(
+      raw["iosReview.evidence"]({
+        query: { sessionID: input["sessionID"], id: input["id"], kind: input["kind"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosReviewAttach =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewAttachInput) =>
+    preserveEffect<ExperimentalIosReviewAttachOutput>()(
+      raw["iosReview.attach"]({
+        payload: {
+          sessionID: input["sessionID"],
+          id: input["id"],
+          kind: input["kind"],
+          revision: input["revision"],
+          image: input["image"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosReviewCapture =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewCaptureInput) =>
+    preserveEffect<ExperimentalIosReviewCaptureOutput>()(
+      raw["iosReview.capture"]({
+        payload: { sessionID: input["sessionID"], id: input["id"], revision: input["revision"], kind: input["kind"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosReviewMutate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosReviewMutateInput) =>
+    preserveEffect<ExperimentalIosReviewMutateOutput>()(
+      raw["iosReview.mutate"]({
+        payload: {
+          sessionID: input["sessionID"],
+          id: input["id"],
+          revision: input["revision"],
+          action: input["action"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosSimulatorDevices = (raw: RawClient["server.experimental"]) => () =>
+  preserveEffect<ExperimentalIosSimulatorDevicesOutput>()(
+    raw["iosSimulator.devices"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalIosSimulatorFrame =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorFrameInput) =>
+    preserveEffect<ExperimentalIosSimulatorFrameOutput>()(
+      raw["iosSimulator.frame"]({ query: { udid: input["udid"], mode: input["mode"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosSimulatorSnapshot =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSnapshotInput) =>
+    preserveEffect<ExperimentalIosSimulatorSnapshotOutput>()(
+      raw["iosSimulator.snapshot"]({ query: { udid: input["udid"], detail: input["detail"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosSimulatorAction =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorActionInput) =>
+    preserveEffect<ExperimentalIosSimulatorActionOutput>()(
+      raw["iosSimulator.action"]({ payload: { udid: input["udid"], action: input["action"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosSimulatorCapabilities =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorCapabilitiesInput) =>
+    preserveEffect<ExperimentalIosSimulatorCapabilitiesOutput>()(
+      raw["iosSimulator.capabilities"]({ query: { udid: input["udid"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosSimulatorSystem =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSystemInput) =>
+    preserveEffect<ExperimentalIosSimulatorSystemOutput>()(
+      raw["iosSimulator.system"]({ payload: { udid: input["udid"], command: input["command"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalIosSimulatorSourceMap =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSourceMapInput) =>
+    preserveEffect<ExperimentalIosSimulatorSourceMapOutput>()(
+      raw["iosSimulator.sourceMap"]({
+        query: {
+          peerIdentifier: input["peerIdentifier"],
+          capture: input["capture"],
+          udid: input["udid"],
+          bundleId: input["bundleId"],
+          identifier: input["identifier"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosSimulatorSourceCandidates =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSourceCandidatesInput) =>
+    preserveEffect<ExperimentalIosSimulatorSourceCandidatesOutput>()(
+      raw["iosSimulator.sourceCandidates"]({
+        payload: { identifier: input["identifier"], sessionID: input["sessionID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosSimulatorSourceTargets =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSourceTargetsInput) =>
+    preserveEffect<ExperimentalIosSimulatorSourceTargetsOutput>()(
+      raw["iosSimulator.sourceTargets"]({
+        payload: {
+          udid: input["udid"],
+          bundleId: input["bundleId"],
+          file: input["file"],
+          startLine: input["startLine"],
+          endLine: input["endLine"],
+          startColumn: input["startColumn"],
+          endColumn: input["endColumn"],
+          sha256: input["sha256"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalAutomationCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationCreateInput) =>
     preserveEffect<ExperimentalAutomationCreateOutput>()(
@@ -1908,6 +2105,27 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     remove: EndpointExperimentalPersistentPtyRemove(raw),
     connectToken: EndpointExperimentalPersistentPtyConnectToken(raw),
   },
+  iosProject: { run: EndpointExperimentalIosProjectRun(raw) },
+  iosPreview: { run: EndpointExperimentalIosPreviewRun(raw) },
+  iosReview: {
+    list: EndpointExperimentalIosReviewList(raw),
+    submit: EndpointExperimentalIosReviewSubmit(raw),
+    evidence: EndpointExperimentalIosReviewEvidence(raw),
+    attach: EndpointExperimentalIosReviewAttach(raw),
+    capture: EndpointExperimentalIosReviewCapture(raw),
+    mutate: EndpointExperimentalIosReviewMutate(raw),
+  },
+  iosSimulator: {
+    devices: EndpointExperimentalIosSimulatorDevices(raw),
+    frame: EndpointExperimentalIosSimulatorFrame(raw),
+    snapshot: EndpointExperimentalIosSimulatorSnapshot(raw),
+    action: EndpointExperimentalIosSimulatorAction(raw),
+    capabilities: EndpointExperimentalIosSimulatorCapabilities(raw),
+    system: EndpointExperimentalIosSimulatorSystem(raw),
+    sourceMap: EndpointExperimentalIosSimulatorSourceMap(raw),
+    sourceCandidates: EndpointExperimentalIosSimulatorSourceCandidates(raw),
+    sourceTargets: EndpointExperimentalIosSimulatorSourceTargets(raw),
+  },
   automation: {
     create: EndpointExperimentalAutomationCreate(raw),
     list: EndpointExperimentalAutomationList(raw),
@@ -2069,8 +2287,10 @@ const EndpointVcsDiff = (raw: RawClient["server.vcs"]) => (input: VcsDiffInput) 
         location: input["location"],
         mode: input["mode"],
         base: input["base"],
+        path: input["path"],
         context: input["context"],
         untracked: input["untracked"],
+        "experimental.folder": input["experimental.folder"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )

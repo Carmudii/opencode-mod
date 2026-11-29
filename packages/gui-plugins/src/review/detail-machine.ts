@@ -5,8 +5,7 @@ import type { ReviewDiffFailure } from "./machine"
 export const REVIEW_DETAIL_RETRIES = 2
 
 /**
- * Where a full patch loads from: the file's own directory, which keeps the response small, then the review root with
- * three lines of context, which fits a patch the server would otherwise leave out as too large.
+ * How a full patch loads: scoped to the exact file, then with three lines of context if its full patch is too large.
  */
 export type ReviewDetailStage = "scoped" | "bounded"
 
@@ -59,6 +58,8 @@ export type ReviewDetailState =
       /** Failed bounded requests so far. */
       readonly failures: number
       readonly attempt: number
+      /** Keep this file's last patch mounted while a newer revision loads. */
+      readonly previous?: FileDiffInfo
     }
   /** `diff` is undefined when the server answered but even the bounded patch had no hunks. */
   | {
@@ -155,6 +156,10 @@ export function transitionReviewDetail(state: ReviewDetailState, event: ReviewDe
 
 /** What the preview of `target` shows; any other target's state still loads it. */
 export function reviewDetailView(state: ReviewDetailState, target: ReviewDetailTarget): ReviewDetailView {
+  const previous = previousDiff(state, target)
+
+  if (previous) return { status: "ready", diff: previous }
+
   if (!("target" in state) || !sameReviewDetailTarget(state.target, target)) return LOADING
 
   if (state.status === "offline") return OFFLINE
@@ -167,14 +172,11 @@ export function reviewDetailView(state: ReviewDetailState, target: ReviewDetailT
 }
 
 export function sameReviewDetailTarget(a: ReviewDetailTarget, b: ReviewDetailTarget) {
-  if (
-    a.serverID !== b.serverID ||
-    a.file !== b.file ||
-    a.additions !== b.additions ||
-    a.deletions !== b.deletions ||
-    a.version !== b.version
-  )
-    return false
+  return a.additions === b.additions && a.deletions === b.deletions && a.version === b.version && sameReviewFile(a, b)
+}
+
+function sameReviewFile(a: ReviewDetailTarget, b: ReviewDetailTarget) {
+  if (a.serverID !== b.serverID || a.file !== b.file) return false
 
   if (a.kind === "turn") return b.kind === "turn" && a.sessionID === b.sessionID
 
@@ -186,6 +188,12 @@ export function sameReviewDetailTarget(a: ReviewDetailTarget, b: ReviewDetailTar
     a.root === b.root &&
     a.scoped === b.scoped
   )
+}
+
+function previousDiff(state: ReviewDetailState, target: ReviewDetailTarget) {
+  if ((state.status !== "ready" && state.status !== "loading") || !sameReviewFile(state.target, target)) return
+
+  return state.status === "ready" ? state.diff : state.previous
 }
 
 function contextChanged(state: Exclude<ReviewDetailState, { status: "disposed" }>, context: ReviewDetailContext) {
@@ -213,11 +221,11 @@ function contextChanged(state: Exclude<ReviewDetailState, { status: "disposed" }
 
 function start(state: ReviewDetailState, target: ReviewDetailTarget): ReviewDetailTransition {
   const attempt = state.attempt + 1
-  const stage: ReviewDetailStage = target.kind === "vcs" && target.scoped !== target.root ? "scoped" : "bounded"
+  const stage: ReviewDetailStage = target.kind === "vcs" ? "scoped" : "bounded"
   const begin: ReviewDetailEffect = { type: "fetch", target, stage, attempt, delayMs: 0 }
 
   return {
-    state: { status: "loading", target, stage, failures: 0, attempt },
+    state: { status: "loading", target, stage, failures: 0, attempt, previous: previousDiff(state, target) },
     effects: state.status === "loading" ? [{ type: "abort", attempt: state.attempt }, begin] : [begin],
   }
 }
@@ -231,7 +239,7 @@ function request(
   const attempt = state.attempt + 1
 
   return {
-    state: { status: "loading", target: state.target, stage, failures, attempt },
+    state: { status: "loading", target: state.target, stage, failures, attempt, previous: state.previous },
     effects: [{ type: "fetch", target: state.target, stage, attempt, delayMs }],
   }
 }

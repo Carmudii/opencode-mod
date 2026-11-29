@@ -95,6 +95,28 @@ const schema: Omit<DatabaseMigration.Migration, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`ios_visual_review_evidence\` (
+          \`session_id\` text NOT NULL,
+          \`comment_id\` text NOT NULL,
+          \`kind\` text NOT NULL,
+          \`png\` blob NOT NULL,
+          \`captured_at\` text NOT NULL,
+          \`capture\` text,
+          CONSTRAINT \`ios_visual_review_evidence_pk\` PRIMARY KEY(\`session_id\`, \`comment_id\`, \`kind\`),
+          CONSTRAINT \`fk_ios_visual_review_evidence_session_id_comment_id_ios_visual_review_session_id_comment_id_fk\` FOREIGN KEY (\`session_id\`,\`comment_id\`) REFERENCES \`ios_visual_review\`(\`session_id\`,\`comment_id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`ios_visual_review\` (
+          \`session_id\` text NOT NULL,
+          \`comment_id\` text NOT NULL,
+          \`revision\` integer NOT NULL,
+          \`data\` text NOT NULL,
+          CONSTRAINT \`ios_visual_review_pk\` PRIMARY KEY(\`session_id\`, \`comment_id\`),
+          CONSTRAINT \`fk_ios_visual_review_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`job\` (
           \`notification_id\` text PRIMARY KEY,
           \`id\` text NOT NULL,

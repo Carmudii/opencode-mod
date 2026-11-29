@@ -1,0 +1,359 @@
+import { OpenCode } from "@opencode/client/promise"
+import { expect } from "bun:test"
+import { Effect } from "effect"
+import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { it } from "../../core/test/lib/effect"
+import { ServerFetch } from "../src/fetch"
+
+it.live(
+  "authenticates simulator routes and rejects invalid control payloads",
+  Effect.gen(function* () {
+    const handler = yield* ServerFetch.make({
+      password: "test",
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+    const request = (path: string, auth: boolean, body?: unknown) =>
+      Effect.promise(() =>
+        handler(
+          new Request("http://opencode.local/api/experimental/ios-simulator/" + path, {
+            method: body ? "POST" : "GET",
+            headers: {
+              ...(auth ? { authorization: "Basic " + btoa("opencode:test") } : {}),
+              "content-type": "application/json",
+            },
+            body: body ? JSON.stringify(body) : undefined,
+          }),
+        ),
+      )
+    for (const path of ["devices", "frame?udid=any", "snapshot?udid=any", "capabilities?udid=any", "source-map"])
+      expect((yield* request(path, false)).status).toBe(401)
+    for (const path of ["frame?udid=any&mode=invalid", "snapshot?udid=any&detail=invalid"])
+      expect((yield* request(path, true)).status).toBe(400)
+    for (const [path, body] of [
+      ["action", { udid: "device", action: { type: "tap", x: -2, y: 4 } }],
+      ["system", { udid: "device", command: { action: "location", latitude: 100, longitude: 0 } }],
+    ] as const) {
+      expect((yield* request(path, false, body)).status).toBe(401)
+      expect((yield* request(path, true, body)).status).toBe(400)
+    }
+    if (process.platform === "darwin" && process.env.OPENCODE_TEST_SIMULATOR_UDID) {
+      const udid = process.env.OPENCODE_TEST_SIMULATOR_UDID
+      expect((yield* request("capabilities?udid=" + udid, true)).status).toBe(200)
+      expect((yield* request("system", true, { udid, command: { action: "listApps" } })).status).toBe(200)
+    }
+  }),
+  // Opt-in capability and app-list checks start several real simctl processes.
+  process.env.OPENCODE_TEST_SIMULATOR_UDID ? 60000 : undefined,
+)
+
+const device = process.env.OPENCODE_TEST_SIMULATOR_UDID
+if (device && process.platform === "darwin")
+  it.live(
+    "returns component ancestry and raw AX attributes through the generated snapshot client",
+    Effect.gen(function* () {
+      const handler = yield* ServerFetch.make({
+        password: "test",
+        database: { path: ":memory:" },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      })
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const snapshot = yield* Effect.promise(() => client.experimental.iosSimulator.snapshot({ udid: device }))
+      expect(snapshot.hierarchyKind).toBe("full")
+      expect(snapshot.runtime).toMatch(/^iOS /)
+      expect(snapshot.elements.length).toBeGreaterThan(0)
+      const paths = new Set<string>()
+      for (const element of snapshot.elements) {
+        const path = element.path!
+        expect(element.ancestors!.map((a) => a.path)).toEqual(path.map((_, i) => path.slice(0, i)))
+        expect(element.attributes?.bounds).toBe(
+          `[${element.x},${element.y}][${element.x + element.width},${element.y + element.height}]`,
+        )
+        expect(element.identifier).toBe(element.attributes?.["resource-id"] ?? "")
+        paths.add(JSON.stringify(path))
+      }
+      expect(paths.size).toBe(snapshot.elements.length)
+    }),
+    150000,
+  )
+
+const sourceServer = Effect.gen(function* () {
+  const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+  return yield* ServerFetch.make({
+    password: "test",
+    database: { path: ":memory:" },
+    config: { directory: config.path, project: false, claude: false },
+    models: { fetch: false },
+    fs: { filewatcher: false },
+  })
+})
+
+async function defaultSession(client: ReturnType<typeof OpenCode.make>, directory: string) {
+  const location = { directory }
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    const agents = await client.agent.list({ location })
+    if (agents.data.some((agent) => agent.id === "build")) return client.session.create({ location })
+    await Bun.sleep(25)
+  }
+  throw new Error("Default build agent did not become available in the fixture")
+}
+
+const fixtureDirectory = process.env.INSPECTOR_FIXTURE_DIR
+const fixtureBundle = process.env.INSPECTOR_FIXTURE_BUNDLE
+if (device && fixtureDirectory && fixtureBundle)
+  it.live(
+    "resolves the SDK fixture in its selected session project only",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const resolve = (directory: string) =>
+        Effect.promise(async () => {
+          const session = await defaultSession(client, directory)
+          return client.experimental.iosSimulator.sourceMap({
+            sessionID: session.id,
+            udid: device,
+            bundleId: fixtureBundle,
+            identifier: "demo.title",
+          })
+        })
+      const mapped = yield* resolve(fixtureDirectory)
+      expect(mapped.matches.some((m) => m.source?.file === "Demo/Demo.swift")).toBe(true)
+      const other = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const isolated = yield* resolve(other.path)
+      expect(isolated.matches.length).toBeGreaterThan(0)
+      expect(isolated.matches.every((m) => m.source === undefined)).toBe(true)
+    }),
+  )
+
+const graph = process.env.INSPECTOR_GRAPH_FIXTURE
+if (device && graph && fixtureBundle)
+  it.live(
+    "obtains a nonce-acknowledged native source map via the authenticated client",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const session = yield* Effect.promise(() => defaultSession(client, graph + "/96"))
+      const map = yield* Effect.promise(() =>
+        client.experimental.iosSimulator.sourceMap({
+          sessionID: session.id,
+          udid: device,
+          bundleId: fixtureBundle,
+          identifier: "demo.badge",
+          capture: "fresh",
+        }),
+      )
+      expect(map.screen).toEqual({ width: 393, height: 852 })
+      const badge = map.matches[0]
+      expect(badge.properties?.title).toBeDefined()
+      expect(badge.constraintDetails?.find((e) => e.identifier === "demo.width")?.constant).toBe(96)
+      expect(badge.bindings?.find((b) => b.kind === "constraint")?.source?.confidence).toBe("exact")
+    }),
+    30000,
+  )
+
+if (device && process.platform === "darwin")
+  it.live(
+    "coalesces concurrent authenticated frame requests",
+    Effect.gen(function* () {
+      const handler = yield* ServerFetch.make({
+        password: "test",
+        database: { path: ":memory:" },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      })
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const api = client.experimental.iosSimulator
+      const results = yield* Effect.promise(() =>
+        Promise.all([api.frame({ udid: device }), api.frame({ udid: device })]),
+      )
+      expect(results[0].capturedAt).toBe(results[1].capturedAt)
+      expect(results[0].image.startsWith("data:image/jpeg;base64,/9j/")).toBe(true)
+      expect(results[0].pixelWidth).toBeGreaterThan(0)
+      expect(results[0].pixelHeight).toBeGreaterThan(0)
+      expect(results[0].image === results[1].image).toBe(true)
+      expect(Object.hasOwn(results[0], "elements")).toBe(false)
+    }),
+    30000,
+  )
+
+if (device && graph && fixtureBundle)
+  it.live(
+    "reverse maps a verified shared call site to distinct simulator instances",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const session = yield* Effect.promise(() => defaultSession(client, graph + "/96"))
+      const api = client.experimental.iosSimulator
+      const common = { sessionID: session.id, udid: device, bundleId: fixtureBundle }
+      const map = yield* Effect.promise(() => api.sourceMap({ ...common, identifier: "demo.badge" }))
+      const source = map.matches.flatMap((m) => m.bindings ?? []).find((b) => b.kind === "creation")!.source!
+      const query = {
+        ...common,
+        file: source.file,
+        startLine: source.startLine,
+        endLine: source.endLine,
+        startColumn: source.startColumn,
+        endColumn: source.endColumn,
+      }
+      const workspace = yield* Effect.promise(() => api.sourceTargets(query))
+      expect(workspace.selectionBasis).toBe("currentWorkspace")
+      const reversed = yield* Effect.promise(() => api.sourceTargets({ ...query, sha256: source.sha256 }))
+      expect(reversed.selectionBasis).toBe("matchedFileHash")
+      expect(reversed.matches).toEqual(workspace.matches)
+      const allowed = yield* Effect.promise(() =>
+        client.session.create({
+          location: { directory: graph + "/96" },
+          permissions: [
+            { action: "ios_simulator_source_map", resource: device + "/" + fixtureBundle, effect: "allow" },
+            { action: "ios_simulator_source_targets", resource: device + "/" + fixtureBundle, effect: "allow" },
+            { action: "ios_simulator_source_targets", resource: source.file, effect: "allow" },
+          ],
+        }),
+      )
+      const allowedMap = yield* Effect.promise(() =>
+        api.sourceMap({ ...common, sessionID: allowed.id, identifier: "demo.badge" }),
+      )
+      expect(allowedMap.matches).toEqual(map.matches)
+      const allowedTargets = yield* Effect.promise(() =>
+        api.sourceTargets({ ...query, sessionID: allowed.id, sha256: source.sha256 }),
+      )
+      expect(allowedTargets.matches).toEqual(reversed.matches)
+      expect(reversed.matches.map((m) => m.identifier).sort()).toEqual(["demo.badge", "demo.sibling"])
+      expect(new Set(reversed.matches.map((m) => m.instanceId)).size).toBe(2)
+      expect(
+        reversed.matches.every((m) => m.source.snippet === source.snippet && m.source.sha256 === source.sha256),
+      ).toBe(true)
+      const stale = yield* Effect.promise(() =>
+        api.sourceTargets({ ...query, sha256: "0".repeat(64) }).then(
+          () => false,
+          () => true,
+        ),
+      )
+      expect(stale).toBe(true)
+    }),
+    30000,
+  )
+
+it.live(
+  "authenticates and authorizes candidate searches in the session workspace",
+  Effect.gen(function* () {
+    const folder = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+    yield* Effect.promise(() => Bun.write(folder.path + "/View.swift", 'view.accessibilityIdentifier = "example"'))
+    const handler = yield* ServerFetch.make({
+      password: "test",
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      headers: { authorization: "Basic " + btoa("opencode:test") },
+      fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+        preconnect: fetch.preconnect,
+      }),
+    })
+    yield* Effect.promise(async () => {
+      const path = "http://opencode.local/api/experimental/ios-simulator/source-candidates"
+      expect((await handler(new Request(path, { method: "POST" }))).status).toBe(401)
+      for (const effect of ["allow", "deny"] as const) {
+        const session = await client.session.create({
+          location: { directory: folder.path },
+          permissions: [{ action: "ios_ui_source_candidates", resource: folder.path, effect }],
+        })
+        const call = () =>
+          client.experimental.iosSimulator.sourceCandidates({ sessionID: session.id, identifier: "example" })
+        if (effect === "deny") await expect(call()).rejects.toThrow(/denied/i)
+        else
+          expect(await call()).toMatchObject({
+            status: "unique",
+            candidates: [{ label: "candidate", file: "View.swift" }],
+          })
+      }
+    })
+  }),
+)
+
+it.live(
+  "checks browser source-map and reverse-lookup permissions before simulator access",
+  Effect.gen(function* () {
+    const folder = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+    const handler = yield* sourceServer
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      headers: { authorization: "Basic " + btoa("opencode:test") },
+      fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+        preconnect: fetch.preconnect,
+      }),
+    })
+    yield* Effect.promise(async () => {
+      const udid = "00000000-0000-4000-8000-000000000000",
+        bundleId = "test.inspector",
+        file = "Views/Badge.swift"
+      const app = udid + "/" + bundleId
+      const session = await client.session.create({
+        location: { directory: folder.path },
+        permissions: [
+          { action: "ios_simulator_source_map", resource: app, effect: "deny" },
+          { action: "ios_simulator_source_targets", resource: app, effect: "allow" },
+          { action: "ios_simulator_source_targets", resource: file, effect: "deny" },
+        ],
+      })
+      const common = { sessionID: session.id, udid, bundleId }
+      await expect(client.experimental.iosSimulator.sourceMap({ ...common, identifier: "badge" })).rejects.toThrow(
+        /permission denied/i,
+      )
+      await expect(
+        client.experimental.iosSimulator.sourceTargets({ ...common, file, startLine: 1, endLine: 1 }),
+      ).rejects.toThrow(/permission denied/i)
+      const blockedApp = await client.session.create({
+        location: { directory: folder.path },
+        permissions: [
+          { action: "ios_simulator_source_targets", resource: file, effect: "allow" },
+          { action: "ios_simulator_source_targets", resource: app, effect: "deny" },
+        ],
+      })
+      await expect(
+        client.experimental.iosSimulator.sourceTargets({
+          ...common,
+          sessionID: blockedApp.id,
+          file,
+          startLine: 1,
+          endLine: 1,
+        }),
+      ).rejects.toThrow(/permission denied/i)
+    })
+  }),
+)

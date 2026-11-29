@@ -22,10 +22,10 @@ import {
   TransportError,
   UnknownProviderError,
 } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { LLMClient, RequestExecutor, type HttpMiddleware } from "@opencode/ai/route"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -177,6 +177,7 @@ it.effect("projects request settings, headers, and body overlays", () =>
       encoding: "gzip",
       timeout: 600_000,
       transport: "websocket",
+      fetchVerbose: true,
     })
     const resolved = yield* aisdk.model({
       ...input,
@@ -199,7 +200,7 @@ it.effect("projects request settings, headers, and body overlays", () =>
     })
     expect(prepared.body.headers).toEqual({ "x-test": "header" })
     expect(body).toEqual({ safety_setting: "strict" })
-    for (const key of ["compaction", "cache", "encoding", "timeout", "transport"])
+    for (const key of ["compaction", "cache", "encoding", "timeout", "transport", "fetchVerbose"])
       expect(options).not.toHaveProperty(key)
   }),
 )
@@ -709,7 +710,7 @@ const chatChunk = (text: string) =>
     choices: [{ index: 0, delta: { content: text }, finish_reason: "stop" }],
   })}\n\ndata: [DONE]\n\n`
 
-const compatibleModel = Effect.fn(function* (customFetch: typeof fetch) {
+const compatibleModel = Effect.fn(function* (customFetch: typeof fetch, settings: Provider.Settings = {}) {
   const aisdk = yield* AISDK.Service
   yield* aisdk.hook.sdk((event) => {
     event.sdk = createOpenAICompatible({
@@ -719,10 +720,121 @@ const compatibleModel = Effect.fn(function* (customFetch: typeof fetch) {
     })
   })
   return yield* aisdk.model(
-    model("@ai-sdk/openai-compatible", { apiKey: "test", baseURL: "https://example.test/v1", fetch: customFetch }),
+    model("@ai-sdk/openai-compatible", {
+      apiKey: "test",
+      baseURL: "https://example.test/v1",
+      ...settings,
+      fetch: customFetch,
+    }),
   )
 })
 
+for (const hooked of [false, true]) {
+  const http: HttpMiddleware | undefined = hooked ? (request, handler) => handler(request) : undefined
+  const path = hooked ? "with HTTP hooks" : "direct"
+
+  it.effect(`AI SDK cancellation before headers (${path})`, () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal>()
+      const pending = Promise.withResolvers<Response>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => pending.resolve(new Response(chatChunk("cleanup")))))
+      const resolved = yield* compatibleModel(
+        Object.assign(
+          async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const signal = init?.signal
+            if (!signal) throw new Error("Expected request abort signal")
+            const abort = () => pending.reject(signal.reason)
+            signal.addEventListener("abort", abort, { once: true })
+            Deferred.doneUnsafe(started, Effect.succeed(signal))
+            return pending.promise.finally(() => signal.removeEventListener("abort", abort))
+          },
+          { preconnect: fetch.preconnect },
+        ),
+        { headerTimeout: false, chunkTimeout: false },
+      )
+      const fiber = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+        Effect.provide(client),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const signal = yield* Deferred.await(started)
+      expect(signal.aborted).toBeFalse()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(signal.aborted).toBeTrue()
+    }),
+  )
+
+  it.effect(`AI SDK cancellation during body consumption (${path})`, () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<{
+        signal: AbortSignal
+        controller: ReadableStreamDefaultController<Uint8Array>
+      }>()
+      const first = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      const text: string[] = []
+      const resolved = yield* compatibleModel(
+        Object.assign(
+          async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const signal = init?.signal
+            if (!signal) throw new Error("Expected request abort signal")
+            let dispose = () => {}
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  const abort = () => controller.error(signal.reason)
+                  signal.addEventListener("abort", abort, { once: true })
+                  dispose = () => signal.removeEventListener("abort", abort)
+                  Deferred.doneUnsafe(started, Effect.succeed({ signal, controller }))
+                },
+                cancel() {
+                  dispose()
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          },
+          { preconnect: fetch.preconnect },
+        ),
+        // The caller must cancel the request even when the SSE timeout wrapper is disabled.
+        { chunkTimeout: false },
+      )
+      const fiber = yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" }), { http }).pipe(
+        Stream.tap((event) => {
+          if (!LLMEvent.is.textDelta(event)) return Effect.void
+          text.push(event.text)
+          return Deferred.succeed(text.length === 1 ? first : second, undefined)
+        }),
+        Stream.runDrain,
+        Effect.provide(client),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const response = yield* Deferred.await(started)
+      const delta = (content: string) =>
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            id: "response-1",
+            object: "chat.completion.chunk",
+            created: 0,
+            model: "api-model",
+            choices: [{ index: 0, delta: { content }, finish_reason: null }],
+          })}\n\n`,
+        )
+      response.controller.enqueue(delta("first"))
+      yield* Deferred.await(first)
+      expect(response.signal.aborted).toBeFalse()
+      response.controller.enqueue(delta("second"))
+      yield* Deferred.await(second)
+      expect(response.signal.aborted).toBeFalse()
+      expect(text).toEqual(["first", "second"])
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(response.signal.aborted).toBeTrue()
+    }),
+  )
+}
 // Not `it`, whose AISDK layer is already built with the harness's fetch and would be reused here.
 testEffect(Layer.empty).effect("sends AI SDK requests through the embedder's fetch when the provider names none", () =>
   Effect.gen(function* () {
@@ -799,6 +911,91 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
     expect(response.events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["rewritten"])
   }),
 )
+
+for (const outcome of ["complete", "error", "cancel", "cancel before read"] as const) {
+  it.effect(`keeps AI SDK middleware response reads demand-driven (${outcome})`, () =>
+    Effect.gen(function* () {
+      const aisdk = yield* AISDK.Service
+      const first = new TextEncoder().encode("first").subarray(1)
+      const second = new TextEncoder().encode("second")
+      const failure = Object.assign(new Error("fixture reset"), { code: "ECONNRESET" })
+      const sent: Array<{ method: string | undefined; body: string }> = []
+      let reads = 0
+      let cancelled = false
+      yield* aisdk.hook.sdk((event) => {
+        const request = event.options.fetch
+        if (typeof request !== "function") throw new Error("Expected SDK fetch implementation")
+        event.sdk = {
+          languageModel: () => ({
+            ...streamModel([]),
+            async doStream(options: Parameters<LanguageModelV3["doStream"]>[0]) {
+              const response = await request("https://example.test/v1/chat/completions", {
+                method: "POST",
+                body: '{"fixture":"é"}',
+                signal: options.abortSignal,
+              })
+              if (!response.body) throw new Error("Expected response body")
+              const reader = response.body.getReader()
+              try {
+                await Promise.resolve()
+                expect(reads).toBe(0)
+                if (outcome === "cancel before read") return streamModel([]).doStream(options)
+                expect(await reader.read()).toEqual({ done: false, value: first })
+                await Promise.resolve()
+                expect(reads).toBe(1)
+                if (outcome === "error") {
+                  await expect(reader.read()).rejects.toMatchObject({ reason: { cause: failure } })
+                  expect(reads).toBe(2)
+                }
+                if (outcome === "complete") {
+                  expect(await reader.read()).toEqual({ done: false, value: second })
+                  await Promise.resolve()
+                  expect(reads).toBe(2)
+                  expect(await reader.read()).toEqual({ done: true, value: undefined })
+                  expect(reads).toBe(3)
+                }
+                return streamModel([]).doStream(options)
+              } finally {
+                await reader.cancel().catch(() => {})
+              }
+            },
+          }),
+        }
+      })
+      const resolved = yield* aisdk.model(
+        model("test-ai-sdk", {
+          headerTimeout: false,
+          chunkTimeout: false,
+          fetch: async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            sent.push({ method: init?.method, body: await new Response(init?.body).text() })
+            return new Response(
+              new ReadableStream<Uint8Array>(
+                {
+                  pull(controller) {
+                    reads++
+                    if (reads === 1) return controller.enqueue(first)
+                    if (outcome === "error") return controller.error(failure)
+                    if (reads === 2) return controller.enqueue(second)
+                    controller.close()
+                  },
+                  cancel() {
+                    cancelled = true
+                  },
+                },
+                { highWaterMark: 0 },
+              ),
+            )
+          },
+        }),
+      )
+      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" }), {
+        http: (request, handler) => handler(request),
+      }).pipe(Stream.runDrain, Effect.provide(client))
+      expect(sent).toEqual([{ method: "POST", body: '{"fixture":"é"}' }])
+      if (outcome === "cancel" || outcome === "cancel before read") expect(cancelled).toBeTrue()
+    }),
+  )
+}
 
 it.effect("sends AI SDK requests directly when no HTTP hook middleware is attached", () =>
   Effect.gen(function* () {

@@ -1,0 +1,36 @@
+.sim-layout-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sim-safe-guide {
+  fill: none;
+  stroke: var(--v2-state-fg-success);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+}
+.sim-constraint-guide {
+  color: var(--v2-border-border-focus);
+}
+.sim-constraint-guide line {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.sim-constraint-guide circle {
+  fill: currentColor;
+}
+.sim-constraint-guide.sim-inactive line {
+  stroke-dasharray: 3 2;
+}
+.sim-constraint-guide text {
+  fill: var(--v2-text-text-base);
+  stroke: var(--v2-background-bg-base);
+  stroke-linejoin: round;
+  paint-order: stroke;
+  stroke-width: 3px;
+  font: 600 11px var(--font-family-mono, monospace);
+}

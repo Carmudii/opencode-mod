@@ -12,8 +12,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { DateTime, Effect, Exit, Logger, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
@@ -38,6 +39,114 @@ const transport = SessionModelTransport.Service.of({
   bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
   close: () => Effect.void,
   closeAll: Effect.void,
+})
+
+describe("SessionModelRequest HTTP diagnostics", () => {
+  for (const outcome of ["request", "read", "complete", "release"] as const) {
+    it.effect(`observes ${outcome} without exposing contents or changing the request`, () => {
+      const output = new Array<ReturnType<typeof Logger.formatStructured.log>>()
+      const logger = Logger.map(Logger.formatStructured, (entry) => void output.push(entry))
+      return Effect.gen(function* () {
+        const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+        const input = { session, agent: Agent.ID.make("build"), model, system: [], messages: [] }
+        const ordinary = yield* requests.primary(input)
+        expect(ordinary.options.http).toBeUndefined()
+        const prepared = yield* requests.primary({ ...input, model: { ...model, fetchVerbose: true } })
+        expect(prepared.request).toEqual(ordinary.request)
+        const http = prepared.options.http
+        if (!http) throw new Error("Enabled HTTP diagnostics are missing")
+        const sent = HttpClientRequest.post(
+          "https://URL_USER_SECRET:URL_PASSWORD_SECRET@example.test/PATH_SECRET?key=QUERY_SECRET",
+        ).pipe(
+          HttpClientRequest.setHeader("authorization", "Bearer AUTH_SECRET"),
+          HttpClientRequest.setHeader("cookie", "COOKIE_SECRET"),
+          HttpClientRequest.bodyText("PROMPT_SECRET"),
+        )
+        const failure = Object.assign(new Error("ERROR_MESSAGE_SECRET"), { code: "ECONNRESET" })
+        const bytes = new TextEncoder().encode("RESPONSE_SECRET")
+        let calls = 0
+        let reads = 0
+        let cancelled = false
+        const response = yield* http(sent, (request) => {
+          expect(request).toBe(sent)
+          calls++
+          if (outcome === "request") return Effect.fail(failure)
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                new ReadableStream<Uint8Array>(
+                  {
+                    pull(controller) {
+                      reads++
+                      if (reads === 1) return controller.enqueue(bytes)
+                      if (outcome === "read") return controller.error(failure)
+                      if (outcome === "release") return
+                      controller.close()
+                    },
+                    cancel() {
+                      cancelled = true
+                    },
+                  },
+                  { highWaterMark: 0 },
+                ),
+                {
+                  headers: {
+                    "x-request-id": "request-fixture",
+                    "set-cookie": "RESPONSE_COOKIE_SECRET",
+                    "x-custom-secret": "RESPONSE_HEADER_SECRET",
+                  },
+                },
+              ),
+            ),
+          ).pipe(Effect.tap(() => TestClock.adjust(30)))
+        }).pipe(Effect.exit)
+        expect(calls).toBe(1)
+        expect(reads).toBe(0)
+        if (outcome === "request") expect(Exit.isFailure(response)).toBe(true)
+        if (Exit.isSuccess(response)) {
+          yield* TestClock.adjust(70)
+          const stream = outcome === "release" ? response.value.stream.pipe(Stream.take(1)) : response.value.stream
+          const consumed = yield* stream.pipe(Stream.runCollect, Effect.exit)
+          expect(Exit.isFailure(consumed)).toBe(outcome === "read")
+          if (Exit.isSuccess(consumed)) expect(consumed.value).toEqual([bytes])
+          if (outcome === "release") {
+            expect(reads).toBe(1)
+            expect(cancelled).toBe(true)
+          }
+        }
+        const events = output.flatMap((entry) =>
+          Array.isArray(entry.message) && entry.message[0] === "llm.http" ? [entry.message[1]] : [],
+        )
+        expect(events).toHaveLength(outcome === "request" ? 2 : 4)
+        expect(events[0]).toMatchObject({
+          event: "start",
+          sessionID: session.id,
+          providerID: model.ref.providerID,
+          modelID: "gpt-5.5",
+          kind: "primary",
+          origin: "https://example.test",
+          method: "POST",
+        })
+        if (outcome !== "request") {
+          expect(events[1]).toMatchObject({ event: "headers", status: 200, headerMs: 30 })
+          expect(events[2]).toMatchObject({ event: "first_byte", firstByteMs: 100 })
+        }
+        expect(events.at(-1)).toMatchObject({
+          event: "end",
+          phase: outcome === "request" ? "request" : "read",
+          bytes: outcome === "request" ? 0 : bytes.byteLength,
+          chunks: outcome === "request" ? 0 : 1,
+        })
+        if (outcome === "request" || outcome === "read")
+          expect(events.at(-1)).toMatchObject({ outcome: "error", code: "ECONNRESET" })
+        if (outcome === "complete") expect(events.at(-1)).toMatchObject({ outcome: "complete" })
+        if (outcome === "release") expect(events.at(-1)).not.toMatchObject({ outcome: "complete" })
+        expect(JSON.stringify(events)).not.toContain("SECRET")
+        if (outcome !== "request") expect(JSON.stringify(events)).toContain("request-fixture")
+      }).pipe(Effect.provideService(SessionModelTransport.Service, transport), Effect.provide(Logger.layer([logger])))
+    })
+  }
 })
 
 describe("SessionModelRequest HTTP hooks", () => {

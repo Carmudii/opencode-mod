@@ -174,6 +174,10 @@ uses a selector as `title` and its localized annotation label as `subtitle`; a c
 These display fields do not change `subject`. Both survive draft storage, sent-message metadata and restoration.
 Only the process-bound `live` reference is dropped when a stored draft or sent message is restored.
 
+Use `screen.composer.notes(ctx.id)` to react to the notes your plugin has attached to the current draft.
+Pass the returned `commentID` to `screen.composer.update` or `detach`. Undoing a queued send restores its notes
+with fresh chip IDs and their saved links. The list is empty while the draft loads and in child sessions.
+
 ### Quoting selected content
 
 Attach a `type: "quote"` part with a `commentID`, then call `screen.composer.focus(commentID, { anchor })` to open its
@@ -832,6 +836,7 @@ export const builtins = compose({
   wsl: { ...wsl, mainEntry: () => import("./wsl/main") },
   "microsoft-office": microsoftOffice,
   sources,
+  "ios-simulator": simulator,
   goal,
 })
 ```
@@ -857,6 +862,7 @@ export const builtins = compose({
   wsl: { ...wsl, windowEntry: eager(wslRenderer) },
   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+  "ios-simulator": { ...simulator, windowEntry: eager(simulatorRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
 })
 ```

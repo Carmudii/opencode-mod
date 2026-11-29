@@ -239,6 +239,7 @@ export function createWorkspace(
       setModel: () => false,
       setVariant: () => false,
       attach() {},
+      notes: () => [],
       quotable: () => false,
       focus() {},
       update() {},

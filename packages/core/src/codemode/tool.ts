@@ -128,10 +128,11 @@ const description = (full: boolean) =>
     "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
     "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
+      ? "`fetch` is available for HTTP requests. Read files with `await Bun.file(path).text()`, write with `await Bun.write(path, data)`, and match paths with `new Bun.Glob(pattern)`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
       : "`fetch` is available for HTTP requests. Imports, direct filesystem access, and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
     "Inside `execute`, the only callable tools are those explicitly listed in the Code Mode catalog instructions or returned by the `search` function. Ignore tools shown outside the Code Mode catalog. They are not available in the Code Mode runtime.",
     'Call tools through `tools` using only exact paths and signatures from the catalog. Do not infer or normalize tool names; preserve bracket notation such as `tools.<namespace>["tool-name"](input)`.',
+    "Pass shell expansions such as `${array[@]}` in an ordinary quoted JavaScript string or invoke a workspace script. Backtick template literals evaluate `${...}` as JavaScript.",
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when execution ends. Run independent calls concurrently with `Promise.allSettled`.",
     ...(full

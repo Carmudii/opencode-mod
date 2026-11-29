@@ -64,6 +64,13 @@ function play(state: ReviewDetailState, ...events: ReviewDetailEvent[]) {
 }
 
 describe("transitionReviewDetail", () => {
+  test("a root-level file asks for its full patch before falling back to bounded context", () => {
+    const target: ReviewDetailTarget = { ...nested, file: "big.ts", scoped: nested.root }
+    const result = play(INITIAL_REVIEW_DETAIL_STATE, needed(target))
+
+    expect(result.effects).toEqual([{ type: "fetch", target, stage: "scoped", attempt: 1, delayMs: 0 }])
+  })
+
   // A retry used to read the routed session when it ran, so a switch during its backoff cached session B's patch
   // under session A for good.
   test("a session switch during a retry's backoff withdraws it, and its late answer never reaches the next session", () => {
@@ -153,6 +160,37 @@ describe("transitionReviewDetail", () => {
     expect(cached.effects).toEqual([])
     expect(reviewDetailView(cached.state, turnA)).toEqual({ status: "ready", diff: patch(turnA) })
     expect(transitionReviewDetail(cached.state, needed(turnA, false)).state).toBe(cached.state)
+  })
+
+  test("a refreshed patch keeps only the same file's previous content until its latest request settles", () => {
+    const loaded = play(INITIAL_REVIEW_DETAIL_STATE, needed(nested, true, patch(nested)))
+    const next = { ...nested, additions: nested.additions + 1, version: 2 }
+    expect(reviewDetailView(loaded.state, next)).toEqual({ status: "ready", diff: patch(nested) })
+    const refreshing = play(loaded.state, needed(next), failed(1))
+    expect(reviewDetailView(refreshing.state, next)).toEqual({ status: "ready", diff: patch(nested) })
+
+    for (const other of [
+      { ...next, file: "other.ts" },
+      { ...next, serverID: "remote" },
+      { ...next, root: "C:/other" },
+      { ...next, mode: "branch" as const },
+      { ...next, branch: "other" },
+    ]) {
+      expect(reviewDetailView(refreshing.state, other)).toEqual({ status: "loading" })
+      expect(reviewDetailView(play(refreshing.state, needed(other)).state, other)).toEqual({ status: "loading" })
+    }
+
+    const latest = { ...next, version: 3 }
+
+    const superseded = play(refreshing.state, needed(latest), {
+      type: "fetch.succeeded",
+      attempt: 2,
+      diff: patch(next),
+    })
+
+    expect(reviewDetailView(superseded.state, latest)).toEqual({ status: "ready", diff: patch(nested) })
+    const done = play(superseded.state, { type: "fetch.succeeded", attempt: 3, diff: patch(latest) })
+    expect(reviewDetailView(done.state, latest)).toEqual({ status: "ready", diff: patch(latest) })
   })
 
   test("leaving the file or closing the panel withdraws the request and drops its answer", () => {

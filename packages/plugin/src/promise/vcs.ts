@@ -18,8 +18,11 @@ export interface VcsBranchesInput extends VcsScope {
 export interface VcsDiffInput extends VcsScope {
   readonly mode: Vcs.Mode
   readonly base?: string
+  /** Exact repository-relative file path, independent of the requested directory. */
+  readonly path?: string
   readonly context: number
   readonly maxOutputBytes: number
+  readonly untracked?: Vcs.Untracked
 }
 
 export interface VcsDefinition {

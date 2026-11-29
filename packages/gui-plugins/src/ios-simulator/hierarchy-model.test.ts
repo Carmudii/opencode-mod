@@ -1,0 +1,57 @@
+import { expect, test } from "bun:test"
+import { hierarchy, focusedHierarchy, visibleNodes } from "./hierarchy-model"
+
+const row = (path: number[], label = "", identifier = "", role = "") => ({
+  path,
+  label,
+  identifier,
+  role,
+  x: 0,
+  y: 0,
+  width: 40,
+  height: 20,
+})
+
+test("focused Demo tree folds wrappers, groups shared identifiers and preserves each raw path", () => {
+  const raw = hierarchy([
+    row([0], "Demo"),
+    row([0, 0, 0], "Badge", "demo.badge"),
+    row([0, 0, 0, 0], "Badge"),
+    row([0, 0, 1], "", "demo.title"),
+    row([0, 0, 2], "SwiftUI review", "demo.title"),
+    row([0, 0, 3], "Badge", "other.badge", "Button"),
+  ])
+
+  const focused = focusedHierarchy(raw)
+  expect(focused.roots.map((n) => n.label)).toEqual(["Demo"])
+  const [badge, group, other] = focused.roots[0].children
+  expect(badge.children).toHaveLength(0)
+  expect(group.children.map((n) => n.index)).toEqual([3, 4])
+  expect(group.children.map((n) => n.key)).toEqual(["root/0/0/1", "root/0/0/2"])
+  expect(other.index).toBe(5)
+  expect(raw.nodes.get("root/0/0/0/0")?.index).toBe(2)
+  expect(visibleNodes(raw, new Set(), "Badge").some((r) => r.node.index === 2)).toBe(true)
+})
+
+test("reverse selection restores a folded echo without merging two actionable siblings", () => {
+  const raw = hierarchy([
+    row([0], "Review", "review"),
+    row([0, 0], "Review"),
+    row([1], "Save", "same", "Button"),
+    row([2], "Save", "same", "Button"),
+  ])
+
+  const view = focusedHierarchy(raw, 1)
+  expect(view.nodes.get("root/0/0")?.index).toBe(1)
+  expect(view.roots.map((n) => n.index)).toEqual([0, 2, 3])
+  expect(view.roots.slice(1).map((n) => n.occurrence)).toEqual([1, 2])
+  expect(visibleNodes(raw, new Set(), "root/0/0").at(-1)?.node.index).toBe(1)
+})
+
+test("unidentified neighboring branch retains a neutral disclosure and all its raw targets", () => {
+  const tree = focusedHierarchy(hierarchy([row([0], "Demo"), row([1, 0, 0], "Cellular"), row([1, 0, 1], "Battery")]))
+  const branch = tree.roots[1]
+  expect(branch.kind).toBe("branch")
+  expect(branch.children.map((n) => n.index)).toEqual([1, 2])
+  expect(visibleNodes(tree, new Set(), "").length).toBe(2)
+})

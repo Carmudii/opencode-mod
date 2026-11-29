@@ -39,6 +39,7 @@ const Query = Schema.Struct({
   query: Schema.optional(Schema.String),
   type: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),
+  "experimental.folder": Schema.optional(Schema.String),
   context: Schema.optional(Schema.String),
 })
 
@@ -108,6 +109,7 @@ const PersistentPtyUpdate = Schema.Struct({
 })
 
 const Group = HttpApiGroup.make("mock")
+  .add(HttpApiEndpoint.get("iosReviewList", "/api/experimental/ios-review", { query: { sessionID: Schema.String }, success: Json }))
   .add(HttpApiEndpoint.get("info", "/api/info", { success: Json }))
   .add(
     HttpApiEndpoint.get("event", "/api/event", {

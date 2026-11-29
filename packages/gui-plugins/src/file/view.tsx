@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, on, onCleanup, Switch, untrack } from "solid-js"
+import { createMemo, createSignal, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { FileSearchHandle } from "@opencode/session-ui/file"
@@ -7,6 +7,8 @@ import { previewSelectedLines } from "@opencode/session-ui/pierre/selection-brid
 import { createLineCommentControllerV2 } from "@opencode/session-ui/v2/line-comment-annotations-v2"
 import { sampledChecksum } from "@opencode/util/encode"
 import { LineCommentOverflowIcon } from "@opencode/ui/line-comment"
+import { Button } from "@opencode/ui/button"
+import { SimulatorSourceSelection } from "../ios-simulator/contract"
 import { Menu } from "@opencode/ui/menu"
 import { createKeyed, usePlugin, type LineRange, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
 import ArtifactView from "./artifact-view"
@@ -239,6 +241,14 @@ function createScrollSync(input: {
 export function SessionFileView(props: { session: MountedSession; screen: SessionScreen; id: string }) {
   const ctx = usePlugin()
   const mac = /(Mac|iPhone|iPad)/.test(navigator.platform)
+  const selectionAction = ctx.use(SimulatorSourceSelection)
+
+  const selectionTool = () => {
+    const provider = selectionAction()
+
+    return provider.status === "active" ? provider.value : undefined
+  }
+
   const layout = ctx.layout
   const shared = useShared()
   const fileComponent = useFileComponent()
@@ -498,6 +508,27 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
 
   const renderFile = () => (
     <div class="relative overflow-hidden pb-40">
+      <Show when={selectedLines() && selectionTool()}>
+        <Button
+          size="small"
+          onClick={() => {
+            const provider = selectionAction()
+            const lines = selectedLines()
+
+            if (!lines || provider.status !== "active") return
+            void provider.value
+              .run(props.session, {
+                file: path(),
+                startLine: Math.min(lines.start, lines.end),
+                endLine: Math.max(lines.start, lines.end),
+                contents: contents(),
+              })
+              .catch((cause) => ctx.toast.show({ variant: "error", title: String(cause) }))
+          }}
+        >
+          {selectionTool()?.title}
+        </Button>
+      </Show>
       <Dynamic
         component={fileComponent}
         mode="text"

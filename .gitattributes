@@ -28,3 +28,6 @@ packages/core/src/plugin/skill/opencode/** text eol=lf
 packages/httpapi-codegen/test/generated/*.ts text eol=lf
 # The site tests compare source text and humans.txt byte for byte, so Windows checkouts keep LF.
 services/site/** text=auto eol=lf
+# The native inspector acceptance app and its Xcode project generator are checkout-only fixtures.
+packages/core/test/fixture/ios-inspector export-ignore
+packages/core/test/fixture/ios-project.py export-ignore

@@ -35,7 +35,7 @@ import {
 } from "@opencode/ai/effect"
 import { Auth, Endpoint, ProviderShared, RequestExecutor, type AnyRoute, type HttpMiddleware } from "@opencode/ai/route"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Pull, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
@@ -226,12 +226,52 @@ function throughMiddleware(
       )
       const stream = [204, 205, 304].includes(response.status)
         ? null
-        : yield* Stream.toReadableStreamEffect(response.stream)
+        : yield* readableResponse(response.stream, store.context)
       return new Response(stream, { status: response.status, headers: response.headers })
     }),
     { signal: init.signal ?? undefined },
   )
 }
+
+// The default Effect/Web Stream bridge reads ahead in start(). Fetch middleware
+// must acquire cleanup now but pull bytes only when the SDK requests them.
+const readableResponse = Effect.fn(function* <E>(
+  source: Stream.Stream<Uint8Array, E>,
+  context: Context.Context<never>,
+) {
+  const scope = yield* Scope.make()
+  const pull = yield* Stream.toPull(source).pipe(Scope.provide(scope))
+  const runPromise = Effect.runPromiseWith(context)
+  const runFork = Effect.runForkWith(context)
+  let interrupt = Effect.void
+  let closing: Promise<void> | undefined
+  const close = (exit: Exit.Exit<unknown, unknown>) =>
+    (closing ??= runPromise(Effect.andThen(interrupt, Scope.close(scope, exit))))
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (closing) return
+        const fiber = runFork(pull)
+        interrupt = Fiber.interrupt(fiber)
+        const exit = await runPromise(Fiber.await(fiber))
+        if (closing) return
+        if (Exit.isSuccess(exit)) {
+          for (const chunk of exit.value) controller.enqueue(chunk)
+          return
+        }
+        if (Pull.isDoneCause(exit.cause)) {
+          await close(Exit.void)
+          controller.close()
+          return
+        }
+        await close(exit)
+        controller.error(Cause.squash(exit.cause))
+      },
+      cancel: () => close(Exit.void),
+    },
+    { highWaterMark: 0 },
+  )
+})
 
 const HEADER_TIMEOUT_MESSAGE = "Response headers timed out"
 
@@ -716,10 +756,16 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
     Stream.make(LLMEvent.stepStart({ index: state.step })),
     Stream.unwrap(
       Effect.gen(function* () {
+        // The request owns its signal through body consumption, not only until doStream returns headers.
+        const controller = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => controller.abort()),
+        )
+        const request = { ...options, abortSignal: controller.signal }
         const context = yield* Effect.context<never>()
         return yield* Effect.tryPromise({
           try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+            http ? httpMiddleware.run({ http, context }, () => language.doStream(request)) : language.doStream(request),
           catch: (error) => llmError(error, "request"),
         })
       }).pipe(

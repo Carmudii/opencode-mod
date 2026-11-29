@@ -1,0 +1,28 @@
+name: Packaging
+packages:
+  OpenCodeInspector:
+    path: Vendor/ios-inspector
+targets:
+  Packaging:
+    type: application
+    platform: iOS
+    deploymentTarget: '16.0'
+    sources: [App]
+    dependencies:
+      - package: OpenCodeInspector
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.opencode.PackagingFixture
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+    postBuildScripts:
+      - name: Package evidence
+        basedOnDependencyAnalysis: false
+        script: /bin/bash "$SCRIPT_INPUT_FILE_0"
+        inputFiles:
+          - $(SRCROOT)/Vendor/ios-inspector/Tools/package_xcode.sh
+          - $(SRCROOT)/Vendor/ios-inspector/Tools/package_evidence.py
+          - $(SRCROOT)/App/App.swift
+          - $(SRCROOT)/App/Label.swift
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/InspectorEvidence.json

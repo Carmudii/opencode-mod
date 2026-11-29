@@ -355,6 +355,7 @@ function Children(props: GroupProps & { nodes: readonly SessionNode[]; mode: "no
 }
 
 function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"] }) {
+  const initial = props.entry.type === "part" ? use().initialText?.(props.entry.ref) : undefined
   const theme = useTheme()
   const message = createMemo(() => {
     if (props.entry.type !== "part") return
@@ -381,7 +382,7 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
           borderColor={theme.decrease(theme.background.raised.base)}
           paddingLeft={1}
         >
-          <ReasoningBody content={content()} streaming={streaming()} sourceStreaming={streaming()} />
+          <ReasoningBody initial={initial} content={content()} streaming={streaming()} sourceStreaming={streaming()} />
         </box>
       </EntryAnchor>
     </Show>

@@ -2115,7 +2115,7 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   const workspace = await openSession(page, {
     name: "ReviewFolderFailure",
     vcsDiff: (input) =>
-      input.directory.endsWith("/untracked")
+      input.folder === "untracked"
         ? [fileDiff("untracked/notes.ts", { status: "added" })]
         : [fileDiff("src/alpha.ts"), fileDiff("untracked/", { status: "added" })],
   })
@@ -2123,9 +2123,10 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   const listing = { failing: true, failures: 0 }
 
   await page.route(/\/api\/vcs\/diff\?/, (route) => {
-    const directory = new URL(route.request().url()).searchParams.get("location[directory]")
+    const query = new URL(route.request().url()).searchParams
 
-    if (!listing.failing || directory !== `${workspace.directory}/untracked`) return route.fallback()
+    if (!listing.failing || query.get("experimental.folder") !== "untracked") return route.fallback()
+    expect(query.get("location[directory]")).toBe(workspace.directory)
     listing.failures += 1
 
     return route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, json: {} })
@@ -2394,4 +2395,60 @@ async function expectHeaderClearOfToggle(page: Page, toggle: Locator) {
         .session-review-v2-tabs-bar [data-slot="session-review-panel-toggle"] * { visibility: visible !important; }`,
     }),
   )
+}
+
+for (const source of ["listed", "loaded"] as const) {
+  test(`review keeps the comment caret while workspace changes refresh its diff (${source})`, async ({ page }) => {
+    const root = "C:/OpenCode/ReviewCommentFocus"
+    const file = "src/example.ts"
+    const current = { text: "export const value = 'first'" }
+
+    const workspace = await openSession(page, {
+      name: "ReviewCommentFocus",
+      seed: {
+        panes: { ses_reviewcommentfocus: { review: true } },
+        storage: reviewTabs(root, "ses_reviewcommentfocus"),
+      },
+      vcsDiff: ({ path }) => [
+        {
+          ...fileDiff(file),
+          patch:
+            source === "listed" || path === file
+              ? `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const value = 'before'\n+${current.text}\n`
+              : "",
+        },
+      ],
+    })
+
+    const panel = page.locator("#review-panel")
+    const code = panel.locator('diffs-container [data-line-type="change-addition"][data-line]')
+    await expect(code).toHaveText(current.text)
+    await code.hover()
+    await panel.getByRole("button", { name: "Comment", exact: true }).click()
+    const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+    const comment = editor.getByRole("textbox")
+    await expect(comment).toBeFocused()
+    await page.keyboard.type("Please check")
+    await expect(comment).toHaveValue("Please check")
+    await page.keyboard.press("ArrowLeft")
+
+    current.text = "export const value = 'second'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(comment).toBeFocused()
+    await page.keyboard.type(" this")
+    await expect(comment).toHaveValue("Please chec thisk")
+    await expect(workspace.editor).toHaveText("")
+    await page.screenshot({ path: test.info().outputPath("review-comment-focus.png"), animations: "disabled" })
+
+    // A later refresh must not take focus back when the user chooses the chat composer.
+    await workspace.editor.fill("Chat draft")
+    current.text = "export const value = 'third'"
+    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await expect(code).toHaveText(current.text)
+    await expect(workspace.editor).toBeFocused()
+    await page.keyboard.type(" stays here")
+    await expect(workspace.editor).toHaveText("Chat draft stays here")
+    await expect(comment).toHaveValue("Please chec thisk")
+  })
 }

@@ -48,6 +48,7 @@ export function createSessionRows(
   sessionID: Accessor<string>,
   onSynced?: (sessionID: string) => void,
   beforePublish?: () => void,
+  onLiveText?: (ref: PartRef) => void,
 ) {
   const data = useData()
   const client = useClient()
@@ -206,6 +207,7 @@ export function createSessionRows(
     setRows(
       produce((draft) => {
         if (!hasPart(draft, ref)) {
+          if (part.type === "text" || part.type === "reasoning") onLiveText?.(ref)
           append(draft, ref, part, queuedStart(draft), verbosity())
           return
         }

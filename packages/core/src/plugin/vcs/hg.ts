@@ -55,7 +55,11 @@ export const Plugin = define({
         info: () => adapter.info(),
         branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
         status: () => adapter.status(),
-        diff: (input) => adapter.diff(input.mode, { context: input.context, base: input.base }),
+        diff: (input) =>
+          (input.directory === location.directory
+            ? adapter
+            : make(processes, fs, { directory: input.directory, worktree: location.project.directory })
+          ).diff(input.mode, { context: input.context, base: input.base, path: input.path }),
       })
     })
   }),
@@ -94,13 +98,16 @@ function make(
   })
 
   const diffAgainst = Effect.fnUntraced(function* (rev: string | undefined, options?: DiffOptions) {
+    const selected = options?.path === undefined ? scope : `path:${options.path}`
     const [items, batch] = yield* Effect.all(
-      [hg.status(rev, scope), hg.diff(rev, scope, { context: options?.context ?? PATCH_CONTEXT_LINES })],
+      [hg.status(rev, selected), hg.diff(rev, selected, { context: options?.context ?? PATCH_CONTEXT_LINES })],
       { concurrency: 2 },
     )
     const chunks = chunksByFile(batch, () => undefined)
     const list: FileDiff.Info[] = []
-    for (const item of items.toSorted((a, b) => a.file.localeCompare(b.file))) {
+    for (const item of items
+      .filter((item) => options?.path === undefined || item.file === options.path)
+      .toSorted((a, b) => a.file.localeCompare(b.file))) {
       const patch = yield* patchFor(item, rev, chunks.get(item.file))
       const counts = countPatch(patch)
       list.push({

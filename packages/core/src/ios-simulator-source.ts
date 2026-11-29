@@ -1,0 +1,660 @@
+import { setTimeout as delay } from "node:timers/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
+import { constants } from "node:fs"
+import { open, opendir, realpath, stat } from "node:fs/promises"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { promisify } from "node:util"
+import { Effect, Schema } from "effect"
+import { IosSimulator } from "@opencode/schema/ios-simulator"
+import { swiftDeclaration } from "./ios-source-symbols.js"
+import { selectDevice, SimulatorError } from "./ios-simulator.js"
+
+const run = promisify(execFile)
+const limit = 8 * 1024 * 1024
+
+// The app controls its container contents and exported paths. Verify the open
+// descriptor against the canonical in-scope pathname before reading any bytes.
+export async function scopedBytes(root: string, path: string, maxBytes = limit) {
+  const canonical = await realpath(path)
+  if (!canonical.startsWith(root + sep)) throw new Error("Inspector file is outside its permitted directory")
+  const handle = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const file = await handle.stat()
+    if (!file.isFile() || file.nlink !== 1 || file.size > maxBytes)
+      throw new Error("Inspector requires a bounded regular file")
+    const current = await realpath(path)
+    const check = await stat(current)
+    if (current !== canonical || check.ino !== file.ino || check.dev !== file.dev)
+      throw new Error("Inspector file changed")
+    const bytes = Buffer.alloc(file.size + 1)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (offset !== file.size) throw new Error("Inspector file changed")
+    return bytes.subarray(0, offset)
+  } finally {
+    await handle.close()
+  }
+}
+
+async function relocatedFile(root: string, exported: string) {
+  const queue = [root]
+  const parts = exported.split("/").reverse()
+  let best = 0
+  let found: string | undefined
+  let count = 0
+  while (queue.length) {
+    const directory = queue.pop()!
+    if ((await realpath(directory)) !== directory) continue
+    for await (const entry of await opendir(directory)) {
+      if (++count > 50000) return
+      if (entry.name.startsWith(".") || ["build", "DerivedData", "node_modules", "Pods"].includes(entry.name)) continue
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) queue.push(path)
+      if (entry.isFile() && entry.name === parts[0]) {
+        const local = relative(root, path).split(sep).reverse()
+        let score = 0
+        while (score < local.length && local[score] === parts[score]) score++
+        if (score === best) found = undefined
+        if (score > best) {
+          best = score
+          found = path
+        }
+      }
+    }
+  }
+  return found
+}
+
+export class TrackedRangeError extends Error {}
+
+export async function mapRuntimeExport(
+  directory: string,
+  bundleId: string,
+  identifier: string | typeof IosSimulator.SourceTargetsInput.Type,
+  raw: unknown,
+  manifestRaw?: unknown,
+  signal?: AbortSignal,
+  peerIdentifier?: string,
+): Promise<typeof IosSimulator.SourceMapOutput.Type> {
+  const data = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(raw)
+  if (data.bundleId !== bundleId) throw new Error("Inspector export belongs to another bundle")
+  const root = await realpath(directory)
+  if (root === sep) throw new Error("Select a project directory")
+  const buildId = data.build?.id ?? data.buildId
+  const manifest =
+    manifestRaw === undefined ? undefined : Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(manifestRaw)
+  const buildGitRevision = manifest && manifest.build.id === buildId ? manifest.build.gitRevision : undefined
+  const signedSites = new Set(
+    manifest && manifest.build.id === buildId ? manifest.entries.map((site) => siteKey(site)) : [],
+  )
+  const edges = new Map(
+    data.nodes.flatMap((node) => (node.layoutConstraints ?? []).map((edge) => [edge.id, edge] as const)),
+  )
+  const instances = new Map<string, number>()
+  for (const node of data.nodes)
+    if (node.instanceId) instances.set(node.instanceId, (instances.get(node.instanceId) ?? 0) + 1)
+  type Rect = (typeof data.nodes)[number]["frame"]
+  const peer = peerIdentifier === undefined ? undefined : { identifier: peerIdentifier, frames: [] as Rect[] }
+  type Direction = "ltr" | "rtl"
+  const frames = new Map<string, { frame: Rect; direction?: Direction } | undefined>()
+  function addFrame(id: string, frame: Rect | undefined, direction?: Direction) {
+    // A repeated ID cannot identify one coordinate space unambiguously.
+    frames.set(id, frames.has(id) || !frame ? undefined : { frame, direction })
+  }
+  for (const item of data.nodes) {
+    if (
+      peer &&
+      peer.frames.length < 2 &&
+      (item.identifier === peer.identifier || item.source?.identifier === peer.identifier)
+    )
+      peer.frames.push(item.frame)
+    const measured = item.properties?.layoutDirection
+    const direction = measured === "ltr" || measured === "rtl" ? measured : undefined
+    if (item.instanceId) addFrame(item.instanceId, item.frame, direction)
+    for (const guide of item.layoutGuides ?? []) addFrame(guide.id, guide.screenFrame, direction)
+  }
+  const files = new Map<string, Promise<SourceFile | undefined>>()
+  const findFile = (file: string) => {
+    const cached = files.get(file)
+    if (cached) return cached
+    const result = sourceFile(root, file)
+    files.set(file, result)
+    return result
+  }
+  const repositories = new Map<string, ReturnType<typeof repositoryAt>>()
+  const matches = []
+  let trackedHash: string | undefined
+  if (typeof identifier !== "string") {
+    if (isAbsolute(identifier.file) || identifier.file.split("/").some((p) => !p || p.startsWith(".")))
+      throw new TrackedRangeError("Select a project-relative Swift file")
+    const current = await findFile(identifier.file)
+    if (!current || !current.direct || current.file !== identifier.file)
+      throw new TrackedRangeError("Tracked source file is unavailable")
+    trackedHash = current.hash
+    if (identifier.sha256 && current.hash !== identifier.sha256)
+      throw new TrackedRangeError("Tracked source file has changed")
+    if (
+      identifier.endLine < identifier.startLine ||
+      identifier.endLine > current.lines.length ||
+      (identifier.startColumn ?? 1) > current.lines[identifier.startLine - 1].length + 1 ||
+      (identifier.endColumn ?? 1) > current.lines[identifier.endLine - 1].length + 1 ||
+      (identifier.startLine === identifier.endLine &&
+        identifier.startColumn !== undefined &&
+        identifier.endColumn !== undefined &&
+        identifier.endColumn < identifier.startColumn)
+    )
+      throw new TrackedRangeError("Invalid tracked source range")
+  }
+  for (const node of data.nodes) {
+    if (typeof identifier === "string" && node.identifier !== identifier && node.source?.identifier !== identifier)
+      continue
+    const { path, className, frame, constraints } = node
+    const bindings = node.bindings ?? node.registrations?.map(({ line, ...rest }) => ({ ...rest, startLine: line }))
+    const verified = []
+    for (const { file, ...binding } of bindings ?? []) {
+      if (typeof identifier !== "string" && basename(file) !== basename(identifier.file)) continue
+      const eligible =
+        buildId &&
+        binding.buildId === buildId &&
+        signedSites.has(siteKey({ file, ...binding })) &&
+        (binding.kind !== "constraint" || (!!binding.targetId && edges.has(binding.targetId))) &&
+        node.instanceId &&
+        binding.instanceId === node.instanceId &&
+        instances.get(node.instanceId) === 1
+      const currentFile = eligible ? await findFile(file) : undefined
+      const verifiedRange = verifyBinding(currentFile, binding)
+      if (
+        typeof identifier !== "string" &&
+        (!verifiedRange ||
+          verifiedRange.file !== identifier.file ||
+          verifiedRange.sha256 !== trackedHash ||
+          verifiedRange.endLine < identifier.startLine ||
+          verifiedRange.startLine > identifier.endLine ||
+          (verifiedRange.endLine === identifier.startLine &&
+            identifier.startColumn !== undefined &&
+            verifiedRange.endColumn <= identifier.startColumn) ||
+          (verifiedRange.startLine === identifier.endLine &&
+            identifier.endColumn !== undefined &&
+            !(identifier.startLine === identifier.endLine && identifier.startColumn === identifier.endColumn) &&
+            verifiedRange.startColumn >= identifier.endColumn))
+      )
+        continue
+      let source
+      if (verifiedRange && currentFile) {
+        signal?.throwIfAborted()
+        const fileIdModule = /^([A-Za-z_][A-Za-z_0-9]*)\/[^/]+\.swift$/.exec(file)?.[1]
+        const workspaceAbsolutePath = join(root, verifiedRange.file)
+        const parent = dirname(workspaceAbsolutePath)
+        const repo = repositories.get(parent) ?? repositoryAt(parent)
+        repositories.set(parent, repo)
+        const [revision, declaration] = await Promise.all([
+          repo,
+          swiftDeclaration(currentFile, verifiedRange.startLine, verifiedRange.endLine, signal),
+        ])
+        signal?.throwIfAborted()
+        source = {
+          ...verifiedRange,
+          ...declaration,
+          ...(fileIdModule && { fileIdModule }),
+          workspaceAbsolutePath,
+          ...(revision && {
+            gitHead: revision.head,
+            repositoryPath: revision.prefix + basename(workspaceAbsolutePath),
+          }),
+          ...(buildGitRevision && { buildGitRevision }),
+          origin: { startLine: binding.startLine, endLine: binding.endLine, sha256: binding.fileSHA256 },
+        }
+      }
+      const { evidence, ...summary } = binding
+      verified.push({
+        ...summary,
+        verification: source?.confidence ?? ("unverified" as const),
+        ...(source && { source, evidence }),
+      })
+    }
+    if (typeof identifier !== "string" && !verified.length) continue
+    const details = new Map((node.layoutConstraints ?? []).map((edge) => [edge.id, edge]))
+    for (const binding of bindings ?? []) {
+      const edge = binding.targetId && edges.get(binding.targetId)
+      if (edge) details.set(edge.id, edge)
+    }
+    const related = new Map<string, Rect>()
+    const directions = new Map<string, Direction>()
+    for (const edge of details.values()) {
+      for (const id of [edge.firstItem, edge.secondItem]) {
+        const frame = id && frames.get(id)
+        if (!id || !frame) continue
+        related.set(id, frame.frame)
+        if (frame.direction) directions.set(id, frame.direction)
+      }
+    }
+    const properties = {
+      ...node.properties,
+      ...((node.properties?.layoutDirection === "ltr" || node.properties?.layoutDirection === "rtl") && {
+        uiLayoutDirection: node.properties.layoutDirection,
+      }),
+      ...(node.appearance && { alpha: node.appearance.alpha, isHidden: node.appearance.isHidden }),
+      ...(node.appearance?.backgroundColor &&
+        Object.fromEntries(
+          Object.entries(node.appearance.backgroundColor).map(([k, v]) => ["backgroundColor." + k, v]),
+        )),
+    }
+    const match = {
+      identifier: node.identifier || node.source?.identifier,
+      ...((node.layoutConstraints || details.size) && { constraintDetails: [...details.values()] }),
+      ...(directions.size > 0 && { relatedDirections: Object.fromEntries(directions) }),
+      ...(related.size > 0 && { relatedFrames: Object.fromEntries(related) }),
+      ...(node.safeAreaFrame && { safeAreaFrame: node.safeAreaFrame }),
+      ...(node.geometry && { geometry: node.geometry }),
+      ...(node.layoutGuides && { layoutGuides: node.layoutGuides }),
+      ...(node.appearance && { appearance: node.appearance }),
+      ...(Object.keys(properties).length > 0 && { properties }),
+      path,
+      className,
+      frame,
+      constraints,
+      ...(node.instanceId && { instanceId: node.instanceId }),
+      ...(bindings && { bindings: verified }),
+    }
+    const anchor = node.source
+    if (!anchor || anchor.identifier !== identifier) {
+      matches.push(match)
+      continue
+    }
+    const source = resolveAnchor(await findFile(anchor.file), anchor)
+    matches.push(source ? { ...match, source } : match)
+  }
+  return {
+    ...(peer && { peer }),
+    capturedAt: data.capturedAt,
+    ...(data.refresh && { runtimeSessionId: data.refresh.sessionId }),
+    ...(data.previewEnabled !== undefined && { previewEnabled: data.previewEnabled }),
+    ...(data.previewActive !== undefined && { previewActive: data.previewActive }),
+    ...(data.screen && { screen: data.screen }),
+    matches,
+    ...(buildId && { build: { id: buildId, ...(buildGitRevision && { gitRevision: buildGitRevision }) } }),
+  }
+}
+
+async function repositoryAt(directory: string) {
+  try {
+    // Observe the repository containing this source, independent of the server's own Git environment.
+    const { stdout } = await run("git", ["-C", directory, "rev-parse", "--show-prefix", "HEAD"], {
+      env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: 3000,
+      maxBuffer: 65536,
+    })
+    const result = /^([^\n]*)\n([0-9a-f]{40}|[0-9a-f]{64})\n$/.exec(stdout)
+    if (result) return { prefix: result[1], head: result[2] }
+  } catch {
+    // Non-Git workspaces and unborn HEADs still have verifiable file hashes.
+  }
+}
+
+function siteKey(site: (typeof IosSimulator.EvidenceManifest.Type.entries)[number]) {
+  return JSON.stringify([site.file, site.startLine, site.endLine, site.fingerprint, site.fileSHA256, site.evidence])
+}
+type SourceFile = { file: string; direct: boolean; text: string; lines: string[]; hash: string }
+const sha256 = (input: Buffer | string) => createHash("sha256").update(input).digest("hex")
+async function sourceFile(root: string, file: string): Promise<SourceFile | undefined> {
+  if (file.split("/").some((p) => p.startsWith(".")) || !file.endsWith(".swift")) return
+  const original = resolve(root, file)
+  const direct = original.startsWith(root + sep) && (await realpath(original).catch(() => undefined))
+  if (direct && direct !== original) return
+  const candidate = direct || (await relocatedFile(root, file))
+  if (!candidate) return
+  const bytes = await scopedBytes(root, candidate)
+  const text = bytes.toString("utf8").replaceAll("\r\n", "\n")
+  return { file: relative(root, candidate), direct: !!direct, text, lines: text.split("\n"), hash: sha256(bytes) }
+}
+
+type Binding = NonNullable<NonNullable<(typeof IosSimulator.RuntimeExport.Type.nodes)[number]["bindings"]>[number]>
+function verifyBinding(file: SourceFile | undefined, binding: Omit<Binding, "file">) {
+  if (
+    !file ||
+    !binding.evidence.trim() ||
+    !/^[a-f0-9]{64}$/.test(binding.fileSHA256) ||
+    sha256(binding.evidence) !== binding.fingerprint ||
+    binding.startLine < 1 ||
+    binding.endLine < binding.startLine
+  )
+    return
+  const snippet = binding.evidence.split("\n")
+  if (snippet.length !== binding.endLine - binding.startLine + 1) return
+  let line = binding.startLine
+  if (file.hash === binding.fileSHA256) {
+    if (file.lines.slice(line - 1, binding.endLine).join("\n") !== binding.evidence) return
+  } else {
+    const block = "\n" + binding.evidence + "\n"
+    const text = "\n" + file.text + "\n"
+    const at = text.indexOf(block)
+    // Adjacent duplicate blocks share one delimiter.
+    if (at < 0 || text.indexOf(block, at + 1) >= 0) return
+    line = text.slice(0, at + 1).split("\n").length - 1
+  }
+  const confidence = file.direct && file.hash === binding.fileSHA256 ? ("exact" as const) : ("relocated" as const)
+  return {
+    file: file.file,
+    startColumn: 1,
+    endColumn: snippet[snippet.length - 1].length + 1,
+    snippet: binding.evidence,
+    sha256: file.hash,
+    startLine: line,
+    endLine: line + snippet.length - 1,
+    confidence,
+    evidenceKind: "fingerprint" as const,
+  }
+}
+
+function resolveAnchor(file: SourceFile | undefined, anchor: { line: number; identifier: string }) {
+  if (!file || anchor.line < 1) return
+  const { text } = file
+  const literal = JSON.stringify(anchor.identifier)
+  let previousLine = 1
+  let previousOffset = 0
+  const ranges = []
+  for (const match of text.matchAll(/\.inspectorSource\s*\(\s*/g)) {
+    const position = match.index + match[0].length
+    if (!text.startsWith(literal, position)) continue
+    const startLine = previousLine + text.slice(previousOffset, match.index).split("\n").length - 1
+    previousLine = startLine
+    previousOffset = match.index
+    const endLine = startLine + match[0].split("\n").length - 1
+    ranges.push({ startLine, endLine })
+  }
+  const range = ranges.find((r) => r.startLine === anchor.line) ?? (ranges.length === 1 ? ranges[0] : undefined)
+  if (!range) return
+  const confidence = "heuristic" as const
+  return {
+    file: file.file,
+    ...range,
+    confidence,
+    evidenceKind: "identifier" as const,
+    evidenceLabel: "identifier candidate" as const,
+  }
+}
+
+// Node does not expose openat/renameat. Pin each directory in the untrusted
+// app container by descriptor so a renamed directory or symlink cannot redirect the write.
+const writeRequest = `import os, sys
+root, session, nonce = sys.argv[1:4]
+import json
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+directory = os.open(root, flags)
+for component in ("Library", "Caches", "OpenCodeInspector"):
+    child = os.open(component, flags, dir_fd=directory)
+    os.close(directory)
+    directory = child
+payload = {"version":1,"sessionId":session,"nonce":nonce}
+if len(sys.argv) > 4:
+    slot = "capture-" + nonce
+    def remove_slot(name):
+        try: sub = os.open(name, flags, dir_fd=directory)
+        except FileNotFoundError: return
+        try:
+            for item in ("pending", "input.json", "reply.json"):
+                try: os.unlink(item, dir_fd=sub)
+                except FileNotFoundError: pass
+        finally: os.close(sub)
+        try: os.rmdir(name, dir_fd=directory)
+        except FileNotFoundError: pass
+    if sys.argv[4] == "cleanup":
+        remove_slot(slot)
+        try: os.unlink("." + nonce + ".tmp", dir_fd=directory)
+        except FileNotFoundError: pass
+        sys.exit(0)
+    # A killed host might leave an unconsumed ticket for a suspended application.
+    import re, time
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if re.fullmatch(r"capture-[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", entry.name):
+                try:
+                    if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < time.time()-60:
+                        remove_slot(entry.name)
+                except OSError: pass
+    os.mkdir(slot, 0o700, dir_fd=directory)
+    sub = os.open(slot, flags, dir_fd=directory)
+    os.close(os.open("pending", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=sub))
+    payload["version"] = 2
+    fd = os.open("input.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=sub)
+    with os.fdopen(fd, "w") as stream: json.dump({**payload, **json.loads(sys.argv[4])}, stream, ensure_ascii=False)
+    os.close(sub)
+name = "." + nonce + ".tmp"
+fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+try:
+    with os.fdopen(fd, "w") as stream:
+        json.dump(payload,stream)
+    os.replace(name, "request.json", src_dir_fd=directory, dst_dir_fd=directory)
+finally:
+    try: os.unlink(name, dir_fd=directory)
+    except FileNotFoundError: pass
+    os.close(directory)`
+
+async function freshExport(container: string, initial: typeof IosSimulator.RuntimeExport.Type, signal: AbortSignal) {
+  if (!initial.refresh?.sessionId || !initial.build?.id)
+    throw new Error("The running app has not enabled live Inspector refresh")
+  const nonce = randomUUID().toUpperCase()
+  const key = container
+  if (pendingRefresh.has(key)) throw new Error("An Inspector refresh is already pending for this app")
+  pendingRefresh.add(key)
+  try {
+    await run("/usr/bin/python3", ["-I", "-S", "-c", writeRequest, container, initial.refresh.sessionId, nonce], {
+      signal,
+      timeout: 5000,
+    })
+    const deadline = performance.now() + 10000
+    while (performance.now() < deadline) {
+      await delay(125, undefined, { signal })
+      const bytes = await scopedBytes(container, join(container, "Library/Caches/OpenCodeInspector/v1.json"))
+      const next = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(bytes.toString("utf8")))
+      if (
+        next.bundleId !== initial.bundleId ||
+        next.build?.id !== initial.build.id ||
+        next.refresh?.sessionId !== initial.refresh.sessionId
+      )
+        throw new Error("The app or inspector session changed during capture")
+      if (next.refresh.nonce === nonce) return next
+    }
+    throw new Error("The app did not acknowledge the Inspector refresh")
+  } finally {
+    pendingRefresh.delete(key)
+  }
+}
+const pendingRefresh = new Set<string>()
+async function appContainer(udid: string, bundleId: string, kind: "app" | "data", signal: AbortSignal) {
+  const { stdout } = await run("/usr/bin/xcrun", ["simctl", "get_app_container", udid, bundleId, kind], {
+    signal,
+    timeout: 20000,
+  })
+  return realpath(stdout.trim())
+}
+
+export const captureComponent = Effect.fn(function* (
+  directory: string,
+  input: { udid: string; bundleId: string; identifier: string },
+) {
+  const udid = yield* selectDevice(input.udid)
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      Schema.decodeUnknownSync(IosSimulator.SourceMapInput)(input)
+      if ((await realpath(directory)) === sep) throw new Error("Select a project directory")
+      const container = await appContainer(udid, input.bundleId, "data", signal)
+      const mailbox = join(container, "Library/Caches/OpenCodeInspector")
+      const initial = await scopedBytes(container, join(mailbox, "v1.json")).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code === "ENOENT") throw new Error("The running app has not enabled app-bound component capture")
+        throw cause
+      })
+      const raw = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(initial.toString("utf8")))
+      if (raw.bundleId !== input.bundleId || !raw.refresh?.componentCapture || !raw.build?.id)
+        throw new Error("The running app has not enabled app-bound component capture")
+      const buildId = raw.build.id
+      const runtimeSessionId = raw.refresh.sessionId
+      async function checkBuild() {
+        const bundle = await appContainer(udid, input.bundleId, "app", signal)
+        const manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(
+          JSON.parse((await scopedBytes(bundle, join(bundle, "InspectorEvidence.json"))).toString("utf8")),
+        )
+        if (manifest.build.id !== buildId) throw new Error("The installed build changed")
+      }
+      await checkBuild()
+      if (pendingRefresh.has(container)) throw new Error("An Inspector refresh is already pending for this app")
+      pendingRefresh.add(container)
+      const nonce = randomUUID().toUpperCase()
+      const args = ["-I", "-S", "-c", writeRequest, container, runtimeSessionId, nonce]
+      const issued = Date.now()
+      try {
+        const request = {
+          version: 2,
+          bundleId: input.bundleId,
+          identifier: input.identifier,
+          buildId,
+          expiresAt: (issued + 10000) / 1000,
+        }
+        await run("/usr/bin/python3", [...args, JSON.stringify(request)], { signal, timeout: 5000 })
+        while (Date.now() <= issued + 10000) {
+          await delay(100, undefined, { signal })
+          const data = await scopedBytes(container, join(mailbox, "capture-" + nonce, "reply.json"), 1200000).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error
+            },
+          )
+          if (!data) continue
+          const r = JSON.parse(data.toString("utf8"))
+          if (
+            r.nonce !== nonce ||
+            r.bundleId !== input.bundleId ||
+            r.identifier !== input.identifier ||
+            r.buildId !== buildId ||
+            r.sessionId !== runtimeSessionId
+          )
+            throw new Error("Unexpected component capture receipt")
+          if (typeof r.error === "string") throw new Error(r.error.slice(0, 512))
+          const prefix = "data:image/png;base64,"
+          const time = typeof r.capturedAt === "string" ? Date.parse(r.capturedAt) : NaN
+          if (
+            !Number.isFinite(time) ||
+            time < issued - 1000 ||
+            time > Date.now() + 1000 ||
+            typeof r.image !== "string" ||
+            r.image.length > 1048576 ||
+            !r.image.startsWith(prefix)
+          )
+            throw new Error("Invalid component capture")
+          const png = Buffer.from(r.image.slice(prefix.length), "base64")
+          if (
+            png.length < 33 ||
+            !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+            png.toString("ascii", 12, 16) !== "IHDR" ||
+            !png.readUInt32BE(16) ||
+            !png.readUInt32BE(20) ||
+            Math.max(png.readUInt32BE(16), png.readUInt32BE(20)) > 480
+          )
+            throw new Error("Invalid component PNG")
+          await checkBuild()
+          return { image: r.image as string, capturedAt: r.capturedAt as string, buildId, runtimeSessionId }
+        }
+        throw new Error("The foreground app did not acknowledge component capture")
+      } finally {
+        try {
+          await run("/usr/bin/python3", [...args, "cleanup"], { timeout: 5000 })
+        } finally {
+          pendingRefresh.delete(container)
+        }
+      }
+    },
+    catch: (cause) =>
+      new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to capture component" }),
+  })
+})
+
+const lookup = Effect.fn(function* (
+  directory: string,
+  input: typeof IosSimulator.SourceMapInput.Type | typeof IosSimulator.SourceTargetsInput.Type,
+) {
+  const udid = yield* selectDevice(input.udid)
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      const container = await appContainer(udid, input.bundleId, "data", signal)
+      const json = await scopedBytes(container, join(container, "Library/Caches/OpenCodeInspector/v1.json"))
+      const initial = Schema.decodeUnknownSync(IosSimulator.RuntimeExport)(JSON.parse(json.toString("utf8")))
+      if (initial.bundleId !== input.bundleId) throw new Error("Inspector export belongs to another bundle")
+      const raw =
+        "capture" in input && input.capture === "fresh" ? await freshExport(container, initial, signal) : initial
+      let manifest: typeof IosSimulator.EvidenceManifest.Type | undefined
+      if (raw.build || raw.buildId) {
+        const bundle = await appContainer(udid, input.bundleId, "app", signal)
+        const bytes = await scopedBytes(bundle, join(bundle, "InspectorEvidence.json")).catch(
+          (cause: NodeJS.ErrnoException) => {
+            if (cause.code !== "ENOENT") throw cause
+          },
+        )
+        if (bytes)
+          manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(JSON.parse(bytes.toString("utf8")))
+      }
+      if ("capture" in input && input.capture === "fresh" && (!manifest || manifest.build.id !== raw.build?.id))
+        throw new Error("The installed build does not match the fresh inspector export")
+      return mapRuntimeExport(
+        directory,
+        input.bundleId,
+        "identifier" in input ? input.identifier : input,
+        raw,
+        manifest,
+        signal,
+        "peerIdentifier" in input ? input.peerIdentifier : undefined,
+      )
+    },
+    catch: (cause) =>
+      cause instanceof TrackedRangeError
+        ? cause
+        : new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to read inspector export" }),
+  })
+})
+
+export function sourceMapPermission(input: typeof IosSimulator.SourceMapInput.Type) {
+  return {
+    action: "ios_simulator_source_map",
+    resources: [input.udid + "/" + input.bundleId],
+    save: ["*"],
+    metadata: input,
+  }
+}
+
+export function sourceTargetsPermission(input: typeof IosSimulator.SourceTargetsInput.Type) {
+  return {
+    action: "ios_simulator_source_targets",
+    resources: [input.udid + "/" + input.bundleId, input.file],
+    save: ["*"],
+    metadata: input,
+  }
+}
+
+export const sourceMap = (directory: string, input: typeof IosSimulator.SourceMapInput.Type) => lookup(directory, input)
+export const sourceTargets = (directory: string, input: typeof IosSimulator.SourceTargetsInput.Type) =>
+  lookup(directory, input).pipe(
+    Effect.map(({ matches, ...info }) => ({
+      ...info,
+      selectionBasis: input.sha256 === undefined ? ("currentWorkspace" as const) : ("matchedFileHash" as const),
+      matches: matches.flatMap((node) =>
+        (node.bindings ?? []).flatMap((binding) =>
+          binding.source
+            ? [
+                {
+                  identifier: node.identifier ?? "",
+                  instanceId: binding.instanceId,
+                  path: node.path,
+                  frame: node.frame,
+                  kind: binding.kind,
+                  name: binding.name,
+                  source: binding.source,
+                },
+              ]
+            : [],
+        ),
+      ),
+    })),
+  )

@@ -1,5 +1,4 @@
 import { sentryVitePlugin } from "@sentry/vite-plugin"
-import { fileURLToPath } from "node:url"
 import { defineConfig, type Plugin, type UserConfig } from "vite"
 import desktopPlugin, { channel } from "./vite.js"
 import { icons } from "./vite.icons"
@@ -50,7 +49,7 @@ export default defineConfig({
     basePath,
     desktopPlugin,
     icons(channel),
-    serviceWorker(fileURLToPath(new URL("./dist", import.meta.url))),
+    serviceWorker(),
     sentry,
   ] as any,
   server: {

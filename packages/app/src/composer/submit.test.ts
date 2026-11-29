@@ -2,6 +2,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test"
 import type { SessionRef } from "@opencode/plugin/gui"
 import type { ModelSelection } from "@/providers/models/selection"
 import { PROMPT_GATE_TIMEOUT_MS, settlePromptGates } from "@/runtime/plugin/prompt-gate"
+import { createComposerNotes } from "@/runtime/plugin/composer-notes"
 import type { SessionMessageHandoff } from "@/session/handoff"
 import { Skill } from "@opencode/schema/skill"
 import { createRoot } from "solid-js"
@@ -837,7 +838,9 @@ describe("Composer submission", () => {
   })
 
   test("resends a failed prompt under its ID only while what it sends is unchanged", async () => {
-    const state = createMemoryComposerState({ prompt: "ship it" }).capture()
+    const draft = createMemoryComposerState({ prompt: "ship it" })
+    const state = draft.capture()
+    const notes = createComposerNotes(draft, () => false)
 
     const note = {
       type: "note" as const,
@@ -852,6 +855,7 @@ describe("Composer submission", () => {
 
     state.context.add(note)
     const sent: string[] = []
+    const visibleDuringSend: string[][] = []
     const run = { fail: true, queued: false, settled: Promise.withResolvers<void>() }
 
     const submission = submitInput(
@@ -861,6 +865,7 @@ describe("Composer submission", () => {
           calls: [],
           prompt: async (value) => {
             sent.push(value.id ?? "")
+            visibleDuringSend.push(notes(note.origin).map((item) => item.commentID))
 
             if (run.fail) throw new Error("offline")
             run.settled.resolve()
@@ -885,6 +890,7 @@ describe("Composer submission", () => {
     }
 
     const first = await send()
+    expect(notes(note.origin)).toMatchObject([{ commentID: note.commentID, comment: note.comment }])
     expect(state.retry.current()).toMatchObject({ id: first })
     expect(await send()).toBe(first)
 
@@ -899,6 +905,8 @@ describe("Composer submission", () => {
 
     run.fail = false
     expect(await send()).toBe(queued)
+    expect(visibleDuringSend.flat()).toEqual([])
+    expect(notes(note.origin)).toEqual([])
     expect(state.retry.current()).toBeUndefined()
   })
 

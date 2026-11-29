@@ -22,7 +22,6 @@ import {
   reviewDiffDirectory,
   reviewDiffKinds,
   reviewDiffNeedsLoad,
-  reviewFolderDirectory,
   reviewRootDirectory,
 } from "./kinds"
 import {
@@ -490,9 +489,10 @@ export function createReviewModel(input: {
       void view()
         .server.client.vcs.diff(
           {
-            location: { directory: reviewFolderDirectory(effect.source.root, effect.folder) },
+            location: { directory: effect.source.directory },
             mode: effect.source.mode === "branch" ? "branch" : "working",
             untracked: "folders",
+            "experimental.folder": normalizePath(effect.folder),
           },
           { signal: AbortSignal.any([ctx.signal, controller.signal]) },
         )
@@ -702,7 +702,7 @@ export function createReviewModel(input: {
     dispatchInitGit({ type: "init.requested", sessionKey: session.key, ready })
   }
 
-  // Oversized full-file patches come back without hunks; the file's own directory, or bounded context, usually fits.
+  // Oversized full-file patches come back without hunks; an exact path, then bounded context, keeps siblings out.
   // Each request reads only its target, fixed when the file was previewed, so a session switch cannot answer it.
   const detailKey = (target: ReviewDetailTarget, stage: ReviewDetailStage) =>
     target.kind === "turn"
@@ -714,13 +714,14 @@ export function createReviewModel(input: {
           target.mode,
           target.branch,
           target.defaultBranch,
-          stage === "scoped" ? target.scoped : target.root,
+          target.root,
+          target.file,
           stage,
           target.version,
         ]
 
   const detailStages = (target: ReviewDetailTarget): ReviewDetailStage[] =>
-    target.kind === "vcs" && target.scoped !== target.root ? ["scoped", "bounded"] : ["bounded"]
+    target.kind === "vcs" ? ["scoped", "bounded"] : ["bounded"]
 
   /** The previewed file's full patch: what its request reads, the patch an earlier request loaded, and the request. */
   const detail = {
@@ -737,7 +738,10 @@ export function createReviewModel(input: {
       }
 
       if (value === "turn") return { kind: "turn", sessionID: session.id, ...file }
-      const root = reviewRootDirectory(session.project?.worktree ?? directory())
+
+      const root = reviewRootDirectory(
+        session.server.data.location.info({ directory: directory() })?.project.directory ?? directory(),
+      )
 
       return {
         kind: "vcs",
@@ -766,7 +770,8 @@ export function createReviewModel(input: {
           : server.client.vcs
               .diff(
                 {
-                  location: { directory: stage === "scoped" ? target.scoped : target.root },
+                  location: { directory: target.root },
+                  path: target.file,
                   mode: target.mode === "git" ? "working" : target.mode,
                   context: stage === "bounded" ? 3 : undefined,
                   untracked: "folders",

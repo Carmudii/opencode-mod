@@ -134,6 +134,7 @@ export interface Resolved {
   /** Prompt-cache settings from the provider, model and variant; omitted keeps the provider defaults. */
   readonly cache?: Provider.Cache
   /** Provider transport policy; omitted means HTTP. */
+  readonly fetchVerbose?: boolean
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
@@ -523,6 +524,7 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
+        fetchVerbose: provider?.settings?.fetchVerbose === true,
         transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
       }

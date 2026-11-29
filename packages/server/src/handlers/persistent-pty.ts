@@ -1,3 +1,4 @@
+import { makeIosReview } from "./ios-review"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import {
@@ -20,6 +21,9 @@ import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { makeArtifact } from "./artifact"
 import { makeBlobGet } from "./blob"
 import { makeAutomation } from "./automation"
+import { frame, makeSourceMap, capabilities, system, simulatorAction, simulatorDevices, simulatorSnapshot } from "./ios-simulator"
+import { makeIosProject } from "./ios-project"
+import { makeIosPreview } from "./ios-preview"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makeMediaGet } from "./media"
@@ -28,6 +32,10 @@ import { type Outbound, runPtySocket } from "./pty-socket"
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
+    const review = yield* makeIosReview
+    const project = yield* makeIosProject
+    const preview = yield* makeIosPreview
+    const lookup = yield* makeSourceMap
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const pty = yield* PersistentPty.Service
@@ -41,6 +49,23 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const push = yield* makePush
 
     return handlers
+      .handle("iosProject.run", (ctx) => project(ctx.payload))
+      .handle("iosPreview.run", (ctx) => preview(ctx.payload))
+      .handle("iosReview.list", (ctx) => review.list(ctx.query))
+      .handle("iosReview.submit", (ctx) => review.submit(ctx.payload))
+      .handle("iosReview.evidence", (ctx) => review.evidence(ctx.query))
+      .handle("iosReview.attach", (ctx) => review.attach(ctx.payload))
+      .handle("iosReview.capture", (ctx) => review.capture(ctx.payload))
+      .handle("iosReview.mutate", (ctx) => review.mutate(ctx.payload))
+      .handle("iosSimulator.sourceCandidates", (ctx) => lookup.candidates(ctx.payload))
+      .handle("iosSimulator.sourceTargets", (ctx) => lookup.targets(ctx.payload))
+      .handle("iosSimulator.sourceMap", (ctx) => lookup.map(ctx.query))
+      .handle("iosSimulator.capabilities", (ctx) => capabilities(ctx.query.udid))
+      .handle("iosSimulator.system", (ctx) => system(ctx.payload))
+      .handle("iosSimulator.action", (ctx) => simulatorAction(ctx.payload))
+      .handle("iosSimulator.devices", simulatorDevices)
+      .handle("iosSimulator.frame", (ctx) => frame(ctx.query.udid, ctx.query.mode))
+      .handle("iosSimulator.snapshot", (ctx) => simulatorSnapshot(ctx.query.udid, ctx.query.detail))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
       .handleRaw("blob.get", (ctx) => blobGet(ctx.params.id, ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))

@@ -30,6 +30,7 @@ export const {
     const media = createMediaCache(() => api)
 
     const connection = createClientConnection(api, {
+      flushInterval: 0,
       reconnect: service
         ? async (signal) => {
             const next = await service.reconnect(signal)

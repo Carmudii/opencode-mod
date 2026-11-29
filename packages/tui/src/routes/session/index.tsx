@@ -292,6 +292,9 @@ export function Session(props: {
   })
   const editor = useEditorContext()
   const [rowsSynced, setRowsSynced] = createSignal(false)
+  // History reduction never marks parts. Claim a live insertion once so virtualization/remounts
+  // show the current text immediately instead of replaying an already-observed response.
+  const initialText = new Set<string>()
   const rows = createSessionRows(
     () => route.sessionID,
     (id) => {
@@ -299,6 +302,7 @@ export function Session(props: {
     },
     // A scroll-triggered history load joins this boundary load instead of publishing its own page.
     () => pinAbove(),
+    (ref) => initialText.add(JSON.stringify([ref.messageID, ref.partID])),
   )
   const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
   const anchors = createTimelineAnchors()
@@ -1509,6 +1513,7 @@ export function Session(props: {
           },
         },
         sessionID: route.sessionID,
+        initialText: (ref) => (initialText.delete(JSON.stringify([ref.messageID, ref.partID])) ? "" : undefined),
         thinkingMode,
         markdownMode,
         groupExploration,
@@ -1988,6 +1993,7 @@ function SessionPartView(props: {
   message: (messageID: string) => SessionMessageInfo | undefined
   images?: boolean
 }) {
+  const initial = use().initialText?.(props.partRef)
   const message = createMemo(() => props.message(props.partRef.messageID))
   const part = createMemo(() => {
     const item = message()
@@ -2000,6 +2006,7 @@ function SessionPartView(props: {
         <Switch>
           <Match when={item().type === "text"}>
             <TextPart
+              initial={initial}
               part={item() as SessionMessageAssistantText}
               message={message() as SessionMessageAssistant}
               last={false}
@@ -2007,6 +2014,7 @@ function SessionPartView(props: {
           </Match>
           <Match when={item().type === "reasoning"}>
             <ReasoningPart
+              initial={initial}
               part={item() as SessionMessageAssistantReasoning}
               message={message() as SessionMessageAssistant}
               last={false}

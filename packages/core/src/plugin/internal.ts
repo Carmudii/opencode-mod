@@ -1,3 +1,5 @@
+import { Database } from "../database/database.js"
+import { IosReviewTools } from "../tool/plugin/ios-review.js"
 export * as PluginInternal from "./internal.js"
 
 import { LLMClient } from "@opencode/ai/effect"
@@ -85,6 +87,9 @@ import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
+import { IosProjectTools } from "../tool/plugin/ios-project.js"
+import { IosPreviewTools } from "../tool/plugin/ios-preview.js"
+import { IosSimulatorTools } from "../tool/plugin/ios-simulator.js"
 import { ImageGenerateTool } from "../tool/plugin/image-generate.js"
 import { VideoGenerateTool } from "../tool/plugin/video-generate.js"
 import { CdTool } from "../tool/plugin/cd.js"
@@ -145,6 +150,7 @@ const services = [
   Command.Service,
   Config.Service,
   Credential.Service,
+  Database.Service,
   Bus.Service,
   Environment.Service,
   FileAccess.Service,
@@ -209,6 +215,7 @@ export const requirements = LayerNode.group([
   Command.node,
   Config.node,
   Credential.node,
+  Database.node,
   Bus.node,
   Environment.node,
   FileAccess.node,
@@ -289,6 +296,10 @@ const pre = [
   EditTool.Plugin,
   GlobTool.Plugin,
   GrepTool.Plugin,
+  IosProjectTools.Plugin,
+  IosPreviewTools.Plugin,
+  IosReviewTools.Plugin,
+  IosSimulatorTools.Plugin,
   ImageGenerateTool.Plugin,
   VideoGenerateTool.Plugin,
   OpenCodeTools.Plugin,

@@ -28,8 +28,10 @@ const DiffQuery = Schema.Struct({
   ...LocationQuery.fields,
   mode: Vcs.Mode,
   base: optional(Schema.String),
+  path: optional(Schema.String),
   context: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional),
   untracked: optional(Vcs.Untracked),
+  "experimental.folder": optional(Schema.String),
 })
 
 export const VcsGroup = HttpApiGroup.make("server.vcs")
@@ -119,7 +121,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
           identifier: "vcs.diff",
           summary: "VCS diff",
           description:
-            "Diff HEAD to the working copy (working), the base merge-base to the working copy (branch), or the base merge-base to HEAD (committed). Omitting base preserves repository-default comparison; supplying it overrides the comparison without saving it.",
+            "Diff HEAD to the working copy (working), the base merge-base to the working copy (branch), or the base merge-base to HEAD (committed). Omitting base preserves repository-default comparison; supplying it overrides the comparison without saving it. Experimental: experimental.folder scopes the diff to a repository-relative directory while reusing the requested location; it cannot be combined with path.",
         }),
       ),
   )

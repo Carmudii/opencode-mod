@@ -333,6 +333,15 @@ export type SessionStatus =
 
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
+export type IosReviewObservation = {
+  at: string
+  outcome: "passed" | "failed" | "outdated" | "unavailable"
+  reason: string
+  actual?: string | number | boolean
+  buildId?: string
+  capturedAt?: string
+}
+
 export type AutomationID = string
 
 export type AutomationTriggerAt = { type: "at"; at: string; tz?: string }
@@ -1032,6 +1041,52 @@ export type FormMultiselectField1 = {
 }
 
 export type FormAnswer1 = { [x: string]: FormValue1 }
+
+export type IosReviewComment = {
+  id: string
+  udid: string
+  bundleId?: string
+  identifier: string
+  title: string
+  target: string
+  note: string
+  before?: string
+  properties?: string
+  mapping?: string
+  capturedAt?: string
+  buildId?: string
+  runtimeSessionId?: string
+  peer?: { identifier: string; title?: string; frame: { x: number; y: number; width: number; height: number } }
+  screen?: {
+    contentSizeCategory?: string
+    userInterfaceStyle?: "light" | "dark"
+    interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    width: number
+    height: number
+  }
+  path?: Array<number>
+  accessibilityPath?: { kind: "accessibility" | "full"; path: Array<number> }
+  expected?: { value: string | number | boolean; tolerance?: number }
+  revision: number
+  status:
+    | "DRAFT"
+    | "OPEN"
+    | "IN_PROGRESS"
+    | "FIX_PROPOSED"
+    | "BUILDING"
+    | "VERIFYING"
+    | "AWAITING_REVIEW"
+    | "RESOLVED"
+    | "REOPENED"
+    | "FAILED"
+    | "OUTDATED"
+    | "CANNOT_VERIFY"
+  createdAt: string
+  replies: Array<{ author: "developer" | "agent"; text: string; at: string }>
+  attempts: Array<{ strategy: string; at: string; failure?: string }>
+  verification?: IosReviewObservation
+  history?: Array<IosReviewObservation>
+}
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
@@ -4793,6 +4848,437 @@ export type ExperimentalPersistentPtyConnectTokenInput = {
 
 export type ExperimentalPersistentPtyConnectTokenOutput = { data: PtyTicketConnectToken }["data"]
 
+export type ExperimentalIosProjectRunInput = {
+  readonly sessionID: string
+  readonly command:
+    | { readonly action: "discover" }
+    | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
+    | { readonly action: "schemes"; readonly project: string }
+    | { readonly action: "boot" | "shutdown"; readonly udid: string }
+    | {
+        readonly action: "build" | "test" | "install"
+        readonly project: string
+        readonly scheme: string
+        readonly udid: string
+      }
+    | {
+        readonly action: "relaunch"
+        readonly project: string
+        readonly scheme: string
+        readonly udid: string
+        readonly inspect?: boolean
+      }
+}
+
+export type ExperimentalIosProjectRunOutput = {
+  log: string
+  projects?: Array<string>
+  schemes?: Array<string>
+  devices?: Array<{ udid: string; name: string; state: string; runtime: string }>
+  bundleId?: string
+}
+
+export type ExperimentalIosPreviewRunInput = {
+  readonly sessionID: string
+  readonly udid: string
+  readonly bundleId: string
+  readonly buildId: string
+  readonly runtimeSessionId: string
+  readonly command:
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "constant"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "priority"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "alpha"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "isHidden" | "isEnabled"
+        readonly value: boolean
+        readonly leaseSeconds?: number
+      }
+    | { readonly action: "undo"; readonly editId: string }
+    | { readonly action: "reset" }
+}
+
+export type ExperimentalIosPreviewRunOutput = { nonce: string; previewActive: boolean; editId?: string }
+
+export type ExperimentalIosReviewListInput = { readonly sessionID: string }
+
+export type ExperimentalIosReviewListOutput = { comments: Array<IosReviewComment> }
+
+export type ExperimentalIosReviewSubmitInput = {
+  readonly sessionID: string
+  readonly comments: ReadonlyArray<{
+    readonly id: string
+    readonly udid: string
+    readonly bundleId?: string
+    readonly identifier: string
+    readonly title: string
+    readonly target: string
+    readonly note: string
+    readonly before?: string
+    readonly properties?: string
+    readonly mapping?: string
+    readonly capturedAt?: string
+    readonly buildId?: string
+    readonly runtimeSessionId?: string
+    readonly peer?: {
+      readonly identifier: string
+      readonly title?: string
+      readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    }
+    readonly screen?: {
+      readonly contentSizeCategory?: string
+      readonly userInterfaceStyle?: "light" | "dark"
+      readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+      readonly width: number
+      readonly height: number
+    }
+    readonly path?: ReadonlyArray<number>
+    readonly accessibilityPath?: { readonly kind: "accessibility" | "full"; readonly path: ReadonlyArray<number> }
+    readonly expected?: { readonly value: string | number | boolean; readonly tolerance?: number }
+  }>
+}
+
+export type ExperimentalIosReviewSubmitOutput = { comments: Array<IosReviewComment> }
+
+export type ExperimentalIosReviewEvidenceInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+}
+
+export type ExperimentalIosReviewEvidenceOutput = {
+  id: string
+  kind: "before" | "after" | "reference" | "annotation"
+  image: string
+  source: "attachment" | "simulator"
+  attachedAt: string
+  capture?: { capturedAt: string; buildId: string; runtimeSessionId: string }
+}
+
+export type ExperimentalIosReviewAttachInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+  readonly revision: number
+  readonly image: string
+}
+
+export type ExperimentalIosReviewAttachOutput = { id: string; kind: "before" | "after" | "reference" | "annotation" }
+
+export type ExperimentalIosReviewCaptureInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly revision: number
+  readonly kind: "before" | "after"
+}
+
+export type ExperimentalIosReviewCaptureOutput = { id: string; kind: "before" | "after" | "reference" | "annotation" }
+
+export type ExperimentalIosReviewMutateInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly revision: number
+  readonly action:
+    | { readonly type: "reply"; readonly text: string }
+    | { readonly type: "edit"; readonly note: string }
+    | { readonly type: "delete" }
+    | { readonly type: "approve" }
+    | { readonly type: "reopen" }
+    | { readonly type: "attempt"; readonly strategy: string }
+    | { readonly type: "progress"; readonly status: "BUILDING" | "FIX_PROPOSED" | "VERIFYING" }
+    | { readonly type: "failure"; readonly reason: string }
+    | { readonly type: "verify" }
+}
+
+export type ExperimentalIosReviewMutateOutput = { comments: Array<IosReviewComment> }
+
+export type ExperimentalIosSimulatorDevicesOutput = { devices: Array<{ udid: string; name: string }> }
+
+export type ExperimentalIosSimulatorFrameInput = {
+  readonly udid: string
+  readonly mode?: "calibrated" | "passive" | undefined
+}
+
+export type ExperimentalIosSimulatorFrameOutput = {
+  image: string
+  pixelWidth: number
+  pixelHeight: number
+  logicalWidth?: number
+  logicalHeight?: number
+  capturedAt: string
+  reference?: { pixelWidth: number; pixelHeight: number; capturedAt: string }
+}
+
+export type ExperimentalIosSimulatorSnapshotInput = {
+  readonly udid: string
+  readonly detail?: "quick" | "full" | undefined
+}
+
+export type ExperimentalIosSimulatorSnapshotOutput = {
+  runtime?: string
+  hierarchyKind?: "accessibility" | "full"
+  image: string
+  width: number
+  height: number
+  elements: Array<{
+    label: string
+    identifier: string
+    role: string
+    attributes?: { [x: string]: string }
+    path?: Array<number>
+    ancestors?: Array<{ label: string; identifier: string; role: string; path: Array<number> }>
+    x: number
+    y: number
+    width: number
+    height: number
+  }>
+}
+
+export type ExperimentalIosSimulatorActionInput = {
+  readonly udid: string
+  readonly action:
+    | { readonly type: "tap"; readonly x: number; readonly y: number }
+    | { readonly type: "longPress"; readonly x: number; readonly y: number }
+    | {
+        readonly type: "swipe"
+        readonly fromX: number
+        readonly fromY: number
+        readonly toX: number
+        readonly toY: number
+        readonly durationMs?: number
+      }
+    | { readonly type: "scroll"; readonly direction: "up" | "down" | "left" | "right" }
+    | { readonly type: "inputText"; readonly text: string }
+    | { readonly type: "key"; readonly key: "Home" | "Enter" }
+    | { readonly type: "appearance"; readonly mode: "light" | "dark" }
+}
+
+export type ExperimentalIosSimulatorActionOutput = { ok: true }
+
+export type ExperimentalIosSimulatorCapabilitiesInput = { readonly udid: string }
+
+export type ExperimentalIosSimulatorCapabilitiesOutput = { capabilities: { [x: string]: boolean } }
+
+export type ExperimentalIosSimulatorSystemInput = {
+  readonly udid: string
+  readonly command:
+    | { readonly action: "openUrl"; readonly url: string }
+    | { readonly action: "launch"; readonly bundleId: string }
+    | { readonly action: "terminate"; readonly bundleId: string }
+    | { readonly action: "appearance"; readonly value: "light" | "dark" }
+    | { readonly action: "contrast"; readonly value: "enabled" | "disabled" }
+    | { readonly action: "statusBar"; readonly time: string; readonly batteryLevel?: number }
+    | { readonly action: "statusBar"; readonly time?: string; readonly batteryLevel: number }
+    | { readonly action: "location"; readonly latitude: number; readonly longitude: number }
+    | { readonly action: "clearLocation" }
+    | { readonly action: "clearStatusBar" }
+    | { readonly action: "screenshot" }
+    | { readonly action: "pasteboardRead" }
+    | { readonly action: "listApps" }
+    | { readonly action: "video"; readonly seconds: number }
+    | { readonly action: "pasteboardWrite"; readonly text: string }
+    | {
+        readonly action: "orientation"
+        readonly value: "portrait" | "landscapeLeft" | "landscapeRight" | "portraitUpsideDown"
+      }
+}
+
+export type ExperimentalIosSimulatorSystemOutput = { text?: string; path?: string }
+
+export type ExperimentalIosSimulatorSourceMapInput = {
+  readonly peerIdentifier?: string | undefined
+  readonly capture?: "fresh" | undefined
+  readonly udid: string
+  readonly bundleId: string
+  readonly identifier: string
+  readonly sessionID: string
+}
+
+export type ExperimentalIosSimulatorSourceMapOutput = {
+  peer?: { identifier: string; frames: Array<{ x: number; y: number; width: number; height: number }> }
+  runtimeSessionId?: string
+  previewActive?: boolean
+  previewEnabled?: boolean
+  screen?: {
+    contentSizeCategory?: string
+    userInterfaceStyle?: "light" | "dark"
+    interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    width: number
+    height: number
+  }
+  build?: { id: string; gitRevision?: string }
+  capturedAt: string
+  matches: Array<{
+    safeAreaFrame?: { x: number; y: number; width: number; height: number }
+    layoutGuides?: Array<{
+      id: string
+      identifier: string
+      frame: { x: number; y: number; width: number; height: number }
+      screenFrame?: { x: number; y: number; width: number; height: number }
+    }>
+    geometry?: { bounds: { x: number; y: number; width: number; height: number }; center: { x: number; y: number } }
+    appearance?: { alpha: number; isHidden: boolean; backgroundColor?: { [x: string]: number } }
+    properties?: { [x: string]: string | number | boolean | null }
+    identifier?: string
+    relatedDirections?: { [x: string]: "ltr" | "rtl" }
+    relatedFrames?: { [x: string]: { x: number; y: number; width: number; height: number } }
+    constraintDetails?: Array<{
+      ownerId?: string
+      registeredFor?: string
+      runtimeClass?: string
+      axis?: "horizontal" | "vertical" | "mixed"
+      id: string
+      identifier?: string
+      firstItem?: string
+      secondItem?: string
+      firstAttribute: string
+      secondAttribute: string
+      relation: string
+      multiplier: number
+      constant: number
+      priority: number
+      isActive: boolean
+    }>
+    className: string
+    path: Array<number>
+    constraints: Array<string>
+    frame: { x: number; y: number; width: number; height: number }
+    source?: {
+      evidenceLabel?: "identifier candidate"
+      file: string
+      startLine: number
+      endLine: number
+      confidence: "exact" | "relocated" | "heuristic"
+      evidenceKind?: "identifier" | "fingerprint"
+    }
+    instanceId?: string
+    bindings?: Array<{
+      kind: "creation" | "usage" | "property" | "constraint" | "modifier"
+      name: string
+      fingerprint: string
+      evidence?: string
+      fileSHA256: string
+      buildId: string
+      instanceId: string
+      targetId?: string
+      verification: "exact" | "relocated" | "unverified"
+      startLine: number
+      endLine: number
+      source?: {
+        language?: "swift"
+        typeName?: string
+        functionName?: string
+        symbol?: string
+        syntaxFingerprint?: string
+        fileIdModule?: string
+        workspaceAbsolutePath?: string
+        repositoryPath?: string
+        gitHead?: string
+        buildGitRevision?: string
+        origin?: { startLine: number; endLine: number; sha256: string }
+        file: string
+        startLine: number
+        endLine: number
+        startColumn: number
+        endColumn: number
+        sha256: string
+        snippet: string
+        confidence: "exact" | "relocated"
+        evidenceKind: "fingerprint"
+      }
+    }>
+  }>
+}
+
+export type ExperimentalIosSimulatorSourceCandidatesInput = { readonly identifier: string; readonly sessionID: string }
+
+export type ExperimentalIosSimulatorSourceCandidatesOutput = {
+  status: "none" | "unique" | "alternatives" | "incomplete"
+  candidates: Array<{
+    label: "candidate"
+    kind: "accessibility" | "constraint"
+    file: string
+    line: number
+    snippet: string
+    fingerprint: string
+    sha256: string
+  }>
+}
+
+export type ExperimentalIosSimulatorSourceTargetsInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly file: string
+  readonly startLine: number
+  readonly endLine: number
+  readonly startColumn?: number | undefined
+  readonly endColumn?: number | undefined
+  readonly sha256?: string | undefined
+  readonly sessionID: string
+}
+
+export type ExperimentalIosSimulatorSourceTargetsOutput = {
+  selectionBasis: "matchedFileHash" | "currentWorkspace"
+  capturedAt: string
+  build?: { id: string; gitRevision?: string }
+  screen?: {
+    contentSizeCategory?: string
+    userInterfaceStyle?: "light" | "dark"
+    interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    width: number
+    height: number
+  }
+  matches: Array<{
+    identifier: string
+    instanceId: string
+    path: Array<number>
+    frame: { x: number; y: number; width: number; height: number }
+    kind: "creation" | "usage" | "property" | "constraint" | "modifier"
+    name: string
+    source: {
+      language?: "swift"
+      typeName?: string
+      functionName?: string
+      symbol?: string
+      syntaxFingerprint?: string
+      fileIdModule?: string
+      workspaceAbsolutePath?: string
+      repositoryPath?: string
+      gitHead?: string
+      buildGitRevision?: string
+      origin?: { startLine: number; endLine: number; sha256: string }
+      file: string
+      startLine: number
+      endLine: number
+      startColumn: number
+      endColumn: number
+      sha256: string
+      snippet: string
+      confidence: "exact" | "relocated"
+      evidenceKind: "fingerprint"
+    }
+  }>
+}
+
 export type ExperimentalMediaGetInput = { readonly hash: string }
 
 export type ExperimentalMediaGetOutput = globalThis.Uint8Array
@@ -5090,8 +5576,10 @@ export type VcsDiffInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly mode: "working" | "branch" | "committed"
   readonly base?: string | undefined
+  readonly path?: string | undefined
   readonly context?: number | undefined
   readonly untracked?: ("files" | "folders") | undefined
+  readonly "experimental.folder"?: string | undefined
 }
 
 export type VcsDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }

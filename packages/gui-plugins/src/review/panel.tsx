@@ -1,4 +1,6 @@
 import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
+import { Button } from "@opencode/ui/button"
+import { SimulatorSourceSelection } from "../ios-simulator/contract"
 import { Loader } from "@opencode/ui/loader"
 import { Dynamic } from "solid-js/web"
 import type { FileDiffInfo } from "@opencode/client/promise"
@@ -10,7 +12,10 @@ import {
   SessionReviewV2SidebarToggle,
   type SessionReviewExpandMode,
 } from "@opencode/session-ui/v2/session-review-v2"
-import { SessionReviewFilePreviewV2 } from "@opencode/session-ui/v2/session-review-file-preview-v2"
+import {
+  SessionReviewFilePreviewV2,
+  type SessionReviewFilePreviewV2Props,
+} from "@opencode/session-ui/v2/session-review-file-preview-v2"
 import type { LineCommentSendAction } from "@opencode/session-ui/v2/line-comment-annotations-v2"
 import { DiffChanges } from "@opencode/ui/diff-changes"
 import type {
@@ -145,6 +150,63 @@ export default function ReviewPanelContent(props: {
 
 function ReviewPanel(props: ReviewPanelProps) {
   const ctx = usePlugin<typeof Review>()
+
+  const simulator = ctx.use(SimulatorSourceSelection)
+
+  function selectionButton(
+    file: string,
+    range: Parameters<NonNullable<SessionReviewFilePreviewV2Props["selectionAction"]>>[0],
+  ) {
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    const [busy, setBusy] = createSignal(false)
+    const tool = simulator()
+
+    if (tool.status !== "active") return
+
+    async function run() {
+      if (busy()) return
+      const session = props.session
+      const signal = AbortSignal.any([controller.signal, ctx.signal])
+      setBusy(true)
+
+      try {
+        if (props.screen.file.absolute(file) || file.split(/[\\/]/).some((part) => !part || part === ".."))
+          throw new Error("Invalid workspace path.")
+
+        const bytes = await session.server.client.file.read(
+          { path: file, location: { directory: props.screen.file.root } },
+          { signal },
+        )
+
+        const contents = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+
+        if (signal.aborted || props.session !== session) return
+
+        if (!range.matches(contents))
+          throw new Error("Workspace file changed. Refresh the diff and select the lines again.")
+        const current = simulator()
+
+        if (current.status === "active")
+          await current.value.run(session, {
+            file,
+            startLine: range.start,
+            endLine: range.end,
+            contents,
+          })
+      } catch (cause) {
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: String(cause) })
+      } finally {
+        if (!signal.aborted) setBusy(false)
+      }
+    }
+
+    return (
+      <Button size="small" disabled={busy()} onMouseDown={(event: MouseEvent) => event.preventDefault()} onClick={run}>
+        {tool.value.title}
+      </Button>
+    )
+  }
 
   const openIn = () => {
     const live = ctx.use(OpenInApp)()
@@ -362,6 +424,11 @@ function ReviewPanel(props: ReviewPanelProps) {
               {(diff) => (
                 <SessionReviewFilePreviewV2
                   file={file}
+                  selectionAction={
+                    /\.swift$/i.test(file) && simulator().status === "active"
+                      ? (range) => selectionButton(file, range)
+                      : undefined
+                  }
                   diff={diff()}
                   placeholder={placeholder()}
                   diffStyle={props.diffStyle}

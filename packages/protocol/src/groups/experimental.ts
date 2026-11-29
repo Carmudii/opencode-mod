@@ -1,3 +1,7 @@
+import { IosReviewEndpoints } from "./ios-review.js"
+import { IosProjectEndpoints } from "./ios-project.js"
+import { IosPreviewEndpoints } from "./ios-preview.js"
+import { IosSimulatorEndpoints } from "./ios-simulator.js"
 import { ArtifactEndpoints } from "./artifact.js"
 import { BlobGetEndpoint } from "./blob.js"
 import { AutomationEndpoints } from "./automation.js"
@@ -9,6 +13,10 @@ import { PushEndpoints } from "./push.js"
 
 /** `server.experimental`: routes under /api/experimental, without compatibility guarantees. */
 export const ExperimentalGroup = PersistentPtyGroup.add(
+  ...IosProjectEndpoints,
+  ...IosPreviewEndpoints,
+  ...IosReviewEndpoints,
+  ...IosSimulatorEndpoints,
   MediaGetEndpoint,
   BlobGetEndpoint,
   ...AutomationEndpoints,

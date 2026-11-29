@@ -1,8 +1,11 @@
+import fs from "node:fs/promises"
 import path from "node:path"
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
+import { OpenCode } from "@opencode/client"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Effect, Layer, Schedule } from "effect"
+import { initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -233,10 +236,12 @@ it.live(
         await $`git config user.email test@opencode.test`.cwd(tmp.path).quiet()
         await $`git config user.name Test`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "base\n")
+        await Bun.write(path.join(tmp.path, "other.txt"), "base\n")
         await $`git add .`.cwd(tmp.path).quiet()
         await $`git commit -m initial`.cwd(tmp.path).quiet()
         await $`git checkout -b feature main`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "committed\n")
+        await Bun.write(path.join(tmp.path, "other.txt"), "other\n")
         await $`git commit -am feature`.cwd(tmp.path).quiet()
         await Bun.write(path.join(tmp.path, "file.txt"), "dirty\n")
       })
@@ -268,8 +273,23 @@ it.live(
       const diff = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
       expect(diff.status).toBe(200)
       expect(yield* Effect.promise(() => diff.json())).toMatchObject({
+        data: [
+          { file: "file.txt", patch: expect.stringContaining("-base\n+committed"), additions: 1, deletions: 1 },
+          { file: "other.txt", additions: 1, deletions: 1 },
+        ],
+      })
+      url.searchParams.set("path", "file.txt")
+      url.searchParams.set("context", "3")
+      const selected = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
+      expect(selected.status).toBe(200)
+      expect(yield* Effect.promise(() => selected.json())).toMatchObject({
         data: [{ file: "file.txt", patch: expect.stringContaining("-base\n+committed"), additions: 1, deletions: 1 }],
       })
+      url.searchParams.set("path", "missing.txt")
+      const absent = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
+      expect(absent.status).toBe(200)
+      expect(yield* Effect.promise(() => absent.json())).toMatchObject({ data: [] })
+      url.searchParams.delete("path")
       url.searchParams.set("base", "missing")
       const unavailable = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
       expect(unavailable.status).toBe(503)
@@ -289,6 +309,132 @@ it.live(
       })
     }),
   20_000,
+)
+
+it.live(
+  "lists cold nested Git folders through the active root without booting child Locations",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-folders-")))
+      const directory = path.join(tmp.path, "repo")
+      const folder = "maestro/cases/login_page"
+      yield* Effect.promise(async () => {
+        await fs.mkdir(directory)
+        await initRepo(directory)
+        const child = path.join(directory, "modules/library")
+        await fs.mkdir(child, { recursive: true })
+        await initRepo(child)
+        await Bun.write(path.join(child, "src/value.ts"), "export const value = 'base'\n")
+        await $`git add .`.cwd(child).quiet()
+        await $`git commit -m source`.cwd(child).quiet()
+        await $`git -c protocol.file.allow=always submodule add ./modules/library modules/library`
+          .cwd(directory)
+          .quiet()
+        await $`git submodule absorbgitdirs modules/library`.cwd(directory).quiet()
+        await $`git commit -m submodule`.cwd(directory).quiet()
+        await Bun.write(path.join(child, "src/value.ts"), "export const value = 'changed'\n")
+        await Bun.write(path.join(child, "src/new.ts"), "export const created = true\n")
+        await fs.mkdir(path.join(directory, folder, "details"), { recursive: true })
+        await fs.mkdir(path.join(directory, "maestro/cases/start_page"), { recursive: true })
+        await Promise.all([
+          Bun.write(path.join(directory, ".gitignore"), "ignored.yaml\n"),
+          Bun.write(path.join(directory, "outside.yaml"), "outside: true\n"),
+          Bun.write(path.join(directory, folder, "invalid.yaml"), "login: invalid\n"),
+          Bun.write(path.join(directory, folder, "valid.yaml"), "login: valid\n"),
+          Bun.write(path.join(directory, folder, "ignored.yaml"), "ignored: true\n"),
+          Bun.write(path.join(directory, folder, "details/flow.yaml"), "flow: details\n"),
+          Bun.write(path.join(directory, "maestro/cases/start_page/main.yaml"), "start: true\n"),
+        ])
+      })
+      const activations: string[] = []
+      const server = yield* serveRoutes(
+        {
+          database: { path: ":memory:" },
+          config: { directory: path.join(tmp.path, "config"), project: false },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+        },
+        [
+          SdkPlugins.node.replace(
+            Layer.succeed(
+              SdkPlugins.Service,
+              SdkPlugins.Service.of({
+                register: () => Effect.void,
+                all: () => [
+                  {
+                    id: "observe-folder-locations",
+                    revision: "test",
+                    effect: (ctx) => Effect.sync(() => void activations.push(ctx.location.directory)),
+                  },
+                ],
+              }),
+            ),
+          ),
+        ],
+      )
+      yield* server.pluginsLoaded(directory)
+      const handler = server.handler
+      expect(activations).toEqual([directory])
+      const requests: URL[] = []
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign(
+          (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init)
+            requests.push(new URL(request.url))
+            return handler(request)
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      })
+      const list = (folder: string) =>
+        Effect.promise(async (signal) => {
+          const body = await client.vcs.diff(
+            { location: { directory }, mode: "working", untracked: "folders", "experimental.folder": folder },
+            { signal },
+          )
+          expect(body.location.directory).toBe(directory)
+          return body.data
+        })
+
+      const login = yield* list(folder)
+      expect(login.map((row) => row.file)).toEqual([
+        `${folder}/details/`,
+        `${folder}/invalid.yaml`,
+        `${folder}/valid.yaml`,
+      ])
+      expect(login[2]).toMatchObject({ status: "added", patch: expect.stringContaining("+login: valid") })
+      const details = yield* list(`${folder}/details`)
+      expect(details).toHaveLength(1)
+      expect(details[0]).toMatchObject({ file: `${folder}/details/flow.yaml`, status: "added" })
+      const start = yield* list("maestro/cases/start_page")
+      expect(start).toHaveLength(1)
+      expect(start[0]).toMatchObject({ file: "maestro/cases/start_page/main.yaml", status: "added" })
+      expect(requests.map((request) => request.searchParams.get("experimental.folder"))).toEqual([
+        folder,
+        `${folder}/details`,
+        "maestro/cases/start_page",
+      ])
+      const module = yield* list("modules/library/src")
+      expect(module.map((row) => row.file)).toEqual(["modules/library/src/new.ts", "modules/library/src/value.ts"])
+      expect(module[1]).toMatchObject({
+        status: "modified",
+        patch: expect.stringContaining("-export const value = 'base'\n+export const value = 'changed'"),
+      })
+      const exact = yield* Effect.promise((signal) =>
+        client.vcs.diff({ location: { directory }, mode: "working", path: "modules/library/src/value.ts" }, { signal }),
+      )
+      expect(exact.data).toHaveLength(1)
+      expect(exact.data[0]?.patch).toContain("+++ b/modules/library/src/value.ts")
+      const loaded = yield* Effect.promise((signal) =>
+        handler(new Request("http://opencode.local/api/debug/location", { signal })),
+      )
+      expect(loaded.status).toBe(200)
+      expect(yield* Effect.promise(() => loaded.json())).toEqual([{ directory }])
+      expect(activations).toEqual([directory])
+    }),
+  // Real Git fixture and HTTP routing, without sleeps or timing assertions.
+  15_000,
 )
 
 it.live("maps a failing base provider to HTTP 503 instead of null metadata", () =>

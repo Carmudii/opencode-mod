@@ -3,6 +3,7 @@ export * as SessionInbox from "./inbox.js"
 import { and, asc, eq, or } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { IosReview } from "@opencode/schema/ios-review"
 import {
   Compaction,
   CompactionPayload,
@@ -549,11 +550,24 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
     (row) => {
       if (row.type !== "move" && row.type !== "user" && row.type !== "synthetic")
         return Effect.die(new LifecycleConflict({ id: row.id }))
+      const reviews =
+        row.type === "user" && "metadata" in row.payload
+          ? IosReview.composerDrafts(row.payload.metadata?.comments)
+          : undefined
       return bus
-        .publish(SessionEvent.InboxDelivered, {
-          sessionID,
-          inboxID: row.id,
-        })
+        .publish(
+          SessionEvent.InboxDelivered,
+          { sessionID, inboxID: row.id },
+          reviews?.length
+            ? {
+                commit: () =>
+                  Effect.gen(function* () {
+                    const { makeReview } = yield* Effect.promise(() => import("../ios-review.js"))
+                    yield* makeReview(db).submitComposerDrafts(sessionID, reviews)
+                  }),
+              }
+            : undefined,
+        )
         .pipe(
           Effect.catchDefect((defect) =>
             defect instanceof LifecycleConflict

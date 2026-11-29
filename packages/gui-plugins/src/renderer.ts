@@ -27,7 +27,9 @@ import microsoftOffice from "./microsoft-office"
 import microsoftOfficeRenderer from "./microsoft-office/renderer"
 import sources from "./sources"
 import sourcesRenderer from "./sources/renderer"
+import simulator from "./ios-simulator"
 import goal from "./goal"
+import simulatorRenderer from "./ios-simulator/renderer"
 import goalRenderer from "./goal/renderer"
 
 // The window renders once every built-in is active, so the small renderer entries load with the app, like the
@@ -51,5 +53,6 @@ export const builtins = compose({
   wsl: { ...wsl, windowEntry: eager(wslRenderer) },
   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+  "ios-simulator": { ...simulator, windowEntry: eager(simulatorRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
 })

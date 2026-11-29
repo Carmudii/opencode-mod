@@ -5,7 +5,7 @@ import fs from "fs/promises"
 import os from "os"
 import path from "path"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Effect } from "effect"
+import { Effect, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Base, BranchList, FileStatus, Info, Mode } from "@opencode/schema/vcs"
@@ -32,7 +32,7 @@ export const Plugin = define({
     if (location.vcs && location.vcs.type !== "git") return
 
     const processes = yield* AppProcess.Service
-    const adapter = make(processes, {
+    const adapter = yield* make(processes, {
       directory: location.directory,
       worktree: location.project.directory,
     })
@@ -53,7 +53,15 @@ export const Plugin = define({
         branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
         status: () => adapter.status(),
         diff: (input) =>
-          adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
+          adapter.diff(input.mode, {
+            context: input.context,
+            base: input.base,
+            path: input.path,
+            untracked: input.untracked,
+            ...(input.worktree === location.project.directory && input.directory !== location.directory
+              ? { folder: path.relative(location.project.directory, input.directory) }
+              : {}),
+          }),
       })
     })
   }),
@@ -64,10 +72,16 @@ export const Plugin = define({
  * batched through one `git diff` invocation where possible and capped by
  * per-file and total byte budgets, falling back to empty patches when capped.
  */
-function make(proc: AppProcess.Interface, input: { directory: string; worktree: string }) {
+const make = Effect.fnUntraced(function* (proc: AppProcess.Interface, input: { directory: string; worktree: string }) {
   // Listing commands scope pathspecs to the requested directory; per-file
   // commands run from the worktree root because git lists root-relative paths.
-  const ctx: Ctx = { proc, git: makeGit(proc), directory: input.directory, worktree: input.worktree }
+  const ctx: Ctx = {
+    proc,
+    git: makeGit(proc),
+    directory: input.directory,
+    worktree: input.worktree,
+    folderStatus: yield* cachedFolderStatus(proc, input.worktree),
+  }
 
   return {
     info: Effect.fn("VcsGit.info")(function* () {
@@ -115,12 +129,18 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
     }),
     diff: Effect.fn("VcsGit.diff")(function* (mode: Mode, options?: DiffOptions) {
       const git = ctx.git
+      const scoped =
+        options?.folder !== undefined
+          ? { ...ctx, directory: path.resolve(ctx.worktree, options.folder) }
+          : options?.path === undefined
+            ? ctx
+            : { ...ctx, directory: ctx.worktree }
       if (mode === "working") {
-        return yield* track(ctx, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+        return yield* review(scoped, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
       }
 
       if (!(yield* git.hasHead(ctx.directory))) {
-        return mode === "committed" ? [] : yield* track(ctx, undefined, options)
+        return mode === "committed" ? [] : yield* review(scoped, undefined, options)
       }
       const base = options?.base ?? (yield* git.defaultBranch(ctx.directory))?.ref
       const ref = base ? yield* git.mergeBase(ctx.directory, base) : undefined
@@ -129,10 +149,10 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
           message: base ? `No merge base available for ${base}` : "No review base available",
         })
       }
-      return yield* diffAgainstRef(ctx, ref, { ...options, target: mode === "committed" ? "HEAD" : undefined })
+      return yield* review(scoped, ref, { ...options, target: mode === "committed" ? "HEAD" : undefined })
     }),
   } satisfies Adapter
-}
+})
 
 type Kind = FileStatus["status"]
 
@@ -149,7 +169,7 @@ interface Stat {
 }
 
 interface GitDiffOptions extends DiffOptions {
-  readonly target?: "HEAD"
+  readonly target?: string
 }
 
 interface PatchOptions extends GitDiffOptions {
@@ -161,6 +181,8 @@ interface Ctx {
   readonly git: GitOps
   readonly directory: string
   readonly worktree: string
+  readonly folderStatus: Effect.Effect<Item[] | undefined>
+  readonly prefix?: string
 }
 
 type GitOps = ReturnType<typeof makeGit>
@@ -175,6 +197,7 @@ const cfg = [
   "core.longpaths=true",
   "-c",
   "core.quotepath=false",
+  "--literal-pathspecs",
 ] as const
 
 const kind = (code: string): Kind => {
@@ -186,6 +209,87 @@ const kind = (code: string): Kind => {
 }
 
 const nuls = (text: string) => text.split("\0").filter(Boolean)
+
+const statusRows = (text: string) =>
+  nuls(text).flatMap((item) => {
+    const file = item.slice(3)
+    if (!file) return []
+    const code = item.slice(0, 2)
+    return [{ file, code, status: kind(code) } satisfies Item]
+  })
+
+/** Git owns directory-cache invalidation; its optional writes must never lock the user's index. */
+const cachedFolderStatus = Effect.fnUntraced(function* (proc: AppProcess.Interface, worktree: string) {
+  const lock = Semaphore.makeUnsafe(1)
+  let directory: string | undefined
+  let version: string | undefined
+  yield* Effect.addFinalizer(() =>
+    lock.withPermit(
+      Effect.promise(async () => {
+        if (directory) await fs.rm(directory, { recursive: true, force: true })
+      }),
+    ),
+  )
+
+  return Effect.gen(function* () {
+    const source = yield* proc.run(
+      ChildProcess.make(gitExecutable(), [...cfg, "rev-parse", "--path-format=absolute", "--git-path", "index"], {
+        cwd: worktree,
+        stdin: "ignore",
+      }),
+    )
+    if (source.exitCode !== 0) return
+    const original = source.stdout.toString("utf8").trim()
+    if (!original) return
+
+    // Keep allocation/copy non-interruptible so disposal cannot miss a just-created directory.
+    const index = yield* Effect.tryPromise(async () => {
+      const stat = await fs.stat(original, { bigint: true })
+      const next = `${original}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+      directory ??= await fs.mkdtemp(path.join(os.tmpdir(), "opencode-git-status-"))
+      const target = path.join(directory, "index")
+      if (version !== next) {
+        await fs.copyFile(original, target)
+        version = next
+      }
+      return target
+    }).pipe(Effect.uninterruptible)
+
+    const result = yield* proc.run(
+      ChildProcess.make(
+        gitExecutable(),
+        [
+          ...cfg.slice(1),
+          "-c",
+          "core.untrackedCache=true",
+          "-c",
+          "core.splitIndex=false",
+          "status",
+          "--porcelain=v1",
+          "--untracked-files=normal",
+          // Submodule status drops GIT_INDEX_FILE; never let a child write its real index.
+          "--ignore-submodules=all",
+          "--no-renames",
+          "-z",
+        ],
+        {
+          cwd: worktree,
+          env: { GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: "1" },
+          extendEnv: true,
+          stdin: "ignore",
+        },
+      ),
+    )
+    if (result.exitCode !== 0 || result.stdoutTruncated) {
+      version = undefined
+      return
+    }
+    return statusRows(result.stdout.toString("utf8")).filter((item) => item.code === "??")
+  }).pipe(
+    lock.withPermit,
+    Effect.orElseSucceed(() => undefined),
+  )
+})
 
 const numstat = (text: string) =>
   nuls(text).flatMap((item) => {
@@ -202,7 +306,7 @@ const count = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
+function makeGit(proc: AppProcess.Interface, env?: Record<string, string>, prefix?: string) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
       const result = yield* proc.run(
@@ -371,28 +475,79 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     return result.text().trim() || undefined
   })
 
+  const root = Effect.fnUntraced(function* (cwd: string) {
+    const result = yield* run(["rev-parse", "--show-toplevel"], { cwd })
+    return result.exitCode === 0 ? result.text().trim() : undefined
+  })
+
+  const emptyTree = Effect.fnUntraced(function* (cwd: string) {
+    // No -w: computing the empty tree must not write objects to the repository.
+    return (yield* text(["hash-object", "-t", "tree", "--stdin"], { cwd })).trim()
+  })
+
+  const submodules = Effect.fnUntraced(function* (cwd: string, ref?: string, target?: string) {
+    const result = yield* run(
+      ref
+        ? [
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "--no-ext-diff",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            ref,
+            ...(target ? [target] : []),
+            "--",
+            ".",
+          ]
+        : ["ls-files", "--stage", "-z"],
+      { cwd },
+    )
+    if (result.exitCode !== 0 || result.truncated)
+      return yield* new DiffError({ message: "Unable to list Git submodules" })
+    const entries = nuls(result.text())
+    if (!ref)
+      return entries.flatMap((entry) => {
+        const match = /^160000 [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry)
+        return match ? [{ file: match[1], before: undefined, after: undefined }] : []
+      })
+    return entries.flatMap((entry, index) => {
+      if (index % 2 !== 0) return []
+      const match = /^:(\d+) 160000 ([a-f0-9]+) ([a-f0-9]+) [A-Z]$/.exec(entry)
+      const file = entries[index + 1]
+      if (!match || !file) return []
+      return [{ file, before: match[1] === "160000" ? match[2] : undefined, after: target ? match[3] : undefined }]
+    })
+  })
+
   const status = Effect.fn("VcsGit.statusNames")(function* (
     cwd: string,
-    untracked: "normal" | "all" = "normal",
+    untracked: "normal" | "all" | "no" = "normal",
     names?: readonly string[],
   ) {
-    const pathspecs = names ? names.map((name) => `:(literal)${name}`) : ["."]
-    return nuls(
+    const pathspecs = names ?? ["."]
+    return statusRows(
       yield* text(
         ["status", "--porcelain=v1", `--untracked-files=${untracked}`, "--no-renames", "-z", "--", ...pathspecs],
         { cwd },
       ),
-    ).flatMap((item) => {
-      const file = item.slice(3)
-      if (!file) return []
-      const code = item.slice(0, 2)
-      return [{ file, code, status: kind(code) } satisfies Item]
-    })
+    )
   })
 
-  const diff = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string) {
+  const diff = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string, file?: string) {
     const result = yield* run(
-      ["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, ...(target ? [target] : []), "--", "."],
+      [
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        ref,
+        ...(target ? [target] : []),
+        "--",
+        file ?? ".",
+      ],
       { cwd },
     )
     if (result.exitCode !== 0) return yield* new DiffError({ message: "Unable to list Git changes" })
@@ -405,10 +560,20 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     })
   })
 
-  const stats = Effect.fn("VcsGit.stats")(function* (cwd: string, ref: string, target?: string) {
+  const stats = Effect.fn("VcsGit.stats")(function* (cwd: string, ref: string, target?: string, file?: string) {
     return numstat(
       yield* text(
-        ["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, ...(target ? [target] : []), "--", "."],
+        [
+          "diff",
+          "--no-ext-diff",
+          "--no-renames",
+          "--numstat",
+          "-z",
+          ref,
+          ...(target ? [target] : []),
+          "--",
+          file ?? ".",
+        ],
         { cwd },
       ),
     )
@@ -427,6 +592,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
         "--patch",
         "--no-ext-diff",
         "--no-renames",
+        ...(prefix ? [`--src-prefix=a/${prefix}`, `--dst-prefix=b/${prefix}`] : []),
         `--unified=${options?.context ?? 3}`,
         ...args,
       ],
@@ -445,9 +611,14 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   })
 
   const patchAll = Effect.fn("VcsGit.patchAll")(function* (cwd: string, ref: string, options?: PatchOptions) {
-    return yield* diffPatch(cwd, [ref, ...(options?.target ? [options.target] : []), "--", "."], options, {
-      dropTruncated: false,
-    })
+    return yield* diffPatch(
+      cwd,
+      [ref, ...(options?.target ? [options.target] : []), "--", options?.path ?? "."],
+      options,
+      {
+        dropTruncated: false,
+      },
+    )
   })
 
   const patchUntracked = Effect.fn("VcsGit.patchUntracked")(function* (
@@ -508,6 +679,10 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     defaultBranch,
     hasHead,
     mergeBase,
+    root,
+    resolve,
+    emptyTree,
+    submodules,
     status,
     diff,
     stats,
@@ -560,7 +735,7 @@ const untrackedBatch = Effect.fnUntraced(function* (
     }),
     (base) =>
       Effect.gen(function* () {
-        const git = makeGit(ctx.proc, { GIT_INDEX_FILE: `${base}.index` })
+        const git = makeGit(ctx.proc, { GIT_INDEX_FILE: `${base}.index` }, ctx.prefix)
         yield* git.intentToAdd(ctx.worktree, `${base}.list`)
         const [stats, patch] = yield* Effect.all(
           [
@@ -575,7 +750,9 @@ const untrackedBatch = Effect.fnUntraced(function* (
           { concurrency: 2 },
         )
         const wanted = new Set(eligible)
-        const headers = new Map<string, string>(eligible.map((file) => [`diff --git a/${file} b/${file}`, file]))
+        const headers = new Map<string, string>(
+          eligible.map((file) => [`diff --git a/${ctx.prefix ?? ""}${file} b/${ctx.prefix ?? ""}${file}`, file]),
+        )
         return {
           stats: new Map(stats.filter((item) => wanted.has(item.file)).map((item) => [item.file, item] as const)),
           // Only chunks with the default `a/` and `b/` prefixes match the per-file output; configured
@@ -609,10 +786,16 @@ const MAX_FOLDER_SCAN_MS = 1_000
  * `dir/` entry, as `git status` shows it, and a directory inside such a folder lists only its immediate entries, with
  * its subfolders again as one entry each.
  */
-const statusItems = Effect.fnUntraced(function* (ctx: Ctx, untracked: Untracked = "files") {
+const statusItems = Effect.fnUntraced(function* (ctx: Ctx, untracked: Untracked = "files", file?: string) {
+  if (file !== undefined) return { list: yield* ctx.git.status(ctx.directory, "all", [file]), more: undefined }
   if (untracked === "files") return { list: yield* ctx.git.status(ctx.directory, "all"), more: undefined }
 
-  const list = yield* ctx.git.status(ctx.directory)
+  const cached = ctx.directory === ctx.worktree ? yield* ctx.folderStatus : undefined
+  // Tracked changes use the real index, including its racy-clean timestamps and submodule state.
+  const list =
+    cached === undefined
+      ? yield* ctx.git.status(ctx.directory)
+      : [...(yield* ctx.git.status(ctx.directory, "no")), ...cached]
   const prefix = path.relative(ctx.worktree, ctx.directory).split(path.sep).join("/")
   if (
     !prefix ||
@@ -666,12 +849,18 @@ const batchPatches = Effect.fnUntraced(function* (ctx: Ctx, ref: string, list: I
 
   const result = yield* ctx.git.patchAll(ctx.directory, ref, {
     target: options?.target,
+    path: options?.path,
     context: options?.context ?? PATCH_CONTEXT_LINES,
     maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
   })
 
   return {
-    patches: chunksByFile(result, (index) => list[index]?.file),
+    patches: new Map(
+      [...chunksByFile(result, (index) => list[index]?.file)].map(([file, patch]) => [
+        ctx.prefix && file.startsWith(ctx.prefix) ? file.slice(ctx.prefix.length) : file,
+        patch,
+      ]),
+    ),
     capped: result.truncated,
   }
 })
@@ -773,30 +962,113 @@ const files = Effect.fnUntraced(function* (
 const diffAgainstRef = Effect.fnUntraced(function* (ctx: Ctx, ref: string, options?: GitDiffOptions) {
   const [list, stats, extra] = yield* Effect.all(
     [
-      ctx.git.diff(ctx.directory, ref, options?.target),
-      ctx.git.stats(ctx.directory, ref, options?.target),
-      options?.target ? Effect.succeed({ list: [], more: undefined }) : statusItems(ctx, options?.untracked),
+      ctx.git.diff(ctx.directory, ref, options?.target, options?.path),
+      ctx.git.stats(ctx.directory, ref, options?.target, options?.path),
+      options?.target
+        ? Effect.succeed({ list: [], more: undefined })
+        : statusItems(ctx, options?.untracked, options?.path),
     ],
     { concurrency: 3 },
   )
+  const selected = merge(
+    list,
+    extra.list.filter((item) => item.code === "??"),
+  ).filter((item) => options?.path === undefined || item.file === options.path)
   const rows = yield* files(
     ctx,
     ref,
-    merge(
-      list,
-      extra.list.filter((item) => item.code === "??"),
-    ),
+    selected,
     nums(stats),
-    yield* batchPatches(ctx, ref, list, options),
+    yield* batchPatches(
+      ctx,
+      ref,
+      selected.filter((item) => item.code !== "??"),
+      options,
+    ),
     options,
   )
   return withMore(rows, extra.more)
 })
 
-const track = Effect.fnUntraced(function* (ctx: Ctx, ref: string | undefined, options?: DiffOptions) {
+const track = Effect.fnUntraced(function* (ctx: Ctx, ref: string | undefined, options?: GitDiffOptions) {
   if (!ref) {
-    const status = yield* statusItems(ctx, options?.untracked)
-    return withMore(yield* files(ctx, ref, status.list, new Map(), emptyBatch(), options), status.more)
+    const status = yield* statusItems(ctx, options?.untracked, options?.path)
+    const list = status.list.filter((item) => options?.path === undefined || item.file === options.path)
+    return withMore(yield* files(ctx, ref, list, new Map(), emptyBatch(), options), status.more)
   }
   return yield* diffAgainstRef(ctx, ref, options)
+})
+
+/** Expand changed gitlinks using the commits recorded in the parent, never the child's branch base. */
+const review = Effect.fn("VcsGit.review")(function* (
+  ctx: Ctx,
+  ref: string | undefined,
+  options?: GitDiffOptions,
+): Effect.fn.Return<FileDiff.Info[], DiffError> {
+  const modules = yield* ctx.git.submodules(ctx.worktree, ref, options?.target)
+  const scope = path.relative(ctx.worktree, ctx.directory).split(path.sep).join("/")
+  // Running the parent's ref in a child repository would compare unrelated histories.
+  const inside = scope && (yield* ctx.git.root(ctx.directory)) !== (yield* ctx.git.root(ctx.worktree))
+  const rows = inside ? [] : yield* track(ctx, ref, options)
+  const children = yield* Effect.forEach(
+    modules.filter((item) =>
+      options?.path !== undefined
+        ? options.path.startsWith(`${item.file}/`)
+        : !scope || item.file.startsWith(`${scope}/`) || scope === item.file || scope.startsWith(`${item.file}/`),
+    ),
+    (item) =>
+      Effect.gen(function* () {
+        const directory = path.join(ctx.worktree, item.file)
+        const resolved = yield* Effect.promise(async () => {
+          if (!(await fs.lstat(directory).catch(() => undefined))?.isDirectory()) return
+          const [child, parent] = await Promise.all([fs.realpath(directory), fs.realpath(ctx.worktree)])
+          const relative = path.relative(parent, child)
+          if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+            return
+          return child
+        })
+        // An uninitialized submodule resolves to the superproject. Keep its gitlink summary only.
+        if (!resolved || (yield* ctx.git.root(directory)) !== resolved) return []
+        if (item.before && !(yield* ctx.git.resolve(directory, item.before))) return []
+        if (item.after && !(yield* ctx.git.resolve(directory, item.after))) return []
+        if (
+          options?.untracked === "folders" &&
+          options.path === undefined &&
+          scope !== item.file &&
+          !scope.startsWith(`${item.file}/`)
+        )
+          return [
+            {
+              file: `${item.file}/`,
+              patch: "",
+              additions: 0,
+              deletions: 0,
+              status: item.before ? "modified" : "added",
+            } satisfies FileDiff.Info,
+          ]
+        const prefix = `${ctx.prefix ?? ""}${item.file}/`
+        const child: Ctx = {
+          ...ctx,
+          git: makeGit(ctx.proc, undefined, prefix),
+          worktree: directory,
+          directory: inside ? ctx.directory : directory,
+          prefix,
+          // Child scans stay read-only; the parent's optional-write cache must not cross this boundary.
+          folderStatus: Effect.succeed(undefined),
+        }
+        const rows = yield* review(child, item.before ?? (yield* ctx.git.emptyTree(directory)), {
+          ...options,
+          path: options?.path?.slice(item.file.length + 1),
+          target: item.after,
+        })
+        return rows.map((row) => ({ ...row, file: `${item.file}/${row.file}` }))
+      }),
+    { concurrency: 2 },
+  )
+  const expanded = children.flat()
+  if (expanded.length === 0) return rows
+  const folders = new Set(expanded.filter((row) => row.file.endsWith("/")).map((row) => row.file.slice(0, -1)))
+  return [...rows.filter((row) => !folders.has(row.file)), ...expanded].toSorted(
+    (a, b) => Number(!!a.more) - Number(!!b.more) || a.file.localeCompare(b.file),
+  )
 })

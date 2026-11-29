@@ -1,0 +1,172 @@
+.sim-hierarchy {
+  --sim-tree-indent: 10px;
+  min-inline-size: 0;
+  padding: 2px 12px 12px;
+}
+.sim-hierarchy [role="tree"] {
+  margin: 8px -5px 0;
+}
+.sim-hierarchy [role="treeitem"] {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-block-size: 32px;
+  padding-block: 4px;
+  padding-inline: calc(4px + var(--sim-tree-depth, 0) * var(--sim-tree-indent)) 6px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.sim-hierarchy [role="treeitem"]:not([aria-level="1"])::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(1px + var(--sim-tree-depth, 0) * var(--sim-tree-indent));
+  border-inline-start: 1px solid var(--v2-border-border-muted);
+  content: "";
+  pointer-events: none;
+}
+.sim-hierarchy [role="treeitem"]:hover {
+  background: var(--v2-background-bg-layer-02);
+}
+.sim-hierarchy [role="treeitem"][aria-selected="true"] {
+  background: var(--v2-background-bg-layer-03);
+}
+@media (forced-colors: active) {
+  .sim-hierarchy [role="treeitem"][aria-selected="true"] {
+    border-inline-start: 2px solid Highlight;
+  }
+}
+.sim-hierarchy [role="treeitem"]:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: -2px;
+}
+.sim-node-toggle {
+  flex: 0 0 14px;
+  display: grid;
+  place-items: center;
+  color: var(--v2-icon-icon-muted);
+}
+.sim-node-toggle svg {
+  inline-size: 12px;
+  block-size: 12px;
+}
+.sim-node-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  line-height: 17px;
+}
+.sim-node-label,
+.sim-node-identifier,
+.sim-node-role {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sim-node-identifier,
+.sim-node-path,
+.sim-node-count,
+.sim-node-role {
+  color: var(--v2-text-text-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+.sim-node-identifier {
+  font-family: var(--font-family-mono);
+}
+.sim-node-path,
+.sim-node-count {
+  font-variant-numeric: tabular-nums;
+}
+.sim-node-count {
+  flex: none;
+  padding-inline: 4px;
+}
+.sim-node-role {
+  flex: 0 1 auto;
+  max-inline-size: 38%;
+}
+.sim-hierarchy-mode {
+  margin-block-start: 8px;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+@media (pointer: coarse) {
+  .sim-hierarchy [role="treeitem"] {
+    min-block-size: 40px;
+  }
+}
+
+.sim-properties {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-inline-size: 0;
+}
+.sim-properties .sim-property-section {
+  display: block;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.sim-property-section header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  border-block-end: 1px solid var(--v2-border-border-muted);
+  padding-block-end: 3px;
+}
+.sim-property-section h4 {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sim-property-section small,
+.sim-property-row dt {
+  color: var(--v2-text-text-muted);
+}
+.sim-property-section small {
+  font-size: 11px;
+}
+.sim-properties .sim-property-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(5ch, 0.85fr) minmax(0, 1.4fr) 24px;
+  align-items: baseline;
+  gap: 4px;
+  padding-block: 3px;
+  font-size: 12px;
+}
+.sim-property-row dt,
+.sim-property-row dd,
+.sim-property-section p,
+.sim-binding-details summary {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.sim-property-row dd {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.sim-property-row .sim-property-comment {
+  opacity: 0;
+  pointer-events: none;
+  align-self: start;
+}
+.sim-property-row:hover .sim-property-comment,
+.sim-property-row:focus-within .sim-property-comment {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+  .sim-property-row .sim-property-comment {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.sim-binding-details summary {
+  cursor: pointer;
+  padding-block: 4px;
+}

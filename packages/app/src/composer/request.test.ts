@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { IosReview } from "@opencode/schema/ios-review"
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
 import type { ImageAttachmentPart, Prompt } from "@/composer/state"
@@ -357,4 +358,57 @@ describe("buildPromptRequest", () => {
 
     expect(result.files.map((file) => file.uri)).toEqual([row.uri])
   })
+})
+
+test("sends readable iOS review text once while preserving delivered review metadata", () => {
+  const draft = {
+    id: "review-1",
+    udid: "simulator",
+    title: "Badge",
+    identifier: "demo.badge",
+    target: "property:width",
+    before: "34",
+    expected: { value: 54, tolerance: 0.5 },
+    properties: JSON.stringify({
+      ax: {
+        role: "Button",
+        frame: { x: 10, y: 12, width: 34, height: 48 },
+        attributes: { raw: "data:image/png;base64,AAA" },
+      },
+    }),
+    mapping: JSON.stringify({
+      file: "Demo/Demo.swift",
+      startLine: 13,
+      endLine: 14,
+      confidence: "exact",
+      evidenceKind: "fingerprint",
+    }),
+  }
+
+  const card = {
+    type: "note" as const,
+    origin: "ios-simulator",
+    icon: "monitor",
+    label: "Badge",
+    href: draft.id,
+    subject: IosReview.composerSubject(draft),
+    comment: "Widen the status badge.",
+  }
+
+  const result = buildPromptRequest({
+    prompt: [],
+    context: [{ ...card, key: "note:1", commentID: "1" }],
+    images: [],
+    text: "",
+    sessionDirectory: "/repo",
+  })
+
+  expect(result.text).not.toContain('{"')
+  expect(result.text).not.toContain("data:image")
+
+  for (const s of ["demo.badge", "width", "34 pt", "54 pt", "±0.5 pt", "Demo/Demo.swift:13", "fingerprint", draft.id])
+    expect(result.text).toContain(s)
+  expect(result.text.split(card.comment)).toHaveLength(2)
+  expect(result.comments).toEqual([card])
+  expect(IosReview.composerDraft(result.comments[0])).toEqual({ ...draft, note: card.comment })
 })

@@ -2434,6 +2434,763 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
   input: ExperimentalPersistentPtyConnectTokenInput,
 ) => Effect.Effect<ExperimentalPersistentPtyConnectTokenOutput, E>
 
+export type ExperimentalIosProjectRunInput = {
+  readonly sessionID: Session.ID
+  readonly command:
+    | { readonly action: "discover" }
+    | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
+    | { readonly action: "schemes"; readonly project: string }
+    | { readonly action: "boot" | "shutdown"; readonly udid: string }
+    | {
+        readonly action: "build" | "test" | "install"
+        readonly project: string
+        readonly scheme: string
+        readonly udid: string
+      }
+    | {
+        readonly action: "relaunch"
+        readonly project: string
+        readonly scheme: string
+        readonly udid: string
+        readonly inspect?: boolean
+      }
+}
+export type ExperimentalIosProjectRunOutput = {
+  readonly log: string
+  readonly projects?: ReadonlyArray<string>
+  readonly schemes?: ReadonlyArray<string>
+  readonly devices?: ReadonlyArray<{
+    readonly udid: string
+    readonly name: string
+    readonly state: string
+    readonly runtime: string
+  }>
+  readonly bundleId?: string
+}
+export type ExperimentalIosProjectRunOperation<E = never> = (
+  input: ExperimentalIosProjectRunInput,
+) => Effect.Effect<ExperimentalIosProjectRunOutput, E>
+
+export type ExperimentalIosPreviewRunInput = {
+  readonly sessionID: Session.ID
+  readonly udid: string
+  readonly bundleId: string
+  readonly buildId: string
+  readonly runtimeSessionId: string
+  readonly command:
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "constant"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "priority"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "alpha"
+        readonly value: number
+        readonly leaseSeconds?: number
+      }
+    | {
+        readonly action: "apply"
+        readonly targetId: string
+        readonly field: "isHidden" | "isEnabled"
+        readonly value: boolean
+        readonly leaseSeconds?: number
+      }
+    | { readonly action: "undo"; readonly editId: string }
+    | { readonly action: "reset" }
+}
+export type ExperimentalIosPreviewRunOutput = {
+  readonly nonce: string
+  readonly previewActive: boolean
+  readonly editId?: string
+}
+export type ExperimentalIosPreviewRunOperation<E = never> = (
+  input: ExperimentalIosPreviewRunInput,
+) => Effect.Effect<ExperimentalIosPreviewRunOutput, E>
+
+export type ExperimentalIosReviewListInput = { readonly sessionID: Session.ID }
+export type ExperimentalIosReviewListOutput = {
+  readonly comments: ReadonlyArray<{
+    readonly id: string
+    readonly udid: string
+    readonly bundleId?: string | undefined
+    readonly identifier: string
+    readonly title: string
+    readonly target: string
+    readonly note: string
+    readonly before?: string | undefined
+    readonly properties?: string | undefined
+    readonly mapping?: string | undefined
+    readonly capturedAt?: string | undefined
+    readonly buildId?: string | undefined
+    readonly runtimeSessionId?: string | undefined
+    readonly peer?:
+      | {
+          readonly identifier: string
+          readonly title?: string | undefined
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        }
+      | undefined
+    readonly screen?: {
+      readonly contentSizeCategory?: string
+      readonly userInterfaceStyle?: "light" | "dark"
+      readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+      readonly width: number
+      readonly height: number
+    }
+    readonly path?: ReadonlyArray<number> | undefined
+    readonly accessibilityPath?:
+      | { readonly kind: "accessibility" | "full"; readonly path: ReadonlyArray<number> }
+      | undefined
+    readonly expected?:
+      | { readonly value: string | number | boolean; readonly tolerance?: number | undefined }
+      | undefined
+    readonly revision: number
+    readonly status:
+      | "DRAFT"
+      | "OPEN"
+      | "IN_PROGRESS"
+      | "FIX_PROPOSED"
+      | "BUILDING"
+      | "VERIFYING"
+      | "AWAITING_REVIEW"
+      | "RESOLVED"
+      | "REOPENED"
+      | "FAILED"
+      | "OUTDATED"
+      | "CANNOT_VERIFY"
+    readonly createdAt: string
+    readonly replies: ReadonlyArray<{
+      readonly author: "developer" | "agent"
+      readonly text: string
+      readonly at: string
+    }>
+    readonly attempts: ReadonlyArray<{
+      readonly strategy: string
+      readonly at: string
+      readonly failure?: string | undefined
+    }>
+    readonly verification?:
+      | {
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }
+      | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }>
+      | undefined
+  }>
+}
+export type ExperimentalIosReviewListOperation<E = never> = (
+  input: ExperimentalIosReviewListInput,
+) => Effect.Effect<ExperimentalIosReviewListOutput, E>
+
+export type ExperimentalIosReviewSubmitInput = {
+  readonly sessionID: Session.ID
+  readonly comments: ReadonlyArray<{
+    readonly id: string
+    readonly udid: string
+    readonly bundleId?: string | undefined
+    readonly identifier: string
+    readonly title: string
+    readonly target: string
+    readonly note: string
+    readonly before?: string | undefined
+    readonly properties?: string | undefined
+    readonly mapping?: string | undefined
+    readonly capturedAt?: string | undefined
+    readonly buildId?: string | undefined
+    readonly runtimeSessionId?: string | undefined
+    readonly peer?:
+      | {
+          readonly identifier: string
+          readonly title?: string | undefined
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        }
+      | undefined
+    readonly screen?: {
+      readonly contentSizeCategory?: string
+      readonly userInterfaceStyle?: "light" | "dark"
+      readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+      readonly width: number
+      readonly height: number
+    }
+    readonly path?: ReadonlyArray<number> | undefined
+    readonly accessibilityPath?:
+      | { readonly kind: "accessibility" | "full"; readonly path: ReadonlyArray<number> }
+      | undefined
+    readonly expected?:
+      | { readonly value: string | number | boolean; readonly tolerance?: number | undefined }
+      | undefined
+  }>
+}
+export type ExperimentalIosReviewSubmitOutput = {
+  readonly comments: ReadonlyArray<{
+    readonly id: string
+    readonly udid: string
+    readonly bundleId?: string | undefined
+    readonly identifier: string
+    readonly title: string
+    readonly target: string
+    readonly note: string
+    readonly before?: string | undefined
+    readonly properties?: string | undefined
+    readonly mapping?: string | undefined
+    readonly capturedAt?: string | undefined
+    readonly buildId?: string | undefined
+    readonly runtimeSessionId?: string | undefined
+    readonly peer?:
+      | {
+          readonly identifier: string
+          readonly title?: string | undefined
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        }
+      | undefined
+    readonly screen?: {
+      readonly contentSizeCategory?: string
+      readonly userInterfaceStyle?: "light" | "dark"
+      readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+      readonly width: number
+      readonly height: number
+    }
+    readonly path?: ReadonlyArray<number> | undefined
+    readonly accessibilityPath?:
+      | { readonly kind: "accessibility" | "full"; readonly path: ReadonlyArray<number> }
+      | undefined
+    readonly expected?:
+      | { readonly value: string | number | boolean; readonly tolerance?: number | undefined }
+      | undefined
+    readonly revision: number
+    readonly status:
+      | "DRAFT"
+      | "OPEN"
+      | "IN_PROGRESS"
+      | "FIX_PROPOSED"
+      | "BUILDING"
+      | "VERIFYING"
+      | "AWAITING_REVIEW"
+      | "RESOLVED"
+      | "REOPENED"
+      | "FAILED"
+      | "OUTDATED"
+      | "CANNOT_VERIFY"
+    readonly createdAt: string
+    readonly replies: ReadonlyArray<{
+      readonly author: "developer" | "agent"
+      readonly text: string
+      readonly at: string
+    }>
+    readonly attempts: ReadonlyArray<{
+      readonly strategy: string
+      readonly at: string
+      readonly failure?: string | undefined
+    }>
+    readonly verification?:
+      | {
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }
+      | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }>
+      | undefined
+  }>
+}
+export type ExperimentalIosReviewSubmitOperation<E = never> = (
+  input: ExperimentalIosReviewSubmitInput,
+) => Effect.Effect<ExperimentalIosReviewSubmitOutput, E>
+
+export type ExperimentalIosReviewEvidenceInput = {
+  readonly sessionID: Session.ID
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+}
+export type ExperimentalIosReviewEvidenceOutput = {
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+  readonly image: string
+  readonly source: "attachment" | "simulator"
+  readonly attachedAt: string
+  readonly capture?:
+    | { readonly capturedAt: string; readonly buildId: string; readonly runtimeSessionId: string }
+    | undefined
+}
+export type ExperimentalIosReviewEvidenceOperation<E = never> = (
+  input: ExperimentalIosReviewEvidenceInput,
+) => Effect.Effect<ExperimentalIosReviewEvidenceOutput, E>
+
+export type ExperimentalIosReviewAttachInput = {
+  readonly sessionID: Session.ID
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+  readonly revision: number
+  readonly image: string
+}
+export type ExperimentalIosReviewAttachOutput = {
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+}
+export type ExperimentalIosReviewAttachOperation<E = never> = (
+  input: ExperimentalIosReviewAttachInput,
+) => Effect.Effect<ExperimentalIosReviewAttachOutput, E>
+
+export type ExperimentalIosReviewCaptureInput = {
+  readonly sessionID: Session.ID
+  readonly id: string
+  readonly revision: number
+  readonly kind: "before" | "after"
+}
+export type ExperimentalIosReviewCaptureOutput = {
+  readonly id: string
+  readonly kind: "before" | "after" | "reference" | "annotation"
+}
+export type ExperimentalIosReviewCaptureOperation<E = never> = (
+  input: ExperimentalIosReviewCaptureInput,
+) => Effect.Effect<ExperimentalIosReviewCaptureOutput, E>
+
+export type ExperimentalIosReviewMutateInput = {
+  readonly sessionID: Session.ID
+  readonly id: string
+  readonly revision: number
+  readonly action:
+    | { readonly type: "reply"; readonly text: string }
+    | { readonly type: "edit"; readonly note: string }
+    | { readonly type: "delete" }
+    | { readonly type: "approve" }
+    | { readonly type: "reopen" }
+    | { readonly type: "attempt"; readonly strategy: string }
+    | { readonly type: "progress"; readonly status: "BUILDING" | "FIX_PROPOSED" | "VERIFYING" }
+    | { readonly type: "failure"; readonly reason: string }
+    | { readonly type: "verify" }
+}
+export type ExperimentalIosReviewMutateOutput = {
+  readonly comments: ReadonlyArray<{
+    readonly id: string
+    readonly udid: string
+    readonly bundleId?: string | undefined
+    readonly identifier: string
+    readonly title: string
+    readonly target: string
+    readonly note: string
+    readonly before?: string | undefined
+    readonly properties?: string | undefined
+    readonly mapping?: string | undefined
+    readonly capturedAt?: string | undefined
+    readonly buildId?: string | undefined
+    readonly runtimeSessionId?: string | undefined
+    readonly peer?:
+      | {
+          readonly identifier: string
+          readonly title?: string | undefined
+          readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        }
+      | undefined
+    readonly screen?: {
+      readonly contentSizeCategory?: string
+      readonly userInterfaceStyle?: "light" | "dark"
+      readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+      readonly width: number
+      readonly height: number
+    }
+    readonly path?: ReadonlyArray<number> | undefined
+    readonly accessibilityPath?:
+      | { readonly kind: "accessibility" | "full"; readonly path: ReadonlyArray<number> }
+      | undefined
+    readonly expected?:
+      | { readonly value: string | number | boolean; readonly tolerance?: number | undefined }
+      | undefined
+    readonly revision: number
+    readonly status:
+      | "DRAFT"
+      | "OPEN"
+      | "IN_PROGRESS"
+      | "FIX_PROPOSED"
+      | "BUILDING"
+      | "VERIFYING"
+      | "AWAITING_REVIEW"
+      | "RESOLVED"
+      | "REOPENED"
+      | "FAILED"
+      | "OUTDATED"
+      | "CANNOT_VERIFY"
+    readonly createdAt: string
+    readonly replies: ReadonlyArray<{
+      readonly author: "developer" | "agent"
+      readonly text: string
+      readonly at: string
+    }>
+    readonly attempts: ReadonlyArray<{
+      readonly strategy: string
+      readonly at: string
+      readonly failure?: string | undefined
+    }>
+    readonly verification?:
+      | {
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }
+      | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly at: string
+          readonly outcome: "passed" | "failed" | "outdated" | "unavailable"
+          readonly reason: string
+          readonly actual?: string | number | boolean | undefined
+          readonly buildId?: string | undefined
+          readonly capturedAt?: string | undefined
+        }>
+      | undefined
+  }>
+}
+export type ExperimentalIosReviewMutateOperation<E = never> = (
+  input: ExperimentalIosReviewMutateInput,
+) => Effect.Effect<ExperimentalIosReviewMutateOutput, E>
+
+export type ExperimentalIosSimulatorDevicesOutput = {
+  readonly devices: ReadonlyArray<{ readonly udid: string; readonly name: string }>
+}
+export type ExperimentalIosSimulatorDevicesOperation<E = never> = () => Effect.Effect<
+  ExperimentalIosSimulatorDevicesOutput,
+  E
+>
+
+export type ExperimentalIosSimulatorFrameInput = { readonly udid: string; readonly mode?: "calibrated" | "passive" }
+export type ExperimentalIosSimulatorFrameOutput = {
+  readonly image: string
+  readonly pixelWidth: number
+  readonly pixelHeight: number
+  readonly logicalWidth?: number
+  readonly logicalHeight?: number
+  readonly capturedAt: string
+  readonly reference?: { readonly pixelWidth: number; readonly pixelHeight: number; readonly capturedAt: string }
+}
+export type ExperimentalIosSimulatorFrameOperation<E = never> = (
+  input: ExperimentalIosSimulatorFrameInput,
+) => Effect.Effect<ExperimentalIosSimulatorFrameOutput, E>
+
+export type ExperimentalIosSimulatorSnapshotInput = { readonly udid: string; readonly detail?: "quick" | "full" }
+export type ExperimentalIosSimulatorSnapshotOutput = {
+  readonly runtime?: string
+  readonly hierarchyKind?: "accessibility" | "full"
+  readonly image: string
+  readonly width: number
+  readonly height: number
+  readonly elements: ReadonlyArray<{
+    readonly label: string
+    readonly identifier: string
+    readonly role: string
+    readonly attributes?: { readonly [x: string]: string }
+    readonly path?: ReadonlyArray<number>
+    readonly ancestors?: ReadonlyArray<{
+      readonly label: string
+      readonly identifier: string
+      readonly role: string
+      readonly path: ReadonlyArray<number>
+    }>
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+  }>
+}
+export type ExperimentalIosSimulatorSnapshotOperation<E = never> = (
+  input: ExperimentalIosSimulatorSnapshotInput,
+) => Effect.Effect<ExperimentalIosSimulatorSnapshotOutput, E>
+
+export type ExperimentalIosSimulatorActionInput = {
+  readonly udid: string
+  readonly action:
+    | { readonly type: "tap"; readonly x: number; readonly y: number }
+    | { readonly type: "longPress"; readonly x: number; readonly y: number }
+    | {
+        readonly type: "swipe"
+        readonly fromX: number
+        readonly fromY: number
+        readonly toX: number
+        readonly toY: number
+        readonly durationMs?: number
+      }
+    | { readonly type: "scroll"; readonly direction: "up" | "down" | "left" | "right" }
+    | { readonly type: "inputText"; readonly text: string }
+    | { readonly type: "key"; readonly key: "Home" | "Enter" }
+    | { readonly type: "appearance"; readonly mode: "light" | "dark" }
+}
+export type ExperimentalIosSimulatorActionOutput = { readonly ok: true }
+export type ExperimentalIosSimulatorActionOperation<E = never> = (
+  input: ExperimentalIosSimulatorActionInput,
+) => Effect.Effect<ExperimentalIosSimulatorActionOutput, E>
+
+export type ExperimentalIosSimulatorCapabilitiesInput = { readonly udid: string }
+export type ExperimentalIosSimulatorCapabilitiesOutput = { readonly capabilities: { readonly [x: string]: boolean } }
+export type ExperimentalIosSimulatorCapabilitiesOperation<E = never> = (
+  input: ExperimentalIosSimulatorCapabilitiesInput,
+) => Effect.Effect<ExperimentalIosSimulatorCapabilitiesOutput, E>
+
+export type ExperimentalIosSimulatorSystemInput = {
+  readonly udid: string
+  readonly command:
+    | { readonly action: "openUrl"; readonly url: string }
+    | { readonly action: "launch"; readonly bundleId: string }
+    | { readonly action: "terminate"; readonly bundleId: string }
+    | { readonly action: "appearance"; readonly value: "light" | "dark" }
+    | { readonly action: "contrast"; readonly value: "enabled" | "disabled" }
+    | { readonly action: "statusBar"; readonly time: string; readonly batteryLevel?: number }
+    | { readonly action: "statusBar"; readonly time?: string; readonly batteryLevel: number }
+    | { readonly action: "location"; readonly latitude: number; readonly longitude: number }
+    | { readonly action: "clearLocation" }
+    | { readonly action: "clearStatusBar" }
+    | { readonly action: "screenshot" }
+    | { readonly action: "pasteboardRead" }
+    | { readonly action: "listApps" }
+    | { readonly action: "video"; readonly seconds: number }
+    | { readonly action: "pasteboardWrite"; readonly text: string }
+    | {
+        readonly action: "orientation"
+        readonly value: "portrait" | "landscapeLeft" | "landscapeRight" | "portraitUpsideDown"
+      }
+}
+export type ExperimentalIosSimulatorSystemOutput = { readonly text?: string; readonly path?: string }
+export type ExperimentalIosSimulatorSystemOperation<E = never> = (
+  input: ExperimentalIosSimulatorSystemInput,
+) => Effect.Effect<ExperimentalIosSimulatorSystemOutput, E>
+
+export type ExperimentalIosSimulatorSourceMapInput = {
+  readonly peerIdentifier?: string
+  readonly capture?: "fresh"
+  readonly udid: string
+  readonly bundleId: string
+  readonly identifier: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalIosSimulatorSourceMapOutput = {
+  readonly peer?: {
+    readonly identifier: string
+    readonly frames: ReadonlyArray<{
+      readonly x: number
+      readonly y: number
+      readonly width: number
+      readonly height: number
+    }>
+  }
+  readonly runtimeSessionId?: string
+  readonly previewActive?: boolean
+  readonly previewEnabled?: boolean
+  readonly screen?: {
+    readonly contentSizeCategory?: string
+    readonly userInterfaceStyle?: "light" | "dark"
+    readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    readonly width: number
+    readonly height: number
+  }
+  readonly build?: { readonly id: string; readonly gitRevision?: string }
+  readonly capturedAt: string
+  readonly matches: ReadonlyArray<{
+    readonly safeAreaFrame?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    readonly layoutGuides?: ReadonlyArray<{
+      readonly id: string
+      readonly identifier: string
+      readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+      readonly screenFrame?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    }>
+    readonly geometry?: {
+      readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+      readonly center: { readonly x: number; readonly y: number }
+    }
+    readonly appearance?: {
+      readonly alpha: number
+      readonly isHidden: boolean
+      readonly backgroundColor?: { readonly [x: string]: number }
+    }
+    readonly properties?: { readonly [x: string]: string | number | boolean | null }
+    readonly identifier?: string
+    readonly relatedDirections?: { readonly [x: string]: "ltr" | "rtl" }
+    readonly relatedFrames?: {
+      readonly [x: string]: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    }
+    readonly constraintDetails?: ReadonlyArray<{
+      readonly ownerId?: string
+      readonly registeredFor?: string
+      readonly runtimeClass?: string
+      readonly axis?: "horizontal" | "vertical" | "mixed"
+      readonly id: string
+      readonly identifier?: string
+      readonly firstItem?: string
+      readonly secondItem?: string
+      readonly firstAttribute: string
+      readonly secondAttribute: string
+      readonly relation: string
+      readonly multiplier: number
+      readonly constant: number
+      readonly priority: number
+      readonly isActive: boolean
+    }>
+    readonly className: string
+    readonly path: ReadonlyArray<number>
+    readonly constraints: ReadonlyArray<string>
+    readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    readonly source?: {
+      readonly evidenceLabel?: "identifier candidate"
+      readonly file: string
+      readonly startLine: number
+      readonly endLine: number
+      readonly confidence: "exact" | "relocated" | "heuristic"
+      readonly evidenceKind?: "identifier" | "fingerprint"
+    }
+    readonly instanceId?: string
+    readonly bindings?: ReadonlyArray<{
+      readonly kind: "creation" | "usage" | "property" | "constraint" | "modifier"
+      readonly name: string
+      readonly fingerprint: string
+      readonly evidence?: string
+      readonly fileSHA256: string
+      readonly buildId: string
+      readonly instanceId: string
+      readonly targetId?: string
+      readonly verification: "exact" | "relocated" | "unverified"
+      readonly startLine: number
+      readonly endLine: number
+      readonly source?: {
+        readonly language?: "swift"
+        readonly typeName?: string
+        readonly functionName?: string
+        readonly symbol?: string
+        readonly syntaxFingerprint?: string
+        readonly fileIdModule?: string
+        readonly workspaceAbsolutePath?: string
+        readonly repositoryPath?: string
+        readonly gitHead?: string
+        readonly buildGitRevision?: string
+        readonly origin?: { readonly startLine: number; readonly endLine: number; readonly sha256: string }
+        readonly file: string
+        readonly startLine: number
+        readonly endLine: number
+        readonly startColumn: number
+        readonly endColumn: number
+        readonly sha256: string
+        readonly snippet: string
+        readonly confidence: "exact" | "relocated"
+        readonly evidenceKind: "fingerprint"
+      }
+    }>
+  }>
+}
+export type ExperimentalIosSimulatorSourceMapOperation<E = never> = (
+  input: ExperimentalIosSimulatorSourceMapInput,
+) => Effect.Effect<ExperimentalIosSimulatorSourceMapOutput, E>
+
+export type ExperimentalIosSimulatorSourceCandidatesInput = {
+  readonly identifier: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalIosSimulatorSourceCandidatesOutput = {
+  readonly status: "none" | "unique" | "alternatives" | "incomplete"
+  readonly candidates: ReadonlyArray<{
+    readonly label: "candidate"
+    readonly kind: "accessibility" | "constraint"
+    readonly file: string
+    readonly line: number
+    readonly snippet: string
+    readonly fingerprint: string
+    readonly sha256: string
+  }>
+}
+export type ExperimentalIosSimulatorSourceCandidatesOperation<E = never> = (
+  input: ExperimentalIosSimulatorSourceCandidatesInput,
+) => Effect.Effect<ExperimentalIosSimulatorSourceCandidatesOutput, E>
+
+export type ExperimentalIosSimulatorSourceTargetsInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly file: string
+  readonly startLine: number
+  readonly endLine: number
+  readonly startColumn?: number
+  readonly endColumn?: number
+  readonly sha256?: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalIosSimulatorSourceTargetsOutput = {
+  readonly selectionBasis: "matchedFileHash" | "currentWorkspace"
+  readonly capturedAt: string
+  readonly build?: { readonly id: string; readonly gitRevision?: string }
+  readonly screen?: {
+    readonly contentSizeCategory?: string
+    readonly userInterfaceStyle?: "light" | "dark"
+    readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+    readonly width: number
+    readonly height: number
+  }
+  readonly matches: ReadonlyArray<{
+    readonly identifier: string
+    readonly instanceId: string
+    readonly path: ReadonlyArray<number>
+    readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    readonly kind: "creation" | "usage" | "property" | "constraint" | "modifier"
+    readonly name: string
+    readonly source: {
+      readonly language?: "swift"
+      readonly typeName?: string
+      readonly functionName?: string
+      readonly symbol?: string
+      readonly syntaxFingerprint?: string
+      readonly fileIdModule?: string
+      readonly workspaceAbsolutePath?: string
+      readonly repositoryPath?: string
+      readonly gitHead?: string
+      readonly buildGitRevision?: string
+      readonly origin?: { readonly startLine: number; readonly endLine: number; readonly sha256: string }
+      readonly file: string
+      readonly startLine: number
+      readonly endLine: number
+      readonly startColumn: number
+      readonly endColumn: number
+      readonly sha256: string
+      readonly snippet: string
+      readonly confidence: "exact" | "relocated"
+      readonly evidenceKind: "fingerprint"
+    }
+  }>
+}
+export type ExperimentalIosSimulatorSourceTargetsOperation<E = never> = (
+  input: ExperimentalIosSimulatorSourceTargetsInput,
+) => Effect.Effect<ExperimentalIosSimulatorSourceTargetsOutput, E>
+
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: Session.ID | undefined
   readonly directory?: string | undefined
@@ -2688,6 +3445,27 @@ export interface ExperimentalApi<E = never> {
     readonly remove: ExperimentalPersistentPtyRemoveOperation<E>
     readonly connectToken: ExperimentalPersistentPtyConnectTokenOperation<E>
   }
+  readonly iosProject: { readonly run: ExperimentalIosProjectRunOperation<E> }
+  readonly iosPreview: { readonly run: ExperimentalIosPreviewRunOperation<E> }
+  readonly iosReview: {
+    readonly list: ExperimentalIosReviewListOperation<E>
+    readonly submit: ExperimentalIosReviewSubmitOperation<E>
+    readonly evidence: ExperimentalIosReviewEvidenceOperation<E>
+    readonly attach: ExperimentalIosReviewAttachOperation<E>
+    readonly capture: ExperimentalIosReviewCaptureOperation<E>
+    readonly mutate: ExperimentalIosReviewMutateOperation<E>
+  }
+  readonly iosSimulator: {
+    readonly devices: ExperimentalIosSimulatorDevicesOperation<E>
+    readonly frame: ExperimentalIosSimulatorFrameOperation<E>
+    readonly snapshot: ExperimentalIosSimulatorSnapshotOperation<E>
+    readonly action: ExperimentalIosSimulatorActionOperation<E>
+    readonly capabilities: ExperimentalIosSimulatorCapabilitiesOperation<E>
+    readonly system: ExperimentalIosSimulatorSystemOperation<E>
+    readonly sourceMap: ExperimentalIosSimulatorSourceMapOperation<E>
+    readonly sourceCandidates: ExperimentalIosSimulatorSourceCandidatesOperation<E>
+    readonly sourceTargets: ExperimentalIosSimulatorSourceTargetsOperation<E>
+  }
   readonly automation: {
     readonly create: ExperimentalAutomationCreateOperation<E>
     readonly list: ExperimentalAutomationListOperation<E>
@@ -2859,8 +3637,10 @@ export type VcsDiffInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly mode: Vcs.Mode
   readonly base?: string | undefined
+  readonly path?: string | undefined
   readonly context?: number | undefined
   readonly untracked?: Vcs.Untracked | undefined
+  readonly "experimental.folder"?: string | undefined
 }
 export type VcsDiffOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<FileDiff.Info> }
 export type VcsDiffOperation<E = never> = (input: VcsDiffInput) => Effect.Effect<VcsDiffOutput, E>
