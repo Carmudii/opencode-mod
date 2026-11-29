@@ -97,11 +97,19 @@ export async function mockReviewPhones(page: Page) {
   const image =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAADICAAAAAA7VxsdAAAAKklEQVR4nO3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAADgZ07oAAFuUb5aAAAAAElFTkSuQmCC"
 
+  const frame = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 100
+    canvas.height = 200
+
+    return canvas.toDataURL("image/jpeg")
+  })
+
   await page.route("**/ios-simulator/devices", (route) => route.fulfill({ json: { devices } }))
   await page.route("**/ios-simulator/frame?*", (route) =>
     route.fulfill({
       json: {
-        image,
+        image: frame,
         pixelWidth: 100,
         pixelHeight: 200,
         logicalWidth: 100,
@@ -117,6 +125,7 @@ export async function mockReviewPhones(page: Page) {
         image,
         width: 100,
         height: 200,
+        hierarchyKind: new URL(route.request().url()).searchParams.get("detail") === "quick" ? "accessibility" : "full",
         elements: ["Badge", "Title", "Repeated", "Repeated", ""].map((label, i) => ({
           identifier: label,
           label,
@@ -255,7 +264,7 @@ export async function mockViewHierarchy(page: Page, sessionID: string) {
       json: {
         ...screen,
         image: images.screen,
-        hierarchyKind: "accessibility",
+        hierarchyKind: new URL(route.request().url()).searchParams.get("detail") === "quick" ? "accessibility" : "full",
         elements: [
           {
             identifier: "Photos",

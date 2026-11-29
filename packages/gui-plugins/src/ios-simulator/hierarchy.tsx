@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
@@ -18,10 +19,10 @@ export default function Hierarchy(props: {
 }) {
   const ctx = usePlugin<typeof Simulator>()
   const [query, setQuery] = createSignal("")
-  const [expanded, setExpanded] = createSignal(new Set<string>())
+  const [branches, setBranches] = createSignal(new Map<string, boolean>())
   const [focused, focus] = createSignal("")
-  const [limit, show] = createSignal(100)
-  const [full, setFull] = createSignal(false)
+  const [showAll, setShowAll] = createSignal<boolean>()
+  const full = () => showAll() ?? !props.live
   const raw = createMemo(() => hierarchy(props.elements, props.native))
   const compact = createMemo(() => (props.native ? raw() : focusedHierarchy(raw())))
 
@@ -51,26 +52,103 @@ export default function Hierarchy(props: {
     return index === undefined ? compact() : focusedHierarchy(raw(), index)
   })
 
-  const rows = createMemo(() => visibleNodes(tree(), expanded(), query(), props.sourceFile, ctx.t("simTreeContainer")))
+  const expanded = createMemo(() => {
+    const open = new Set<string>()
+    const saved = branches()
 
-  const firstMatch = createMemo(() => (query().trim() ? rows().findIndex((entry) => entry.matched) : -1))
-  const visible = createMemo(() => {
-    // A path can be deeper than a page. Include the first matching view together with its ancestors.
-    return rows()
-      .slice(0, Math.max(limit(), firstMatch() + 1))
-      .map((entry) => entry.node)
+    for (const node of tree().nodes.values()) {
+      if (node.children.length && (saved.get(node.key) ?? !node.kind)) open.add(node.key)
+    }
+
+    return open
   })
 
-  const tabKey = createMemo(() => visible().find((node) => node.key === focused())?.key ?? visible()[0]?.key)
+  const rows = createMemo(() => visibleNodes(tree(), expanded(), query(), props.sourceFile, ctx.t("simTreeContainer")))
+  const indexes = createMemo(() => new Map(rows().map(({ node }, index) => [node.key, index])))
+  const firstMatch = createMemo(() => (query().trim() ? rows().findIndex((entry) => entry.matched) : -1))
+  const tabKey = createMemo(() => (indexes().has(focused()) ? focused() : rows()[Math.max(0, firstMatch())]?.node.key))
+  const virtualized = () => rows().length > 200
+  const [pane, setPane] = createSignal<HTMLElement>()
+  const [inset, setInset] = createSignal(0)
   let container: HTMLDivElement | undefined
+  onMount(() => {
+    const list = container
+    const scroll = list?.closest<HTMLElement>(".sim-tree-pane")
+
+    if (!list || !scroll) return
+
+    const measure = () => {
+      if (scroll.clientHeight)
+        setInset(Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop))
+    }
+
+    measure()
+    setPane(scroll)
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroll)
+
+    if (list.parentElement) observer.observe(list.parentElement)
+    onCleanup(() => observer.disconnect())
+  })
+
+  const virtualizer = createVirtualizer<HTMLElement, HTMLDivElement>({
+    get enabled() {
+      return virtualized() && !!pane()
+    },
+    get count() {
+      return rows().length
+    },
+    getScrollElement: () => pane() ?? null,
+    estimateSize: () => 36,
+    overscan: 8,
+    get scrollMargin() {
+      return inset()
+    },
+    get scrollPaddingStart() {
+      return inset()
+    },
+    get getItemKey() {
+      const list = rows()
+
+      return (index: number) => list[index].node.key
+    },
+    get rangeExtractor() {
+      const index = indexes().get(tabKey() ?? "")
+
+      return (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+        const items = defaultRangeExtractor(range)
+
+        return index === undefined || items.includes(index) ? items : [...items, index].sort((a, b) => a - b)
+      }
+    },
+  })
+
+  const placed = createMemo(() => new Map(virtualizer.getVirtualItems().map((row) => [String(row.key), row])))
+  const rendered = createMemo(() => (virtualized() ? Array.from(placed().keys()) : Array.from(indexes().keys())))
+  let scrollFrame = 0
+  onCleanup(() => cancelAnimationFrame(scrollFrame))
+
+  function reveal(key: string, keyboard = false) {
+    const index = indexes().get(key)
+
+    if (index === undefined) return
+
+    if (virtualized()) virtualizer.scrollToIndex(index, { align: "auto" })
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = requestAnimationFrame(() => {
+      const row = container?.querySelector<HTMLElement>('[data-node-key="' + CSS.escape(key) + '"]')
+      const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
+      row?.scrollIntoView(options)
+
+      if (keyboard && focused() === key) row?.focus({ preventScroll: true })
+    })
+  }
+
   createKeyed(
     () => rows()[firstMatch()]?.node.key,
     (key) => {
-      const frame = requestAnimationFrame(() => {
-        const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
-        container?.querySelector('[data-node-key="' + CSS.escape(key) + '"]')?.scrollIntoView(options)
-      })
-      onCleanup(() => cancelAnimationFrame(frame))
+      focus(key)
+      reveal(key)
     },
   )
 
@@ -86,74 +164,36 @@ export default function Hierarchy(props: {
       ? ctx.t("simTreeOther")
       : node.label || node.identifier || node.role || ctx.t("simTreeContainer")
 
-  let lastLiveNodes: ReadonlyMap<string, ElementNode> | undefined
-  createKeyed(tree, (current) => {
-    const initial = new Set<string>()
-
-    // Expose the first branches down to measured elements, including chains of anonymous containers.
-    for (const node of Array.from(current.nodes.values())
-      .filter((node) => node.index !== undefined)
-      .slice(0, 24)) {
-      for (let parent = node.parent; parent; parent = parent.parent) {
-        if (parent.kind) break
-        initial.add(parent.key)
-      }
-    }
-
-    const key = selectedKey()
-    const selected = key ? current.nodes.get(key) : undefined
-
-    for (let parent = selected?.parent; parent; parent = parent.parent) initial.add(parent.key)
-    const previous = lastLiveNodes
-    lastLiveNodes = props.live ? current.nodes : undefined
-    if (props.live && previous) {
-      const open = expanded()
-      for (const key of current.nodes.keys()) {
-        if (!previous.has(key)) continue
-        if (open.has(key)) initial.add(key)
-        else initial.delete(key)
-      }
-      setExpanded(initial)
-      return
-    }
-    setExpanded(initial)
-    show(Math.max(100, rows().findIndex((entry) => entry.node === selected) + 1))
-  })
-
   createKeyed(selectedKey, (key) => {
     const selected = raw().nodes.get(key)
+
     if (!selected) return
+
     if (query() && !rows().some((entry) => entry.node.key === selected.key)) setQuery("")
     const node = tree().nodes.get(selected.key)
 
     if (!node) return
-    setExpanded((previous) => {
-      const next = new Set(previous)
+    setBranches((previous) => {
+      const next = new Map(previous)
 
-      for (let parent = node.parent; parent; parent = parent.parent) next.add(parent.key)
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.kind) next.set(parent.key, true)
+        else next.delete(parent.key)
+      }
 
       return next
     })
-
-    const index = rows().findIndex((entry) => entry.node === node)
-    show((previous) => Math.max(previous, index + 1))
     focus(node.key)
-
-    const frame = requestAnimationFrame(() => {
-      const options = { block: "nearest", inline: "nearest", container: "nearest" } as const
-      container?.querySelector('[aria-selected="true"]')?.scrollIntoView(options)
-    })
-
-    onCleanup(() => cancelAnimationFrame(frame))
+    reveal(node.key)
   })
 
   function toggle(node: ElementNode) {
     if (!node.children.length) return
-    setExpanded((previous) => {
-      const next = new Set(previous)
+    setBranches((previous) => {
+      const next = new Map(previous)
 
       if (next.has(node.key)) next.delete(node.key)
-      else next.add(node.key)
+      else next.set(node.key, !!node.kind)
 
       return next
     })
@@ -179,14 +219,20 @@ export default function Hierarchy(props: {
   }
 
   function move(index: number) {
-    const entry = visible()[index]
+    const entry = rows()[index]
 
     if (!entry) return
-    focus(entry.key)
-    container?.querySelector<HTMLElement>('[data-row="' + index + '"]')?.focus()
+    focus(entry.node.key)
+    reveal(entry.node.key, true)
   }
 
-  function keys(event: KeyboardEvent, node: ElementNode, index: number) {
+  function keys(event: KeyboardEvent) {
+    // A second key can arrive before the browser focuses a newly mounted row.
+    const index = indexes().get(tabKey() ?? "")
+
+    if (index === undefined) return
+    const node = rows()[index].node
+
     switch (event.key) {
       case "ArrowDown":
         move(index + 1)
@@ -198,15 +244,15 @@ export default function Hierarchy(props: {
         move(0)
         break
       case "End":
-        move(visible().length - 1)
+        move(rows().length - 1)
         break
       case "ArrowRight":
         if (!query().trim() && node.children.length && !expanded().has(node.key)) toggle(node)
-        else if (visible()[index + 1]?.parent === node) move(index + 1)
+        else if (rows()[index + 1]?.node.parent === node) move(index + 1)
         break
       case "ArrowLeft":
         if (!query().trim() && expanded().has(node.key)) toggle(node)
-        else if (node.parent) move(visible().findIndex((item) => item === node.parent))
+        else if (node.parent) move(indexes().get(node.parent.key) ?? -1)
         break
       case "Enter":
       case " ":
@@ -227,30 +273,60 @@ export default function Hierarchy(props: {
           aria-label={ctx.t("simTreeSearch")}
           placeholder={ctx.t("simTreeFilter")}
           value={query()}
-          onInput={(event) => {
-            setQuery(event.currentTarget.value)
-            show(100)
-          }}
+          onInput={(event) => setQuery(event.currentTarget.value)}
         />
       </div>
-      <div role="tree" aria-label={ctx.t("simTreeTitle")} ref={container}>
-        <For each={visible().map((entry) => entry.key)} fallback={<p>{ctx.t("simTreeNoMatch")}</p>}>
-          {(key, index) => {
-            const initial = visible()[index()]
+      <div
+        role="tree"
+        aria-label={ctx.t("simTreeTitle")}
+        ref={container}
+        tabindex={-1}
+        onKeyDown={keys}
+        style={virtualized() ? { position: "relative", height: virtualizer.getTotalSize() + "px" } : undefined}
+      >
+        <For
+          each={rendered()}
+          fallback={
+            <Show when={!rows().length}>
+              <p>{ctx.t("simTreeNoMatch")}</p>
+            </Show>
+          }
+        >
+          {(key) => {
+            const initial = tree().nodes.get(key)!
             const node = () => tree().nodes.get(key) ?? initial
+            const index = () => indexes().get(key) ?? -1
+            const position = () => virtualized() && placed().get(key)
+            const siblings = () => node().parent?.children ?? tree().roots
+            let row: HTMLDivElement | undefined
+            createKeyed(virtualized, () => {
+              queueMicrotask(() => {
+                if (row?.isConnected) virtualizer.measureElement(row)
+              })
+              onCleanup(() => queueMicrotask(() => virtualizer.measureElement(null)))
+            })
+            onCleanup(() => {
+              if (row && document.activeElement === row) container?.focus({ preventScroll: true })
+            })
             const isOpen = () => !!query().trim() || expanded().has(node().key)
+
             const count = () => {
               const index = node().index
+
               return index === undefined ? 0 : (props.reviewCount?.(index) ?? 0)
             }
+
             const source = () => {
               const index = node().index
+
               return index === undefined ? undefined : props.sourceFile?.(index)
             }
 
             return (
               <div
+                ref={row}
                 role="treeitem"
+                data-index={index()}
                 data-row={index()}
                 data-node-kind={node().kind ?? "element"}
                 data-node-key={node().key}
@@ -266,17 +342,28 @@ export default function Hierarchy(props: {
                   node().identifier && node().identifier !== label(node()) ? node().identifier : undefined
                 }
                 aria-level={rows()[index()]?.depth}
+                aria-setsize={virtualized() ? siblings().length : undefined}
+                aria-posinset={virtualized() ? siblings().indexOf(node()) + 1 : undefined}
                 aria-expanded={node().children.length ? isOpen() : undefined}
                 aria-selected={node().index !== undefined && props.selected === node().index}
                 tabIndex={tabKey() === node().key ? 0 : -1}
-                style={{ "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6) }}
+                style={{
+                  "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6),
+                  position: virtualized() ? "absolute" : undefined,
+                  top: virtualized() ? "0" : undefined,
+                  "inset-inline": virtualized() ? "0" : undefined,
+                  transform: (() => {
+                    const item = position()
+
+                    if (item) return "translateY(" + (item.start - inset()) + "px)"
+                  })(),
+                }}
                 title={[node().identifier, node().role, node().key, source()].filter(Boolean).join(" · ")}
                 onFocus={() => {
                   focus(node().key)
                   props.onFocusElement?.(node().index)
                 }}
                 onBlur={() => props.onFocusElement?.(undefined)}
-                onKeyDown={(event) => keys(event, node(), index())}
                 onPointerEnter={() => props.onHover?.(node().index)}
                 onPointerLeave={() => props.onHover?.(undefined)}
                 onClick={() => activate(node())}
@@ -326,13 +413,8 @@ export default function Hierarchy(props: {
         </For>
       </div>
       <Show when={differs() && !query().trim()}>
-        <Button class="sim-hierarchy-mode" size="small" variant="ghost" onClick={() => setFull(!full())}>
+        <Button class="sim-hierarchy-mode" size="small" variant="ghost" onClick={() => setShowAll(!full())}>
           {full() ? ctx.t("simTreeFocused") : ctx.t("simTreeAll")}
-        </Button>
-      </Show>
-      <Show when={rows().length > visible().length}>
-        <Button size="small" onClick={() => show(visible().length + 100)}>
-          {ctx.t("simTreeShowMore")}
         </Button>
       </Show>
     </div>

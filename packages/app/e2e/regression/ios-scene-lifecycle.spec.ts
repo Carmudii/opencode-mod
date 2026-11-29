@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { holdRoute } from "../utils/app"
 import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
@@ -72,6 +73,36 @@ test("a project relaunch replaces the manual layer bundle on the same simulator"
   await page.keyboard.press("Escape")
   await expect(stage.locator('[data-texture="true"]')).toHaveCount(1)
   await expect(bundle).toHaveValue(next)
+})
+
+test("an expired native inspection requests full 2D geometry only after app layers fail", async ({ page }) => {
+  await page.clock.install()
+  const { panel, connection, side, add, launcher } = await openScene(page)
+  const tab = side.getByRole("tab", { name: "iOS Simulator", exact: true })
+  await tab.locator("..").getByRole("button", { name: "Close tab", exact: true }).click()
+  await expect(side.getByRole("tab", { name: "Review", exact: true })).toHaveAttribute("aria-selected", "true")
+  await page.clock.fastForward(6_000)
+  const native = await holdRoute(page, "**/ios-simulator/view-scene")
+  const fallback = await holdRoute(page, "**/ios-simulator/snapshot?*")
+
+  try {
+    await add.click()
+    await launcher.click()
+    await native.arrived
+    await expect(panel.getByRole("button", { name: "3D View Hierarchy" })).toHaveAttribute("aria-pressed", "true")
+    expect(fallback.requests).toHaveLength(0)
+    connection.available = false
+    native.release()
+    const request = await fallback.arrived
+    expect(new URL(request.url()).searchParams.get("detail")).toBe("full")
+    fallback.release()
+    await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toBeVisible()
+    await expect(panel.getByRole("treeitem", { name: /Photos/ })).toBeVisible()
+    expect(fallback.requests).toHaveLength(1)
+  } finally {
+    native.release()
+    fallback.release()
+  }
 })
 
 test("reopening after a failed native recapture retries before restoring textured layers", async ({ page }) => {

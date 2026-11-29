@@ -36,7 +36,17 @@
   background: var(--v2-background-bg-layer-02);
 }
 .sim-hierarchy [role="treeitem"][aria-selected="true"] {
-  background: var(--v2-background-bg-layer-03);
+  background: color-mix(in srgb, var(--v2-border-border-focus) 16%, var(--v2-background-bg-layer-03));
+}
+.sim-hierarchy [role="treeitem"][aria-selected="true"]::after {
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: var(--v2-border-border-focus);
+  content: "";
+  pointer-events: none;
 }
 @media (forced-colors: active) {
   .sim-hierarchy [role="treeitem"][aria-selected="true"] {

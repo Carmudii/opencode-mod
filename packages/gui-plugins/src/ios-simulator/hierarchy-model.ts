@@ -1,20 +1,9 @@
-import type { Component, Snapshot } from "./review-evidence"
+import type { Component } from "./review-evidence"
 
 type Identity = Pick<Component, "label" | "identifier" | "role">
 export type HierarchyElement = Identity &
   Pick<Component, "path" | "ancestors"> &
   Partial<Pick<Component, "width" | "height">>
-
-export function isFlatApplication(shot: Snapshot) {
-  const root = shot.elements[0]
-  return (
-    shot.hierarchyKind === "accessibility" &&
-    root?.role === "AXApplication" &&
-    root.path?.length === 0 &&
-    !!root.label.trim() &&
-    shot.elements.every((element) => element.path !== undefined && element.path.length <= 1)
-  )
-}
 
 export interface ElementNode extends Identity {
   key: string

@@ -1874,9 +1874,9 @@ const EndpointExperimentalIosSimulatorFrame =
 const EndpointExperimentalIosSimulatorSnapshot =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorSnapshotInput) =>
     preserveEffect<ExperimentalIosSimulatorSnapshotOutput>()(
-      raw["iosSimulator.snapshot"]({ query: { udid: input["udid"], detail: input["detail"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      raw["iosSimulator.snapshot"]({
+        query: { udid: input["udid"], detail: input["detail"], allowFullFallback: input["allowFullFallback"] },
+      }).pipe(Effect.mapError(mapClientError)),
     )
 
 const EndpointExperimentalIosSimulatorPointer =

@@ -7,5 +7,4 @@ export default {
   simTreeSearch: "Filter by name, identifier or source file",
   simTreeNoMatch: "No matching elements",
   simTreeContainer: "Container",
-  simTreeShowMore: "Show more elements",
 }

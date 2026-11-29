@@ -4,7 +4,10 @@
 
 The inspector runs on the macOS host serving an OpenCode session. Its
 authenticated snapshot endpoint pairs a PNG from simctl with either a quick
-accessibility tree from idb or a full XCTest hierarchy from Maestro. Overlay positions use
+accessibility tree from idb or a full XCTest hierarchy from Maestro. Inspect requests
+the full hierarchy on entry and displays the measured rows together. If that capture
+fails, the user can retry it or request an accessibility snapshot. Live mode tracks
+accessibility changes independently. Overlay positions use
 logical screen points normalized by the captured screen size. An accessibility
 node can describe several views or omit them altogether. Its tree position
 identifies an observation within one capture.
@@ -56,11 +59,11 @@ a second capture.
 
 1. Open a session for the iOS repository and expand **Toggle review**. Select **iOS Simulator** in the panel chooser. The same panel runs in the browser and Electron.
 2. Select a running device in the toolbar, or use **Tools → Project and build** to select a project and scheme, build a Debug application, and launch it.
-3. **Inspect** opens with the hierarchy on the left, the simulator in the middle and properties on the right. Both side panels scroll independently. On a narrow panel, **Hierarchy** and **Properties** open over the viewport. The tree folds anonymous containers and groups repeated accessibility identifiers. Expand a group to select a specific instance, or choose **Show all nodes** to inspect every node in the current capture. The filter searches the complete capture. **Load full hierarchy** requests additional layout elements from the simulator. **Interact** sends taps, swipes and keyboard input.
+3. **Inspect** opens with the hierarchy on the left, the simulator in the middle and properties on the right. Both side panels scroll independently. On a narrow panel, **Hierarchy** and **Properties** open over the viewport. Captured hierarchies show all nodes by default. Choose **Show focused hierarchy** to fold anonymous containers and group repeated accessibility identifiers. Expand a group to select a specific instance. The filter searches the complete capture in either view. **Interact** sends taps, swipes and keyboard input.
 4. Right-click an element or press Shift+F10, write a comment, and press Enter to attach it to the current chat draft. Add more comments on other elements, properties or constraints, then use the ordinary chat **Send**. The code review shortcut (⌘+Enter on macOS, Ctrl+Enter elsewhere) sends just the current comment immediately. Before sending, select a draft card to edit it or remove it from chat. The inspector clears its pending markers when the comments leave the composer.
 5. Expand the app selector in **Properties** for SDK inspection of an instrumented Debug build. Request a fresh capture for runtime properties and constraints. Verified source links open the declaration in the existing file viewer. Expand **Review evidence** on the selected element to view sent observations, compare captures, or verify a measured criterion. The agent receives readable comments, measurements and any source ranges included by the reviewer.
 
-If a named application's quick accessibility capture contains only direct children, Inspect automatically requests the full XCTest hierarchy. The quick capture stays usable while the request runs and if it fails. Choose **Load full hierarchy** to retry. **Show all nodes** reveals measured anonymous containers at their original hierarchy paths.
+The first capture requests the full XCTest hierarchy. Scroll, filter, or press End in the tree to reach later rows in that capture. If the request fails, choose **Retry full hierarchy** or **Use accessibility snapshot**. After an accessibility snapshot, **Load full hierarchy** requests the layout elements measured by XCTest.
 
 Advanced inspection requires the optional Debug-only SDK in the target. The build, install, removal and opt-in capture instructions are in the [SDK guide](README.md).
 

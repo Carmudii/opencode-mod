@@ -17,7 +17,6 @@
 .sim-device,
 .sim-tools,
 .sim-side-switch,
-.sim-caption,
 .sim-zoom,
 .sim-keys,
 .sim-keys form,
@@ -259,10 +258,27 @@
 .sim-hit[data-inspected="true"]:not([aria-pressed="true"]) {
   box-shadow: inset 0 0 0 1px var(--v2-border-border-focus);
 }
-.sim-hit[aria-pressed="true"],
 .sim-region-box {
   background: color-mix(in srgb, var(--v2-border-border-focus) 15%, transparent);
   box-shadow: inset 0 0 0 2px var(--v2-border-border-focus);
+}
+.sim-hit[aria-pressed="true"]::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  content: "";
+  border: 2px solid var(--v2-border-border-focus);
+  background: color-mix(in srgb, var(--v2-border-border-focus) 15%, transparent);
+  box-shadow:
+    inset 0 0 0 1px #fff,
+    inset 0 0 0 2px #101010,
+    0 0 0 1px #fff,
+    0 0 0 2px #101010;
+}
+.sim-hit[aria-pressed="true"]:focus-visible::after {
+  outline: 2px dashed var(--v2-border-border-focus);
+  outline-offset: 3px;
 }
 .sim-hit:focus-visible {
   outline: 2px solid var(--v2-border-border-focus);
@@ -273,21 +289,6 @@
   pointer-events: none;
   outline: 1px dashed var(--v2-border-border-strong);
   outline-offset: -1px;
-}
-.sim-caption {
-  justify-content: center;
-  flex-wrap: wrap;
-  min-inline-size: 0;
-  min-block-size: 22px;
-  padding: 2px 8px 7px;
-  color: var(--v2-text-text-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.sim-caption strong {
-  font-weight: 500;
-  color: var(--v2-text-text-base);
 }
 .sim-region {
   z-index: 11;

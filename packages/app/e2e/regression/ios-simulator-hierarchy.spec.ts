@@ -68,6 +68,7 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   const all = hierarchy.getByRole("button", { name: "Show all nodes", exact: true })
   const focused = hierarchy.getByRole("button", { name: "Show focused hierarchy", exact: true })
   const group = tree.getByRole("treeitem", { name: "SwiftUI review 5", exact: true })
+  await focused.click()
   await expect(all).toBeVisible()
   await expect(row([...content, 0]).locator(".sim-node-identifier")).toHaveText("demo.badge")
   await expect(tree.getByRole("treeitem", { name: "Badge", exact: true })).toHaveCount(1)
@@ -151,7 +152,7 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   await expect(cards).toHaveCount(0)
 })
 
-test("a flat application hierarchy loads its full tree automatically and stays selectable through a failed load and retry", async ({
+test("Inspect publishes the complete hierarchy together and retries a failed capture without showing quick rows", async ({
   page,
 }) => {
   await openSession(page, { name: "Trail", seed: { panes: { ses_trail: { review: true } } } })
@@ -193,15 +194,15 @@ test("a flat application hierarchy loads its full tree automatically and stays s
   ]
 
   const requests: string[] = []
-  const failFirst = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   await page.route("**/ios-simulator/snapshot?*", async (route) => {
     const params = new URL(route.request().url()).searchParams
     const detail = params.get("detail")
     requests.push(params.get("udid") + "/" + detail)
 
-    if (detail === "full" && requests.filter((request) => request === "a/full").length === 1) {
-      await failFirst.promise
+    if (detail === "full" && requests.length === 1) await release.promise
 
+    if (detail === "full" && requests.length === 2) {
       return route.fulfill({ status: 503, json: { message: "Detailed inspection temporarily unavailable" } })
     }
 
@@ -220,43 +221,47 @@ test("a flat application hierarchy loads its full tree automatically and stays s
     const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
     const image = viewport.getByRole("img", { name: "Simulator screenshot" })
     const properties = panel.getByRole("region", { name: "Properties", exact: true })
-    const quickRoutes = hierarchy.getByRole("treeitem", { name: "Routes AXButton", exact: true })
+    const rows = hierarchy.getByRole("treeitem")
     const parent = hierarchy.getByRole("treeitem", { name: "Map controls", exact: true })
     const statusRow = hierarchy.getByRole("treeitem", { name: /^Trail status(?: AXStaticText)?$/ })
-    await expect(quickRoutes).toBeVisible()
-    await expect(statusRow).toHaveCount(1)
-    await expect.poll(() => requests).toEqual(["a/quick", "a/full"])
-    await expect(hierarchy.getByText("Loading view hierarchy…", { exact: true })).toBeVisible()
-    await expect(parent).toHaveCount(0)
-    await expect(image).toHaveAttribute("src", images.quick)
-    await quickRoutes.click()
-    await expect(properties.getByRole("heading", { name: "Routes", exact: true })).toBeVisible()
-    const failed = page.waitForResponse((res) => res.url().includes("/ios-simulator/snapshot?") && res.status() === 503)
-    failFirst.resolve()
-    await failed
-    const retry = hierarchy.getByRole("button", { name: "Load full hierarchy", exact: true })
-    await expect(retry).toBeEnabled()
-    await expect(quickRoutes).toHaveAttribute("aria-selected", "true")
-    await expect(image).toHaveAttribute("src", images.quick)
-    await hierarchy.getByRole("treeitem", { name: "Guide AXButton", exact: true }).click()
-    await expect(properties.getByRole("heading", { name: "Guide", exact: true })).toBeVisible()
-    expect(requests).toEqual(["a/quick", "a/full"])
-    await retry.click()
+    await expect.poll(() => requests).toEqual(["a/full"])
+    await expect(image).toHaveAttribute("src", /^data:image\/jpeg;base64,/)
+    await expect(rows).toHaveCount(0)
+    await expect(viewport.getByRole("button", { name: "Routes", exact: true })).toHaveCount(0)
+    release.resolve()
     await expect(parent).toBeVisible()
     await expect(image).toHaveAttribute("src", images.full)
-    await expect(retry).toHaveCount(0)
-    await expect(quickRoutes).toHaveCount(0)
     await expect(statusRow).toHaveCount(1)
+    const wrapper = hierarchy.locator('[role="treeitem"][data-node-key="root/0/1/0/1"]')
+    await expect(wrapper).toBeVisible()
+    await expect(hierarchy.getByRole("button", { name: "Show focused hierarchy", exact: true })).toBeEnabled()
+    const measuredKeys = full.map((element) => "root/" + element.path.join("/"))
+    expect(await rows.evaluateAll((items) => items.map((row) => row.getAttribute("data-node-key")))).toEqual(
+      expect.arrayContaining(measuredKeys),
+    )
+    const guideRow = hierarchy.locator('[role="treeitem"][data-node-key="root/0/1/0/1/3"]')
+    await guideRow.click()
     const selected = hierarchy.getByRole("treeitem", { selected: true })
     await expect(selected).toHaveAttribute("data-node-key", "root/0/1/0/1/3")
     await expect(selected).toHaveAccessibleDescription("fixture.guide")
     await expect(viewport.getByRole("button", { name: "Guide", exact: true, pressed: true })).toBeVisible()
+    expect(requests).toEqual(["a/full"])
+    await panel.getByRole("button", { name: "Refresh", exact: true }).click()
+    const retry = panel.getByRole("button", { name: "Retry full hierarchy", exact: true })
+    await expect(retry).toBeEnabled()
+    await expect(
+      panel.getByRole("alert").filter({ hasText: "Detailed inspection temporarily unavailable" }),
+    ).toBeVisible()
+    await expect(selected).toHaveAccessibleDescription("fixture.guide")
+    await expect(image).toHaveAttribute("src", images.full)
+    expect(requests).toEqual(["a/full", "a/full"])
+    await retry.click()
+    await expect(retry).toHaveCount(0)
+    await expect(selected).toHaveAttribute("data-node-key", "root/0/1/0/1/3")
     await selected.hover()
     const outline = viewport.locator(".sim-parent-outline")
     await expect(outline).toBeVisible()
     const outlinedParent = await outline.boundingBox()
-    await hierarchy.getByRole("button", { name: "Show all nodes", exact: true }).click()
-    const wrapper = hierarchy.locator('[role="treeitem"][data-node-key="root/0/1/0/1"]')
     await expect(wrapper).toHaveAccessibleName("Container")
     await wrapper.press("Enter")
     await expect(wrapper).toHaveAttribute("aria-selected", "true")
@@ -270,14 +275,15 @@ test("a flat application hierarchy loads its full tree automatically and stays s
       .filter({ has: page.getByRole("heading", { name: "Bounds", exact: true }) })
 
     await expect(bounds.getByRole("definition")).toHaveText(["6 pt", "74 pt", "84 pt", "44 pt"])
-    expect(requests).toEqual(["a/quick", "a/full", "a/full"])
+    expect(requests).toEqual(["a/full", "a/full", "a/full"])
   } finally {
-    failFirst.resolve()
+    release.resolve()
   }
 })
 
 test("keyboard navigation survives a folded AX label disappearing and a whitespace-only filter", async ({ page }) => {
-  const { panel, tree, filter } = await openHierarchy(page)
+  const { panel, hierarchy, tree, filter } = await openHierarchy(page)
+  await hierarchy.getByRole("button", { name: "Show focused hierarchy", exact: true }).click()
   const child = tree.locator('[data-node-key="root/0/0/0/0/0/0/0"]')
   const review = tree.getByRole("treeitem", { name: "Review", exact: true })
   const group = tree.getByRole("treeitem", { name: "SwiftUI review 5", exact: true })
@@ -397,6 +403,38 @@ test("selecting Photos keeps review explicit and its SDK actions readable in a n
   await photo.click()
   await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
   await expect(photo).toHaveAttribute("aria-pressed", "true")
+  await properties.getByRole("heading", { name: "Photos", exact: true }).hover()
+  // Sample the selected edge and its adjacent fill on the uniform fixture after the hover cue disappears.
+  const screenshot = await photo.screenshot()
+
+  const contrast = await page.evaluate(
+    async (source) => {
+      const image = new Image()
+      image.src = source
+      await image.decode()
+      const canvas = document.createElement("canvas")
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const context = canvas.getContext("2d")!
+      context.drawImage(image, 0, 0)
+      const { data } = context.getImageData(0, Math.floor(canvas.height / 2), 6, 1)
+
+      const luminance = Array.from({ length: 6 }, (_, i) => {
+        const [r, g, b] = Array.from(data.subarray(i * 4, i * 4 + 3), (byte) => {
+          const channel = byte / 255
+
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        })
+
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      })
+
+      return (Math.max(...luminance) + 0.05) / (Math.min(...luminance) + 0.05)
+    },
+    "data:image/png;base64," + screenshot.toString("base64"),
+  )
+
+  expect(contrast).toBeGreaterThanOrEqual(3)
   await expect(comment).toHaveCount(0)
   await expect(cards).toHaveCount(0)
   await properties.getByText("Choose instrumented app", { exact: true }).click()

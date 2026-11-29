@@ -42,7 +42,7 @@ export function simulatorResumes() {
     const entry: Entry =
       last?.client === client && last.directory === directory
         ? last
-        : { client, directory, resume: { mode: "Inspect", detail: "quick", scene: 0, revision: 0, discovery: 0 } }
+        : { client, directory, resume: { mode: "Inspect", detail: "full", scene: 0, revision: 0, discovery: 0 } }
 
     sessions.delete(key)
     sessions.set(key, entry)

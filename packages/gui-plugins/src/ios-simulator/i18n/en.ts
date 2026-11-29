@@ -48,6 +48,8 @@ export default {
   readingTree: "Reading hierarchy…",
   readingProperties: "Loading properties…",
   loadFullHierarchy: "Load full hierarchy",
+  retryFullHierarchy: "Retry full hierarchy",
+  useAccessibilitySnapshot: "Use accessibility snapshot",
   loadingFullHierarchy: "Loading view hierarchy…",
   selectElement: "Select an element to see its properties.",
   commentElement: "Add review comment",

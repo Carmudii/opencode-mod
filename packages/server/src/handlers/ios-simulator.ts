@@ -52,8 +52,8 @@ export const frame = Effect.fn(function* (udid: string, mode?: "calibrated" | "p
     : image
 })
 export const simulatorDevices = () => Simulator.simulatorDevices().pipe(Effect.mapError(unavailable))
-export const simulatorSnapshot = (udid: string, detail?: "quick" | "full") =>
-  Simulator.simulatorSnapshot(udid, detail).pipe(
+export const simulatorSnapshot = (udid: string, detail?: "quick" | "full", allowFullFallback?: boolean) =>
+  Simulator.simulatorSnapshot(udid, detail, allowFullFallback).pipe(
     Effect.map(({ image, width, height, elements, runtime, hierarchyKind }) => ({
       image,
       width,

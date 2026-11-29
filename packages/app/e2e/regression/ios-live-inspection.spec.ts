@@ -82,12 +82,13 @@ async function openStation(page: Page) {
   const input: string[] = []
   const reads: string[] = []
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname
+    const url = new URL(request.url())
+    const path = url.pathname
 
     if (request.method() === "GET" && /\/ios-simulator\/(live-frame|live-hierarchy|frame|snapshot)$/.test(path)) {
       reads.push(path)
 
-      if (path.endsWith("/snapshot")) snapshots.push(device(request))
+      if (path.endsWith("/snapshot")) snapshots.push(device(request) + "/" + url.searchParams.get("detail"))
     }
 
     if (request.method() === "POST" && path.includes("/ios-simulator/")) input.push(path)
@@ -104,14 +105,15 @@ async function openStation(page: Page) {
   await page.route("**/ios-simulator/snapshot?*", (route) => {
     const id = device(route.request())
     const index = devices[id].index
+    const full = new URL(route.request().url()).searchParams.get("detail") === "full"
 
     return route.fulfill({
       json: {
         width: 100,
         height: 200,
-        hierarchyKind: "accessibility",
+        hierarchyKind: full ? "full" : "accessibility",
         image: pictures[index].png,
-        elements: [gateRow(index)],
+        elements: [{ ...gateRow(index), path: full ? [0, 1, 3] : [0] }],
       },
     })
   })
@@ -230,6 +232,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
   try {
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await expect(simulator.tree.getByRole("button", { name: "Show focused hierarchy", exact: true })).toBeVisible()
     await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
     await expect(simulator.panel.getByRole("heading", { name: "Gate 1" })).toBeVisible()
     const firstRead = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
@@ -252,6 +255,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     }
 
     await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(simulator.tree.getByRole("button", { name: "Show all nodes", exact: true })).toBeVisible()
     await expect(simulator.tree.getByRole("status")).toHaveCount(0)
     await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toHaveCount(0)
     await simulator.photo.evaluate((img: HTMLImageElement) => img.decode())
@@ -261,7 +265,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(viewport.getByRole("region", { name: "Control simulator screen" })).toHaveCount(0)
     await simulator.photo.click({ button: "right" })
     await expect(page.getByRole("dialog", { name: "Review comment" })).toHaveCount(0)
-    expect(simulator.snapshots).toEqual(["a"])
+    expect(simulator.snapshots).toEqual(["a/full"])
     expect(simulator.prompts).toEqual([])
     expect(simulator.input).toEqual([])
 
@@ -287,7 +291,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].png)
     await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/, selected: true })).toHaveAttribute(
       "data-node-key",
-      "root/0",
+      "root/0/1/3",
     )
     await expect(x).toHaveText("17 pt")
     await viewport.getByRole("button", { name: "Gate 2", exact: true }).click({ button: "right" })
@@ -301,7 +305,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(composer.getByText(instruction, { exact: true })).toBeVisible()
     await simulator.watch.click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
-    expect(simulator.snapshots).toEqual(["a", "a"])
+    expect(simulator.snapshots).toEqual(["a/full", "a/full"])
     expect(simulator.prompts).toEqual([])
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
     await composer.getByRole("button", { name: "Send", exact: true }).click()
@@ -313,7 +317,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     expect(record).toMatchObject({
       udid: "a",
       identifier: "station.gate",
-      accessibilityPath: { kind: "accessibility", path: [0] },
+      accessibilityPath: { kind: "full", path: [0, 1, 3] },
       screen: { width: 100, height: 200 },
     })
     expect(JSON.parse(record.properties ?? "{}").ax).toMatchObject({
@@ -428,7 +432,7 @@ test("watching follows the selected phone and stops reading when its tab closes"
     await expect(simulator.panel.getByRole("button", { name: /^Simulator device/ })).toContainText("Phone B")
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
     await expect(simulator.tree.getByRole("treeitem", { name: /Boarding on B/ })).toBeVisible()
-    expect(simulator.snapshots).toEqual(["a"])
+    expect(simulator.snapshots).toEqual(["a/full"])
     expect(simulator.input).toEqual([])
     expect(simulator.prompts).toEqual([])
   } finally {
@@ -504,7 +508,7 @@ test("a live tree follows accessibility changes with stationary pixels and clear
     await expect(selected).toHaveCount(0)
     await expect(heading).toHaveCount(0)
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
-    expect(simulator.snapshots).toEqual(["a"])
+    expect(simulator.snapshots).toEqual(["a/full"])
     expect(simulator.input).toEqual([])
     expect(simulator.prompts).toEqual([])
   } finally {
@@ -552,7 +556,7 @@ test("switching sessions on the same phone isolates live rows from the previous 
     await expect(rows.filter({ hasText: "Annex open" })).toBeVisible()
     await expect(rows.filter({ hasText: /Gate 1|Departure board|Arrivals board/ })).toHaveCount(0)
     await expect(simulator.tree.getByRole("treeitem", { selected: true })).toHaveCount(0)
-    expect(simulator.snapshots).toEqual(["a", "a"])
+    expect(simulator.snapshots).toEqual(["a/full", "a/full"])
     expect(simulator.prompts).toEqual([])
   } finally {
     oldTree.release()

@@ -3203,7 +3203,11 @@ export type ExperimentalIosSimulatorFrameOperation<E = never> = (
   input: ExperimentalIosSimulatorFrameInput,
 ) => Effect.Effect<ExperimentalIosSimulatorFrameOutput, E>
 
-export type ExperimentalIosSimulatorSnapshotInput = { readonly udid: string; readonly detail?: "quick" | "full" }
+export type ExperimentalIosSimulatorSnapshotInput = {
+  readonly udid: string
+  readonly detail?: "quick" | "full"
+  readonly allowFullFallback?: boolean
+}
 export type ExperimentalIosSimulatorSnapshotOutput = {
   readonly runtime?: string
   readonly hierarchyKind?: "accessibility" | "full"

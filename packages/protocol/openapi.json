@@ -14644,6 +14644,15 @@
               "enum": ["quick", "full"]
             },
             "required": false
+          },
+          {
+            "name": "allowFullFallback",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -14829,6 +14838,7 @@
             }
           }
         },
+        "description": "Quick captures fall back to a full capture by default. Set allowFullFallback to false to report unavailable accessibility data immediately.",
         "summary": "Inspect a booted iOS simulator in screen points"
       }
     },

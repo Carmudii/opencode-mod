@@ -37,7 +37,7 @@ it.live(
       "source-map",
     ])
       expect((yield* request(path, false)).status).toBe(401)
-    for (const path of ["live-hierarchy?udid=any", "frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid"])
+    for (const path of ["live-hierarchy?udid=any", "frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid", "snapshot?udid=any&detail=quick&allowFullFallback=invalid"])
       expect((yield* request(path, true)).status).toBe(400)
     const conflict = yield* request(
       "live-frame?udid=00000000-0000-4000-8000-000000000000&visualOnly=true&responsive=true",

@@ -11,7 +11,6 @@ import { IosReview } from "@opencode/schema/ios-review"
 import { capture } from "./api"
 import Controls from "./controls"
 import Hierarchy from "./hierarchy"
-import { isFlatApplication } from "./hierarchy-model"
 import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
@@ -206,6 +205,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       const udid = deviceId()
 
       if (!inspect() || !livePreference().value || watching() || !panel.visible() || !visible() || !udid) return
+
+      // An instrumented 3D scene supplies its own tree. Only capture the 2D fallback if the SDK request fails.
+      if (view3D() && bundleId() && !layers.error) return
+
       return { api: api(), udid, revision: revision(), scene: scene(), detail: detail() }
     },
     async (key, signal) => {
@@ -257,16 +260,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     return inspect() && !watching() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
   })
-
-  createKeyed(
-    () => {
-      if (detail() !== "quick" || !panel.visible() || !visible() || frame.loading || frame.error || frozen()) return
-      const shot = current()
-      if (shot?.detail !== "quick" || shot.revision !== revision()) return
-      return isFlatApplication(shot.shot) || (view3D() && (!bundleId() || !!layers.error))
-    },
-    () => setDetail("full"),
-  )
 
   const rows = createMemo(() => {
     const shot = current()
@@ -389,7 +382,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     batch(() => {
       clearSelection()
       setView3D(false)
-      setDetail("quick")
+      setDetail("full")
       // A capture after watching needs a new screenshot and hierarchy from the same observation.
       changeScene((value) => value + 1)
       watchSeed =
@@ -417,7 +410,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       clearSelection()
       if (value === "Interact") {
         setView3D(false)
-        setDetail("quick")
+        setDetail("full")
         changeScene((v) => v + 1)
       }
       setMode(value)
@@ -430,7 +423,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       requestApp(undefined)
       editApp(undefined)
       recaptureLayers(0)
-      setDetail("quick")
+      setDetail("full")
       changeScene((v) => v + 1)
       preference().set({ udid })
     })
@@ -539,7 +532,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             clearSelection()
             requestApp(undefined)
             editApp(undefined)
-            setDetail("quick")
+            setDetail("full")
             changeScene((v) => v + 1)
             changeDevice(udid)
             rediscover((v) => v + 1)
@@ -549,7 +542,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     </details>
   )
 
+  const reading = () => list.loading || frame.loading || (view3D() && layers.loading)
   const pending = () => list.error ?? (inspect() && !watching() && !current()?.native ? frame.error : undefined)
+
+  function loadFullHierarchy() {
+    if (detail() === "full") refresh((value) => value + 1)
+    else setDetail("full")
+  }
 
   return (
     <section class="sim-panel" aria-label={ctx.t("workspace")} data-focus-scope>
@@ -671,7 +670,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         refresh={() =>
                           batch(() => {
                             clearSelection()
-                            setDetail("quick")
+                            setDetail("full")
                             changeScene((v) => v + 1)
                             refresh((v) => v + 1)
                           })
@@ -742,14 +741,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           aria-label={ctx.t("simTreeTitle")}
         >
           <h2 class="sim-pane-heading">{ctx.t("simTreeTitle")}</h2>
-          <Show when={current()?.shot.hierarchyKind === "accessibility"}>
+          <Show when={current()?.shot.hierarchyKind === "accessibility" && !frame.error}>
             <div class="sim-tree-detail">
-              <Button
-                size="small"
-                variant="ghost"
-                disabled={frame.loading}
-                onClick={() => (detail() === "full" ? refresh((v) => v + 1) : setDetail("full"))}
-              >
+              <Button size="small" variant="ghost" disabled={frame.loading} onClick={loadFullHierarchy}>
                 {ctx.t(detail() === "full" && frame.loading ? "loadingFullHierarchy" : "loadFullHierarchy")}
               </Button>
             </div>
@@ -765,11 +759,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             when={watching() ? live.tree()?.elements : (current()?.native?.navigator ?? current()?.shot.elements)}
             fallback={
               <Show
-                when={
-                  inspect() &&
-                  !pending() &&
-                  (watching() ? deviceId() && !live.unavailable() : list.loading || frame.loading)
-                }
+                when={inspect() && !pending() && (watching() ? deviceId() && !live.unavailable() : reading())}
                 fallback={
                   <Show when={!pending() && !watching()}>
                     <p class="sim-empty">{ctx.t(inspect() ? "noElements" : "inspectHierarchy")}</p>
@@ -852,9 +842,21 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           </Show>
           <Show when={pending()}>
             {(cause) => (
-              <p role="alert" class="sim-inline-status">
-                {String(cause())}
-              </p>
+              <div class="sim-inline-status">
+                <p role="alert">{String(cause())}</p>
+                <Show when={!list.error && frame.error}>
+                  <div class="flex flex-wrap gap-2">
+                    <Button size="small" onClick={loadFullHierarchy}>
+                      {ctx.t("retryFullHierarchy")}
+                    </Button>
+                    <Show when={detail() === "full"}>
+                      <Button size="small" variant="ghost" onClick={() => setDetail("quick")}>
+                        {ctx.t("useAccessibilitySnapshot")}
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
             )}
           </Show>
           <Show
@@ -982,7 +984,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 when={properties()}
                 fallback={
                   <Show
-                    when={inspect() && !watching() && !current() && (list.loading || frame.loading) && !pending()}
+                    when={inspect() && !watching() && !current() && reading() && !pending()}
                     fallback={<p class="sim-empty">{ctx.t("selectElement")}</p>}
                   >
                     <SimulatorLoading kind="properties" label={ctx.t("readingProperties")} />

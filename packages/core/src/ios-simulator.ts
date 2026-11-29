@@ -5,6 +5,7 @@ import { simulatorSystemCapabilities, simulatorSystemCommand } from "./ios-simul
 import type { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Data, Effect } from "effect"
+import { once } from "node:events"
 import { execFile } from "node:child_process"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -97,7 +98,8 @@ export function* snapshotElements(
   if (frame && (label || identifier || role || (detail === "full" && root.children?.length)))
     yield { ...identity, ...frame, attributes: a, ancestors }
   const parents = [...ancestors, identity]
-  for (const [index, child] of (root.children ?? []).entries()) yield* snapshotElements(child, detail, [...path, index], parents)
+  for (const [index, child] of (root.children ?? []).entries())
+    yield* snapshotElements(child, detail, [...path, index], parents)
 }
 
 const selectBootedDevice = Effect.fn(function* (requested?: string) {
@@ -114,44 +116,132 @@ const selectBootedDevice = Effect.fn(function* (requested?: string) {
 export const selectDevice = (requested?: string) =>
   selectBootedDevice(requested).pipe(Effect.map((device) => device.udid))
 
-async function hierarchy(udid: string, signal: AbortSignal): Promise<View> {
-  const maestro = await maestroPath()
-  const { stdout } = await run(maestro, ["--device", udid, "hierarchy", "--no-ansi"], {
-    signal,
-    timeout: 120000,
-    maxBuffer: 32 * 1024 * 1024,
-  })
-  // On first use Maestro prints a telemetry notice before the hierarchy.
-  const start = stdout.search(/^\{/m)
-  const end = stdout.lastIndexOf("\n}")
-  if (start < 0 || end < start) throw new Error("Maestro returned no accessibility hierarchy")
-  return JSON.parse(stdout.slice(start, end + 2))
+const fullCaptures = new Map<string, EventTarget>()
+
+// Maestro pretty-prints the root closing brace at column zero before cleaning up
+// its XCTest runner. Start the screenshot there, but require a successful exit.
+export async function captureFullSnapshot(
+  cli: string,
+  udid: string,
+  signal: AbortSignal,
+  screenshot: (signal: AbortSignal) => Promise<Buffer>,
+) {
+  signal.throwIfAborted()
+  let active
+  while ((active = fullCaptures.get(udid))) {
+    await once(active, "released", { signal })
+    signal.throwIfAborted()
+  }
+  const slot = new EventTarget()
+  fullCaptures.set(udid, slot)
+  try {
+    return await runFullSnapshot(cli, udid, signal, screenshot)
+  } finally {
+    fullCaptures.delete(udid)
+    slot.dispatchEvent(new Event("released"))
+  }
 }
 
-export const simulatorSnapshot = Effect.fn(function* (requested?: string, detail: "quick" | "full" = "full") {
+async function runFullSnapshot(
+  cli: string,
+  udid: string,
+  signal: AbortSignal,
+  screenshot: (signal: AbortSignal) => Promise<Buffer>,
+) {
+  const controller = new AbortController()
+  const captureSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(120000)])
+  const printed = Promise.withResolvers<void>()
+  const command = run(cli, ["--device", udid, "hierarchy", "--no-ansi"], {
+    signal: captureSignal,
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  // execFile can reject on abort before the process exits. Keep the device slot
+  // through close, allowing Maestro a short grace period for its own cleanup.
+  const closed = new Promise<void>((resolve) => command.child.once("close", () => resolve()))
+  let escalation: ReturnType<typeof setTimeout> | undefined
+  const escalate = () => {
+    escalation = setTimeout(() => {
+      if (command.child.exitCode === null && command.child.signalCode === null) command.child.kill("SIGKILL")
+    }, 500)
+  }
+  captureSignal.addEventListener("abort", escalate, { once: true })
+  let newline = false
+  const onData = (chunk: Buffer | string) => {
+    const text = typeof chunk === "string" ? chunk : chunk.toString()
+    if ((newline && text.startsWith("}")) || text.includes("\n}")) {
+      printed.resolve()
+      command.child.stdout?.off("data", onData)
+    }
+    newline = text.endsWith("\n")
+  }
+  command.child.stdout?.on("data", onData)
+  const hierarchy = command.then(({ stdout }) => {
+    // On first use Maestro prints a telemetry notice before the hierarchy.
+    const start = stdout.search(/^\{/m)
+    const end = stdout.lastIndexOf("\n}")
+    if (start < 0 || end < start) throw new Error("Maestro returned no accessibility hierarchy")
+    return JSON.parse(stdout.slice(start, end + 2)) as View
+  })
+  hierarchy.then(() => printed.resolve(), printed.reject)
+  const image = printed.promise.then(() => screenshot(captureSignal))
+  try {
+    const [root, png] = await Promise.all([hierarchy, image])
+    return { root, png }
+  } finally {
+    controller.abort()
+    await Promise.allSettled([command, image, closed])
+    clearTimeout(escalation)
+    captureSignal.removeEventListener("abort", escalate)
+  }
+}
+
+async function screenshot(udid: string, signal: AbortSignal) {
+  const dir = await mkdtemp(join(tmpdir(), "opencode-simulator-"))
+  try {
+    const path = join(dir, "screen.png")
+    await run("/usr/bin/xcrun", ["simctl", "io", udid, "screenshot", path], { signal, timeout: 20000 })
+    return await readFile(path, { signal })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+export async function readSnapshot(
+  udid: string,
+  detail: "quick" | "full",
+  allowFullFallback: boolean,
+  signal: AbortSignal,
+  quickReader: (target: string, cancel: AbortSignal) => Promise<View | undefined> = idbHierarchy,
+  fullReader = async (target: string, cancel: AbortSignal) =>
+    captureFullSnapshot(await maestroPath(), target, cancel, (s) => screenshot(target, s)),
+) {
+  const quick = detail === "quick" ? await quickReader(udid, signal) : undefined
+  signal.throwIfAborted()
+  if (quick) return { root: quick, png: await screenshot(udid, signal), hierarchyKind: "accessibility" as const }
+  if (detail === "quick" && !allowFullFallback)
+    throw new Error("Accessibility snapshot unavailable. Check idb and the selected simulator.")
+  return { ...(await fullReader(udid, signal)), hierarchyKind: "full" as const }
+}
+
+export const simulatorSnapshot = Effect.fn(function* (
+  requested?: string,
+  detail: "quick" | "full" = "full",
+  allowFullFallback = true,
+) {
   const { udid, runtime } = yield* selectBootedDevice(requested)
   return yield* Effect.tryPromise({
     try: async (signal) => {
-      const quick = detail === "quick" ? await idbHierarchy(udid, signal) : undefined
-      const root: View = quick ?? (await hierarchy(udid, signal))
-      const dir = await mkdtemp(join(tmpdir(), "opencode-simulator-"))
-      try {
-        const path = join(dir, "screen.png")
-        await run("/usr/bin/xcrun", ["simctl", "io", udid, "screenshot", path], { signal, timeout: 20000 })
-        const png = await readFile(path)
-        const screen = snapshotScreen(root, png.readUInt32BE(16), png.readUInt32BE(20))
-        return {
-          udid,
-          runtime,
-          hierarchyKind: quick ? ("accessibility" as const) : ("full" as const),
-          hierarchy: root,
-          image: "data:image/png;base64," + png.toString("base64"),
-          width: screen.width,
-          height: screen.height,
-          elements: Array.from(snapshotElements(root, quick ? "quick" : "full")),
-        }
-      } finally {
-        await rm(dir, { recursive: true, force: true })
+      const { root, png, hierarchyKind } = await readSnapshot(udid, detail, allowFullFallback, signal)
+      const screen = snapshotScreen(root, png.readUInt32BE(16), png.readUInt32BE(20))
+      return {
+        udid,
+        runtime,
+        hierarchyKind,
+        hierarchy: root,
+        image: "data:image/png;base64," + png.toString("base64"),
+        width: screen.width,
+        height: screen.height,
+        elements: Array.from(snapshotElements(root, hierarchyKind === "accessibility" ? "quick" : "full")),
       }
     },
     catch: unavailable,

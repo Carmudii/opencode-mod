@@ -5273,6 +5273,7 @@ export type ExperimentalIosSimulatorFrameOutput = {
 export type ExperimentalIosSimulatorSnapshotInput = {
   readonly udid: string
   readonly detail?: "quick" | "full" | undefined
+  readonly allowFullFallback?: boolean | undefined
 }
 
 export type ExperimentalIosSimulatorSnapshotOutput = {

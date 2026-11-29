@@ -1892,7 +1892,7 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/ios-simulator/snapshot`,
-              query: { udid: input["udid"], detail: input["detail"] },
+              query: { udid: input["udid"], detail: input["detail"], allowFullFallback: input["allowFullFallback"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 503],
               empty: false,

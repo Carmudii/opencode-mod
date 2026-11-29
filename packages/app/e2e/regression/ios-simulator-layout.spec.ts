@@ -12,13 +12,17 @@ for (const scheme of ["dark", "light"] as const) {
     await page.route("**/ios-simulator/devices", (route) =>
       route.fulfill({ json: { devices: [{ udid: "phone", name: "iPhone 16" }] } }),
     )
-    await page.route("**/ios-simulator/snapshot?*", async (route) =>
-      route.fulfill({
+    const captures: (string | null)[] = []
+    await page.route("**/ios-simulator/snapshot?*", (route) => {
+      captures.push(new URL(route.request().url()).searchParams.get("detail"))
+
+      return route.fulfill({
         json: {
           image:
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAYkAAANUAQMAAAB8LEMmAAAABlBMVEVBT17I0+AFsWRTAAAATUlEQVR42u3LsQkAAAgDsP7/tF7g4CIIyZ4EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4EStKYqiKMrjAgAAAAAAwKwBzjvPhWlKa5EAAAAASUVORK5CYII=",
           width: 393,
           height: 852,
+          hierarchyKind: "full",
           runtime: "iOS 18.6",
           elements: [
             { identifier: "screen", label: "Home", role: "Window", path: [], x: 0, y: 0, width: 393, height: 852 },
@@ -42,20 +46,20 @@ for (const scheme of ["dark", "light"] as const) {
               width: 110,
               height: 35,
             },
-            ...Array.from({ length: 40 }, (_, index) => ({
+            ...Array.from({ length: 130 }, (_, index) => ({
               identifier: "row-" + index,
               label: "Result " + (index + 1),
               role: "StaticText",
               path: [index + 2],
               x: 4,
-              y: index * 20,
+              y: index * 6,
               width: 90,
-              height: 18,
+              height: 5,
             })),
           ],
         },
-      }),
-    )
+      })
+    })
 
     const liveImage = await page.evaluate(() => {
       const canvas = document.createElement("canvas")
@@ -87,20 +91,26 @@ for (const scheme of ["dark", "light"] as const) {
     await target.hover()
     await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
     await expect(target).toHaveCSS("position", "absolute")
-    const caption = panel.getByText("Button · Search", { exact: true })
-    const coordinates = panel.getByText("x 140, y 690 · 110 × 35 pt", { exact: true })
     const parent = panel.locator(".sim-parent-outline")
-    await expect(caption).toBeVisible()
-    await expect(coordinates).toBeVisible()
+    await expect(panel.getByText("Button · Search", { exact: true })).toHaveCount(0)
+    await expect(
+      panel.getByRole("group", { name: "Image zoom and pan" }).getByRole("button", { name: "Reset image zoom" }),
+    ).toHaveText("100%")
     await expect(parent).toHaveCSS("pointer-events", "none")
     const group = panel.getByRole("button", { name: "Search area", exact: true })
     expect(await parent.boundingBox()).toEqual(await group.boundingBox())
     await panel.getByRole("button", { name: "Inspect", exact: true }).hover()
     await target.focus()
-    await expect(caption).toBeVisible()
+    await expect(target).toBeFocused()
     await expect(parent).toBeVisible()
     await target.click()
-    await expect(panel.getByRole("heading", { name: "Search", exact: true })).toBeVisible()
+    await expect(properties.getByRole("heading", { name: "Search", exact: true })).toBeVisible()
+
+    const bounds = properties
+      .getByRole("heading", { name: "Bounds", exact: true })
+      .locator("xpath=ancestor::section[1]")
+
+    await expect(bounds.getByRole("definition")).toHaveText(["140 pt", "690 pt", "110 pt", "35 pt"])
     await expect(panel.getByText("UDID", { exact: true })).toBeHidden()
     await expect(hierarchy).toBeInViewport()
     await expect(properties).toBeInViewport()
@@ -113,18 +123,27 @@ for (const scheme of ["dark", "light"] as const) {
     await expect.poll(() => panel.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
     const searchRow = hierarchy.getByRole("treeitem", { name: /Search Button/ })
     await expect(searchRow).toHaveAttribute("aria-selected", "true")
-    const lastRow = hierarchy.getByRole("treeitem", { name: /Result 40/ })
+    const lastRow = hierarchy.getByRole("treeitem", { name: "Result 130 StaticText", exact: true })
     await searchRow.press("End")
     await expect(lastRow).toBeFocused()
     await expect(lastRow).toBeInViewport()
+    await expect(lastRow).toHaveAttribute("data-node-key", "root/131")
+    await expect(hierarchy.getByRole("button", { name: "Show more elements" })).toHaveCount(0)
     expect(await viewport.boundingBox()).toEqual(middle)
+    await lastRow.press("Home")
+    const home = hierarchy.getByRole("treeitem", { name: "Home Window", exact: true })
+    await expect(home).toBeFocused()
+    await home.hover()
+    await page.mouse.wheel(0, 20_000)
+    await expect(lastRow).toBeInViewport()
     await lastRow.press("Enter")
-    await expect(viewport.getByRole("button", { name: "Result 40", exact: true })).toHaveAttribute(
+    await expect(viewport.getByRole("button", { name: "Result 130", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     )
     await target.click()
     await expect(searchRow).toBeInViewport()
+    expect(captures).toEqual(["full"])
     await panel.screenshot({ path: info.outputPath("wide.png") })
     await target.click({ button: "right" })
     const popup = page.getByRole("dialog", { name: "Review comment" })
@@ -167,16 +186,17 @@ for (const scheme of ["dark", "light"] as const) {
     await page.keyboard.press("Escape")
     await expect(device).toBeFocused()
     await target.focus()
-    await expect(coordinates).toBeVisible()
+    await expect(target).toBeFocused()
+    await expect(panel.getByText("x 140, y 690 · 110 × 35 pt", { exact: true })).toHaveCount(0)
     await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     await page.screenshot({ path: info.outputPath("inspect-narrow.png") })
 
     const inFlight = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    let frames = 0
+    const frames: (string | null)[] = []
     let holdNextFrame = false
     await page.route("**/ios-simulator/frame?*", async (route) => {
-      frames++
+      frames.push(new URL(route.request().url()).searchParams.get("mode"))
       if (holdNextFrame) {
         inFlight.resolve()
         await release.promise
@@ -246,10 +266,11 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(viewport).toHaveJSProperty("scrollTop", 0)
     holdNextFrame = true
     await inFlight.promise
-    const framesAtSwitch = frames
+    const framesAtSwitch = frames.length
     await panel.getByRole("button", { name: "Inspect", exact: true }).tap()
     release.resolve()
     await expect(panel.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", /^data:image\/png/)
+    const framesAtCapture = frames.length
     await panel.getByRole("button", { name: "Tools", exact: true }).click()
     const tools = page.getByRole("dialog", { name: "Tools" })
     await expect(tools.getByText("Project and build", { exact: true })).toBeVisible()
@@ -272,7 +293,8 @@ for (const scheme of ["dark", "light"] as const) {
       .locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
       .filter({ hasText: "Check the selected region" })
     await expect(card).toContainText("Screen region · 10 × 10 pt")
-    expect(frames).toBe(framesAtSwitch)
+    expect(frames.slice(framesAtSwitch)).not.toContain("calibrated")
+    expect(frames).toHaveLength(framesAtCapture)
   })
 }
 
@@ -434,10 +456,13 @@ test("Rotate device refreshes geometry before the next landscape tap", async ({ 
   expect(Math.abs(result.action.y - 50)).toBeLessThan(2)
 })
 
-test("promotes a quick hierarchy without clearing the screenshot or the accessible tree", async ({ page }) => {
+test("an explicit accessibility fallback keeps its selection while loading full and the next phone starts in full", async ({
+  page,
+}) => {
   await openSession(page, { name: "Hierarchy", seed: { panes: { ses_hierarchy: { review: true } } } })
   const release = Promise.withResolvers<void>()
   const requests: string[] = []
+  const fallbackOptions: (string | null)[] = []
   const [image, liveImage] = await page.evaluate(() => {
     const canvas = document.createElement("canvas")
     return [canvas.toDataURL("image/png"), canvas.toDataURL("image/jpeg")]
@@ -462,6 +487,11 @@ test("promotes a quick hierarchy without clearing the screenshot or the accessib
     const udid = query.get("udid")
     const detail = query.get("detail")
     requests.push(udid + "/" + detail)
+    fallbackOptions.push(query.get("allowFullFallback"))
+
+    if (requests.length === 1 && detail === "full") {
+      return route.fulfill({ status: 503, json: { message: "Detailed inspection temporarily unavailable" } })
+    }
     const elements = [
       { identifier: "save", label: "Save " + udid, role: "Button", path: [0], x: 0, y: 0, width: 50, height: 20 },
     ]
@@ -485,24 +515,32 @@ test("promotes a quick hierarchy without clearing the screenshot or the accessib
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
   const tree = page.getByRole("region", { name: "View hierarchy" })
   const viewport = page.getByRole("region", { name: "Simulator image viewport" })
+  const basic = page.getByRole("button", { name: "Use accessibility snapshot", exact: true })
+  await expect(basic).toBeEnabled()
+  await expect(tree.getByRole("treeitem")).toHaveCount(0)
+  expect(requests).toEqual(["a/full"])
+  await basic.click()
   const quickRow = tree.getByRole("treeitem", { name: /Save a/ })
   await quickRow.click()
   await expect(quickRow).toHaveAttribute("aria-selected", "true")
-  expect(requests).toEqual(["a/quick"])
+  expect(requests).toEqual(["a/full", "a/quick"])
   await tree.getByRole("button", { name: "Load full hierarchy" }).click()
-  await expect.poll(() => requests).toEqual(["a/quick", "a/full"])
+  await expect.poll(() => requests).toEqual(["a/full", "a/quick", "a/full"])
   await expect(viewport.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", image)
   await expect(quickRow).toBeVisible()
   await expect(quickRow).toHaveAttribute("aria-selected", "true")
   await expect(tree.getByRole("treeitem", { name: /Layout container/ })).toHaveCount(0)
   release.resolve()
   await expect(tree.getByRole("treeitem", { name: /Layout container/ })).toBeVisible()
+  await expect(quickRow).toHaveAttribute("aria-selected", "true")
   await page.getByRole("button", { name: /^Simulator device/ }).click()
   await page.getByRole("option", { name: "Second phone" }).click()
   await expect(tree.getByRole("treeitem", { name: /Save b/ })).toBeVisible()
-  await expect(tree.getByRole("treeitem", { name: /Layout container/ })).toHaveCount(0)
+  await expect(tree.getByRole("treeitem", { name: /Layout container/ })).toBeVisible()
+  await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(0)
   await page.getByRole("button", { name: "Refresh", exact: true }).click()
-  await expect.poll(() => requests).toEqual(["a/quick", "a/full", "b/quick", "b/quick"])
+  await expect.poll(() => requests).toEqual(["a/full", "a/quick", "a/full", "b/full", "b/full"])
+  expect(fallbackOptions).toEqual([null, "false", null, null, null])
 })
 
 async function openBesideReview(page: Page) {
@@ -581,7 +619,14 @@ test("returning to the simulator restores the selected inspection and revalidate
   const held = await holdRoute(page, simulatorReads)
 
   const captures = () =>
-    held.requests.map((request) => new URL(request.url()).pathname.split("/").pop()).filter((name) => name !== "frame")
+    held.requests
+      .map((request) => {
+        const url = new URL(request.url())
+        const name = url.pathname.split("/").pop()
+
+        return name === "snapshot" ? name + "/" + url.searchParams.get("detail") : name
+      })
+      .filter((name) => name !== "frame")
 
   try {
     await review.click()
@@ -611,12 +656,12 @@ test("returning to the simulator restores the selected inspection and revalidate
 
   await expect(tree.getByRole("treeitem", { name: /Updated badge/ })).toHaveAttribute("aria-selected", "true")
   await expect(shot).toHaveAttribute("src", updated)
-  expect(captures().sort()).toEqual(["devices", "snapshot"])
+  expect(captures().sort()).toEqual(["devices", "snapshot/full"])
   next = badgeCapture(manual, "Manually refreshed badge")
   await panel.getByRole("button", { name: "Refresh", exact: true }).click()
   await expect(tree.getByRole("treeitem", { name: /Manually refreshed badge/ })).toBeVisible()
   await expect(shot).toHaveAttribute("src", manual)
-  expect(captures().sort()).toEqual(["devices", "devices", "snapshot", "snapshot"])
+  expect(captures().sort()).toEqual(["devices", "devices", "snapshot/full", "snapshot/full"])
 })
 
 test("closing Interact stops its live requests and cached pixels cannot authorize a tap on return", async ({

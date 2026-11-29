@@ -109,7 +109,11 @@ export const IosSimulatorEndpoints = [
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.snapshot", "/api/experimental/ios-simulator/snapshot", {
-    query: { udid: Schema.String, detail: Schema.optionalKey(Schema.Literals(["quick", "full"])) },
+    query: {
+      udid: Schema.String,
+      detail: Schema.optionalKey(Schema.Literals(["quick", "full"])),
+      allowFullFallback: Schema.optionalKey(booleanQuery),
+    },
     success: Schema.Struct({
       runtime: Schema.optionalKey(Schema.String),
       hierarchyKind: Schema.optionalKey(IosSimulator.HierarchyKind),
@@ -123,6 +127,7 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.snapshot",
       summary: "Inspect a booted iOS simulator in screen points",
+      description: "Quick captures fall back to a full capture by default. Set allowFullFallback to false to report unavailable accessibility data immediately.",
     }),
   ),
   HttpApiEndpoint.post("iosSimulator.pointer", "/api/experimental/ios-simulator/pointer", {
