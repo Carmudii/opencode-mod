@@ -104,6 +104,13 @@ test.skipIf(!udid)(
       const text = "test123"
       expect(await idbAction(device, { type: "inputText", text }, signal)).toBe(true)
       await observed(7, text)
+      expect(await idbAction(device, { type: "key", key: "ArrowLeft" }, signal)).toBe(true)
+      expect(await idbAction(device, { type: "key", key: "Backspace" }, signal)).toBe(true)
+      await observed(7, "test13")
+      expect(await idbAction(device, { type: "inputText", text: "Z" }, signal)).toBe(true)
+      await observed(7, "test1Z3")
+      expect(await idbAction(device, { type: "key", key: "Delete" }, signal)).toBe(true)
+      await observed(7, "test1Z")
     } finally {
       await simctl("uninstall", device, bundle)
     }

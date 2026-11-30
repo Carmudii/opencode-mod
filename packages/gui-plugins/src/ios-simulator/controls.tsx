@@ -1,128 +1,18 @@
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
 import { SimulatorLoading } from "./loading"
 import { liveFrame, matchesCalibratedSize, type FrameProps, type Picture } from "./live-frame"
 import { simulatorPointer } from "./pointer"
+import { corresponding } from "./gesture-frame"
+import { bindSimulatorKeyboard } from "./keyboard"
 import type Simulator from "./index"
 import type { ServerRef } from "@opencode/plugin/gui"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 
 type Point = { x: number; y: number }
-
-// The passive encoder can scale or recompress a screen. Compare only on input,
-// including the target neighborhoods so a small control is not averaged away.
-async function corresponding(
-  before: Picture,
-  after: Picture,
-  targets: Point[],
-  decode: (frame: Picture) => Promise<HTMLImageElement>,
-) {
-  if (!matchesCalibratedSize(before, after)) return false
-
-  if (before.image === after.image) return before.imageWidth === after.imageWidth
-  const localWidth = Math.max(1, Math.min(32, Math.round(Math.min(before.imageWidth, after.imageWidth) * 0.08)))
-
-  const localHeight = Math.max(
-    1,
-    Math.min(32, Math.round(Math.min(before.imageWidth / before.aspect, after.imageWidth / after.aspect) * 0.08)),
-  )
-
-  const side = 48
-
-  const samples = await Promise.all(
-    [before, after].map(async (frame) => {
-      const image = await decode(frame)
-      const w = image.naturalWidth
-      const h = image.naturalHeight
-
-      if (w !== frame.imageWidth || h !== frame.imageHeight) return
-      const canvas = document.createElement("canvas")
-      canvas.width = side
-      canvas.height = side + localHeight * targets.length
-      const context = canvas.getContext("2d", { willReadFrequently: true })
-
-      if (!context) return
-      context.imageSmoothingQuality = "high"
-      context.drawImage(image, 0, 0, side, side)
-
-      for (const [i, point] of targets.entries()) {
-        const sw = w * 0.08
-        const sh = h * 0.08
-        context.drawImage(
-          image,
-          Math.max(0, Math.min(w - sw, point.x * w - sw / 2)),
-          Math.max(0, Math.min(h - sh, point.y * h - sh / 2)),
-          sw,
-          sh,
-          0,
-          side + localHeight * i,
-          localWidth,
-          localHeight,
-        )
-      }
-
-      return context.getImageData(0, 0, canvas.width, canvas.height).data
-    }),
-  )
-
-  const [a, b] = samples
-
-  if (!a || !b) return false
-
-  const difference = (i: number, j: number) =>
-    (Math.abs(a[i * 4] - b[j * 4]) + Math.abs(a[i * 4 + 1] - b[j * 4 + 1]) + Math.abs(a[i * 4 + 2] - b[j * 4 + 2])) / 3
-
-  // Limit each cell's vote so a blinking badge cannot dominate the fixed landmarks.
-  const pixels = side * side
-  let aligned = 0
-  let reversed = 0
-  let quarter = 0
-  let threeQuarters = 0
-  const square = Math.abs(before.aspect - 1) < 0.02
-
-  for (let i = 0; i < pixels; i++) {
-    aligned += Math.min(48, difference(i, i))
-    reversed += Math.min(48, difference(i, pixels - 1 - i))
-
-    if (square) {
-      const rotated = (i % side) * side + side - 1 - Math.floor(i / side)
-      quarter += Math.min(48, difference(i, rotated))
-      threeQuarters += Math.min(48, difference(i, pixels - 1 - rotated))
-    }
-  }
-
-  const error = aligned / pixels
-  const alternate = (square ? Math.min(reversed, quarter, threeQuarters) : reversed) / pixels
-
-  if (error > 10 || alternate + 0.15 < error || (error > 1.5 && alternate <= error * 1.15)) return false
-
-  // Score small neighborhoods separately. A changed button at the intended point
-  // must not disappear into the screen-wide average; isolated JPEG noise may.
-  for (let n = 0; n < targets.length; n++) {
-    const sums = [0, 0, 0, 0]
-    const counts = [0, 0, 0, 0]
-
-    for (let y = 0; y < localHeight; y++) {
-      for (let x = 0; x < localWidth; x++) {
-        const i = (side + n * localHeight + y) * side + x
-        const block = Number(x * 2 >= localWidth) + 2 * Number(y * 2 >= localHeight)
-        sums[block] += Math.min(100, difference(i, i))
-        counts[block]++
-      }
-    }
-
-    if (
-      sums.some((sum, i) => sum > counts[i] * 10) ||
-      sums.reduce((total, sum) => total + sum, 0) > localWidth * localHeight * 6
-    )
-      return false
-  }
-
-  return true
-}
 
 type DisplayFrame = { image: string; width: number; height: number }
 
@@ -149,13 +39,20 @@ export default function Controls(
   }
 
   const warm = () => {
-    if (live.ready() && live.measured() && !live.recent() && !live.referenced(geometry()?.frame))
+    if (
+      live.ready() &&
+      live.measured() &&
+      !live.recent() &&
+      !live.referenceFor(geometry()?.frame) &&
+      !live.recentReference()
+    )
       void live.confirm().catch(() => {})
   }
 
   const [pending, setPending] = createSignal(0)
   const [error, setError] = createSignal("")
   const [text, setText] = createSignal("")
+  const [surface, setSurface] = createSignal<HTMLDivElement>()
   const [loaded, setLoaded] = createSignal<{ frame: Picture; udid: string; api: Api }>()
   onCleanup(() => {
     const decoded = loaded()
@@ -230,7 +127,7 @@ export default function Controls(
 
     if (!matchesCalibratedSize(frame, basis) || !matchesCalibratedSize(photo, basis)) return
 
-    return { width: basis.width, height: basis.height, frame }
+    return { width: basis.width, height: basis.height, frame, pointerGeometry: basis.pointerGeometry }
   }
 
   let start:
@@ -238,13 +135,15 @@ export default function Controls(
         width: number
         height: number
         frame: Picture
+        pointerGeometry: string | undefined
         point: Point
         time: number
         id: number | "wheel"
         clientX: number
         clientY: number
+        field?: AbortController
         stream?: ReturnType<typeof simulatorPointer>
-        fallback?: ReturnType<typeof Promise.withResolvers<LegacyInput | undefined>>
+        fallback: ReturnType<typeof Promise.withResolvers<LegacyInput | undefined>>
         rect: DOMRect
       }
     | undefined
@@ -260,19 +159,26 @@ export default function Controls(
 
   type Action = Parameters<Api["action"]>[0]["action"]
 
-  type Evidence = { size?: { width: number; height: number; frame: Picture }; targets?: Point[] }
-  type LegacyInput = Evidence & { action: Action }
+  type Evidence = { size?: NonNullable<ReturnType<typeof geometry>>; targets?: Point[]; field?: AbortController }
+
+  type LegacyInput = Evidence & { action: Action; focusSignal?: AbortSignal; deliverySignal?: AbortSignal }
+
   type Input =
     | LegacyInput
+    | { contact: Promise<LegacyInput | undefined> }
     | (Evidence & { stream: ReturnType<typeof simulatorPointer>; fallback: Promise<LegacyInput | undefined> })
+
   let wheelEnd: ReturnType<typeof setTimeout> | undefined
   let wheelPoint: Point | undefined
+  let keyboardField: AbortSignal | undefined
 
   function cancelPointer() {
     clearTimeout(wheelEnd)
     wheelPoint = undefined
     start?.stream?.cancel()
-    start?.fallback?.resolve(undefined)
+    start?.fallback.resolve(undefined)
+
+    start?.field?.abort()
     start = undefined
     pin(undefined)
   }
@@ -281,11 +187,12 @@ export default function Controls(
     const basis = live.measured()
     const frame = live.photo()
     const box = element.getBoundingClientRect()
+
     return (
       live.ready() &&
       basis?.width === down.width &&
       basis.height === down.height &&
-      (!down.stream || down.stream.geometry === basis.pointerGeometry) &&
+      (!down.pointerGeometry || down.pointerGeometry === basis.pointerGeometry) &&
       frame &&
       matchesCalibratedSize(frame, basis) &&
       Math.abs(box.width - down.rect.width) < 1 &&
@@ -296,6 +203,7 @@ export default function Controls(
   }
 
   let submit: ((input: Input) => void) | undefined
+
   function begin(
     id: number | "wheel",
     size: NonNullable<ReturnType<typeof geometry>>,
@@ -306,6 +214,7 @@ export default function Controls(
     clientY: number,
   ) {
     const calibration = live.measured()
+
     const stream =
       calibration?.pointer &&
       calibration.pointerGeometry &&
@@ -313,57 +222,74 @@ export default function Controls(
       Number.isInteger(size.height)
         ? simulatorPointer(props.udid, size.width, size.height, origin, calibration.pointerGeometry)
         : undefined
-    const fallback = stream ? Promise.withResolvers<LegacyInput | undefined>() : undefined
+
+    const fallback = Promise.withResolvers<LegacyInput | undefined>()
+    const field = id === "wheel" ? undefined : new AbortController()
+
+    if (field) keyboardField = field.signal
+
     if (!stream) pin(size.frame)
-    start = { ...size, id, point: origin, rect, time, clientX, clientY, stream, fallback }
-    if (stream && fallback)
+    start = { ...size, id, point: origin, rect, time, clientX, clientY, field, stream, fallback }
+
+    // Reserve the finger's place before a key can be typed into the tapped field.
+    if (stream)
       submit?.({
         size,
         targets: [{ x: origin.x / size.width, y: origin.y / size.height }],
+        field,
         stream,
         fallback: fallback.promise,
       })
+    else submit?.({ contact: fallback.promise })
   }
 
   function finish(end: Point, drag: boolean, time: number) {
     const down = start
+
     if (!down) return
     start = undefined
     clearTimeout(wheelEnd)
     wheelPoint = undefined
     pin(undefined)
     const normalized = (p: Point) => ({ x: p.x / down.width, y: p.y / down.height })
+
     const targets = drag
       ? [down.point, { x: (down.point.x + end.x) / 2, y: (down.point.y + end.y) / 2 }, end]
       : [down.point]
+
     const action: Action = drag
       ? { type: "swipe", fromX: down.point.x, fromY: down.point.y, toX: end.x, toY: end.y }
       : { type: time - down.time >= 500 ? "longPress" : "tap", ...down.point }
-    const legacy = { action, size: down, targets: targets.map(normalized) }
-    if (down.stream) {
-      down.stream.end(end)
-      down.fallback?.resolve(legacy)
-    } else submit?.(legacy)
+
+    const legacy = { action, size: down, targets: targets.map(normalized), field: down.field }
+    down.stream?.end(end)
+    down.fallback.resolve(legacy)
   }
 
   function wheel(e: WheelEvent & { currentTarget: HTMLElement }) {
     if (e.ctrlKey || (!e.deltaY && !e.deltaX) || !submit || full() || (start && start.id !== "wheel")) return
     const element = e.currentTarget
+
     if (start && !currentGeometry(start, element)) return cancelPointer()
     const size = start ?? geometry()
+
     if (!size) return
     const origin = wheelPoint ?? point(e, element, size)
     const rect = element.getBoundingClientRect()
     e.preventDefault()
     const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1
+
     // A positive wheel delta scrolls content up, as a finger moving towards the top does.
     const next = {
       x: Math.max(0, Math.min(size.width - 1, Math.round(origin.x - (e.deltaX * scale * size.width) / rect.width))),
       y: Math.max(0, Math.min(size.height - 1, Math.round(origin.y - (e.deltaY * scale * size.height) / rect.height))),
     }
+
     if (next.x === origin.x && next.y === origin.y) return
+
     if (!start) begin("wheel", size, origin, rect, e.timeStamp, e.clientX, e.clientY)
     const down = start
+
     if (!down) return
     down.stream?.move(next)
     wheelPoint = next
@@ -373,110 +299,190 @@ export default function Controls(
       else cancelPointer()
     }, 90)
   }
+
   createKeyed(
     () => interactive() && live.active() && { api: props.api, udid: props.udid, revision: props.revision },
     (key) => {
       const controller = new AbortController()
       const signal = controller.signal
-      const queue: Input[] = []
-      window.addEventListener("blur", cancelPointer, { signal })
-      window.addEventListener("pagehide", cancelPointer, { signal })
+      const queue: { input: Input; delivery: AbortSignal }[] = []
+      let windowInput = new AbortController()
+
+      function leaveWindow() {
+        windowInput.abort()
+        windowInput = new AbortController()
+        cancelPointer()
+      }
+
+      window.addEventListener("blur", leaveWindow, { signal })
+      window.addEventListener("pagehide", leaveWindow, { signal })
       setError("")
       onCleanup(() => {
         controller.abort()
         queue.length = 0
         submit = undefined
         cancelPointer()
+        keyboardField = undefined
         setPending(0)
       })
 
+      async function verifyTouch(target: NonNullable<Evidence["size"]>, targets: Point[], signal: AbortSignal) {
+        const sameGeometry = (other: { width?: number; height?: number; pointerGeometry?: string }) =>
+          other.width === target.width &&
+          other.height === target.height &&
+          (!target.pointerGeometry || target.pointerGeometry === other.pointerGeometry)
+
+        const matches = (a: Picture, b: Picture) =>
+          a === b ||
+          corresponding(
+            a.imageWidth <= b.imageWidth ? a : b,
+            a.imageWidth <= b.imageWidth ? b : a,
+            targets,
+            decode,
+            !!target.pointerGeometry,
+          )
+
+        async function verify(proof: Picture, certified: () => boolean) {
+          const checked = new Set([proof])
+
+          const check = async (frame: Picture) => {
+            if (checked.has(frame)) return true
+
+            if (!(await matches(frame, proof))) return false
+            checked.add(frame)
+
+            return true
+          }
+
+          const stillCurrent = () => {
+            const display = geometry()
+            const latest = live.photo()
+
+            return (
+              !!display &&
+              sameGeometry(display) &&
+              checked.has(display.frame) &&
+              !!latest &&
+              checked.has(latest) &&
+              certified()
+            )
+          }
+
+          if (!(await check(target.frame))) return
+
+          // A new live frame can arrive while either the calibration request or
+          // image decoding is pending. Check both the decoded and newest frames.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            signal.throwIfAborted()
+            const display = geometry()
+            const latest = live.photo()
+
+            if (!display || !sameGeometry(display) || !latest || !certified()) return
+
+            if (!(await check(display.frame)) || !(await check(latest))) return
+
+            if (stillCurrent()) return stillCurrent
+          }
+        }
+
+        const displayed = geometry()
+        const proof =
+          displayed && sameGeometry(displayed) && (live.referenceFor(displayed.frame) ?? live.recentReference())
+
+        if (proof) {
+          const valid = await verify(
+            proof,
+            () => live.referenceFor(proof) === proof || live.recentReference() === proof,
+          )
+
+          if (valid) return valid
+        }
+
+        const cached = live.recent()
+
+        if (cached && sameGeometry(cached)) {
+          const valid = await verify(cached, () => live.recent() === cached)
+
+          if (valid) return valid
+        }
+
+        signal.throwIfAborted()
+        const confirmed = await live.confirm()
+        signal.throwIfAborted()
+
+        if (sameGeometry(confirmed)) {
+          const valid = await verify(confirmed, () => live.measured() === confirmed)
+
+          if (valid) return valid
+        }
+
+        signal.throwIfAborted()
+        live.reveal(confirmed)
+      }
+
       async function drain() {
         while (queue.length && !signal.aborted) {
-          const input = queue[0]
+          const entry = queue[0]
+          const head = entry.input
+          const input = "contact" in head ? await head.contact : head
+
+          if (signal.aborted) return
+          const deliverySignal = entry.delivery
+
+          if (!input || deliverySignal.aborted || input.field?.signal.aborted) {
+            queue.shift()
+            setPending(queue.length)
+            continue
+          }
 
           try {
             if (input.size) {
-              const target = input.size
+              const valid = await verifyTouch(input.size, input.targets ?? [], deliverySignal)
 
-              const targets = input.targets ?? []
+              deliverySignal.throwIfAborted()
 
-              const matches = (candidate: Picture) =>
-                candidate.width === target.width &&
-                candidate.height === target.height &&
-                corresponding(target.frame, candidate, targets, decode)
-
-              const cached = live.recent()
-              const current = live.photo()
-              // Check both the gesture's pinned frame and the current view when reusing a prior calibration.
-
-              const displayed = geometry()
-
-              const attested =
-                displayed &&
-                displayed.width === target.width &&
-                displayed.height === target.height &&
-                live.referenced(displayed.frame) &&
-                (target.frame.image === displayed.frame.image ||
-                  (await corresponding(
-                    target.frame.imageWidth <= displayed.frame.imageWidth ? target.frame : displayed.frame,
-                    target.frame.imageWidth <= displayed.frame.imageWidth ? displayed.frame : target.frame,
-                    targets,
-                    decode,
-                  ))) &&
-                live.referenced(displayed.frame)
-
-              const reuse =
-                attested ||
-                (cached &&
-                  current &&
-                  (await matches(cached)) &&
-                  (current.image === target.frame.image || (await corresponding(current, cached, targets, decode))) &&
-                  live.recent() === cached)
-
-              if (signal.aborted) return
-
-              if (!reuse) {
-                const confirmed = await live.confirm()
-
-                if (signal.aborted) return
-                const valid = await matches(confirmed)
-
-                if (signal.aborted) return
-
-                if (!valid) {
-                  live.reveal(confirmed)
-                  setError("The simulator screen changed. Repeat the gesture on the current frame.")
-                  queue.shift()
-                  setPending(queue.length)
-                  continue
-                }
+              if (!valid?.()) {
+                input.field?.abort()
+                setError("The simulator screen changed. Repeat the gesture on the current frame.")
+                queue.shift()
+                setPending(queue.length)
+                continue
               }
             }
+
+            if (signal.aborted) return
 
             if ("stream" in input) {
               const supported = await input.stream.run(
                 (packet, signal) => key.api.pointer(packet, { signal }),
-                signal,
+                deliverySignal,
                 live.retry,
               )
+
               if (!supported) {
                 const fallback = await input.fallback
-                if (fallback && !signal.aborted) {
-                  queue[0] = fallback
+
+                if (fallback && !deliverySignal.aborted) {
+                  entry.input = fallback
                   continue
                 }
               }
             } else {
-              const delivery = key.api.action({ udid: key.udid, action: input.action }, { signal })
+              const delivery = key.api.action({ udid: key.udid, action: input.action }, { signal: deliverySignal })
+
               live.retry()
               await delivery
             }
 
-            if (signal.aborted) return
+            deliverySignal.throwIfAborted()
+            setError("")
             live.retry()
           } catch (cause) {
             if (signal.aborted) return
-            setError(String(cause))
+
+            input.field?.abort()
+
+            if (!deliverySignal.aborted) setError(String(cause))
           }
 
           queue.shift()
@@ -485,15 +491,48 @@ export default function Controls(
       }
 
       submit = (input) => {
-        if (queue.length >= 8) return
-        queue.push(input)
+        if ("action" in input && input.focusSignal) {
+          if (input.focusSignal.aborted) return
+          const tail = queue.length > 1 && queue.at(-1)?.input
+
+          if (
+            tail &&
+            "action" in tail &&
+            tail.focusSignal === input.focusSignal &&
+            tail.action.type === "inputText" &&
+            input.action.type === "inputText" &&
+            tail.action.text.length + input.action.text.length <= 4096
+          ) {
+            tail.action = { type: "inputText", text: tail.action.text + input.action.text }
+
+            return
+          }
+        } else if (queue.length >= 8) return
+        const delivery = ("action" in input && input.deliverySignal) || AbortSignal.any([signal, windowInput.signal])
+        queue.push({ input, delivery })
         setPending(queue.length)
 
-        if (queue.length === 1) {
-          setError("")
-          void drain()
-        }
+        if (queue.length === 1) void drain()
       }
+
+      createKeyed(surface, (element) => {
+        const binding = new AbortController()
+
+        const dispose = bindSimulatorKeyboard(element, (action, focusSignal) => {
+          if (!geometry() || keyboardField?.aborted) return
+          const signals = [signal, binding.signal, windowInput.signal]
+
+          if (keyboardField) signals.push(keyboardField)
+          // Once admitted, keep these keys in order on ordinary focus transfer.
+          // A rejected contact or a device, window or surface change revokes them.
+          submit?.({ action, focusSignal, deliverySignal: AbortSignal.any(signals) })
+        })
+
+        onCleanup(() => {
+          binding.abort()
+          dispose()
+        })
+      })
     },
   )
 
@@ -548,6 +587,16 @@ export default function Controls(
                   <div
                     class="absolute inset-0 touch-none select-none"
                     role="region"
+                    tabIndex={0}
+                    contentEditable={true}
+                    spellcheck={false}
+                    style={{ "caret-color": "transparent" }}
+                    ref={(element) => {
+                      onMount(() => setSurface(element))
+                      onCleanup(() => {
+                        if (surface() === element) setSurface(undefined)
+                      })
+                    }}
                     aria-disabled={!geometry() || full()}
                     aria-label={ctx.t("gesture")}
                     onContextMenu={(e) => e.preventDefault()}
@@ -556,7 +605,19 @@ export default function Controls(
                     onPointerDown={(e) => {
                       const size = geometry()
 
-                      if (!submit || start || !size || full() || !e.isPrimary || e.button !== 0) return
+                      if (!e.isPrimary || e.button !== 0) return
+
+                      if (!submit || !size || start || full()) {
+                        e.preventDefault()
+                        // Keep typing at the clicked surface. A press that was never
+                        // delivered cannot select an iOS field or return focus to chat.
+                        keyboardField = AbortSignal.abort()
+                        e.currentTarget.focus({ preventScroll: true })
+
+                        return
+                      }
+
+                      e.currentTarget.focus({ preventScroll: true })
                       warm()
                       const origin = point(e, e.currentTarget, size)
                       e.currentTarget.setPointerCapture(e.pointerId)
@@ -572,7 +633,9 @@ export default function Controls(
                     }}
                     onPointerMove={(e) => {
                       const down = start
+
                       if (!down?.stream || down.id !== e.pointerId) return
+
                       if (!currentGeometry(down, e.currentTarget)) return cancelPointer()
                       down.stream.move(point(e, e.currentTarget, down))
                     }}
@@ -586,6 +649,7 @@ export default function Controls(
                       const down = start
 
                       if (!down || down.id !== e.pointerId) return
+
                       if (!currentGeometry(down, e.currentTarget)) return cancelPointer()
                       finish(
                         point(e, e.currentTarget, down),

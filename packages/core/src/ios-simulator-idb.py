@@ -11,6 +11,13 @@ from idb.common.types import AccessibilityInfoOptions, DomainSocketAddress, HIDB
 from idb.grpc.client import Client
 
 
+# Keyboard/Keypad page usages (UIKeyboardHIDUsage). Home below is the device button.
+KEY_USAGES = {
+    "Enter": 0x28, "Backspace": 0x2A, "Delete": 0x4C,
+    "ArrowRight": 0x4F, "ArrowLeft": 0x50, "ArrowDown": 0x51, "ArrowUp": 0x52,
+}
+
+
 def reply(message):
     data = json.dumps(message, separators=(",", ":"))
     if len(data) > 32 * 1024 * 1024:
@@ -158,8 +165,8 @@ async def execute(client, pointer, op):
         await client.text(op["text"])
     elif kind == "key" and op["key"] == "Home":
         await client.button(HIDButtonType.HOME)
-    elif kind == "key" and op["key"] == "Enter":
-        await client.key(40)
+    elif kind == "key" and op["key"] in KEY_USAGES:
+        await client.key(KEY_USAGES[op["key"]])
     else:
         return False
     return True

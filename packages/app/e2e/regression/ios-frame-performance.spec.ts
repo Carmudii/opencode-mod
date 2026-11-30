@@ -2,7 +2,7 @@ import { setTimeout as captureDelay } from "node:timers/promises"
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
-import { mockIosReview } from "../utils/ios-review"
+import { mockIosReview, openInteractScreen } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
 for (const scenario of ["recover", "input", "pause", "dispatch wake", "reordered", "switch session"] as const) {
@@ -824,4 +824,150 @@ test("a held simulator drag moves before release, coalesces pending motion, and 
   await surface.click()
   await expect.poll(() => phases.at(-1)?.phase).toBe("cancel")
   expect(actions).toHaveLength(1)
+})
+
+test("one press reaches the stationary simulator button while its surroundings animate", async ({ page }) => {
+  const phone = await openInteractScreen(page)
+
+  try {
+    await phone.play()
+    await page.mouse.move(phone.target.x, phone.target.y)
+    await page.mouse.down()
+
+    try {
+      await expect.poll(() => phone.pointers[0]?.phase).toBe("down")
+      await page.mouse.move(phone.target.x + 4, phone.target.y + 3)
+      await expect.poll(() => phone.pointers.some((p) => p.phase === "move")).toBe(true)
+    } finally {
+      await page.mouse.up()
+    }
+
+    await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
+    const contact = phone.pointers.filter((p) => p.phase !== "keepalive")
+    expect(contact.map((p) => p.phase)).toEqual(["down", "move", "up"])
+    expect(new Set(contact.map((p) => p.gesture)).size).toBe(1)
+    expect(contact[0]).toMatchObject({ geometry: phone.geometry, width: 393, height: 852 })
+    expect(Math.abs(contact[0].x - 224)).toBeLessThanOrEqual(2)
+    expect(Math.abs(contact[0].y - 530)).toBeLessThanOrEqual(2)
+    expect(phone.actions).toEqual([])
+    await expect(phone.panel.getByRole("alert")).toHaveCount(0)
+  } finally {
+    phone.close()
+  }
+})
+
+test("a stationary field with faint placeholder text accepts typing while the chart moves", async ({ page }) => {
+  await page.clock.install()
+  const phone = await openInteractScreen(page, { lowContrastField: true })
+
+  try {
+    await page.clock.fastForward(1500)
+    await phone.play()
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await page.keyboard.type("Gate 8")
+    await expect
+      .poll(() => phone.actions.map((action) => (action.type === "inputText" ? action.text : action.type)).join(""))
+      .toBe("Gate 8")
+    expect(phone.calibrations).toBeGreaterThan(1)
+    expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down", "up"])
+    expect(Math.abs(phone.pointers[0].x - 100)).toBeLessThanOrEqual(2)
+    expect(Math.abs(phone.pointers[0].y - 145)).toBeLessThanOrEqual(2)
+    await expect(phone.screen).toBeFocused()
+    await expect(phone.panel.getByRole("alert")).toHaveCount(0)
+    expect(phone.prompts).toEqual([])
+  } finally {
+    phone.close()
+  }
+})
+
+test("a recent native frame confirms the same button while a new still is held", async ({ page }) => {
+  await page.clock.install()
+  const still = Promise.withResolvers<void>()
+  const phone = await openInteractScreen(page, { recentNative: true, confirm: still.promise })
+
+  try {
+    // Age the initial still before releasing the certified and then unreferenced sender frames.
+    await page.clock.fastForward(1500)
+    await phone.play()
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
+    expect(phone.calibrations).toBe(1)
+    expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down", "up"])
+    expect(new Set(phone.pointers.map((packet) => packet.gesture)).size).toBe(1)
+    expect(phone.pointers[0]).toMatchObject({ geometry: phone.geometry, width: 393, height: 852 })
+    expect(Math.abs(phone.pointers[0].x - 224)).toBeLessThanOrEqual(2)
+    expect(Math.abs(phone.pointers[0].y - 530)).toBeLessThanOrEqual(2)
+    expect(phone.actions).toEqual([])
+  } finally {
+    still.resolve()
+    phone.close()
+  }
+})
+
+test("screen typing follows the pending simulator touch and stays out of chat and toolbar fields", async ({ page }) => {
+  const contact = Promise.withResolvers<void>()
+
+  const phone = await openInteractScreen(page, {
+    pointer: false,
+    onAction: async (action) => {
+      if (action.type === "tap" || action.type === "longPress") await contact.promise
+    },
+  })
+
+  const inputs = () =>
+    phone.actions.flatMap((action) => {
+      if (action.type === "inputText") return Array.from(action.text)
+
+      return [action.type === "key" ? action.key : action.type]
+    })
+
+  try {
+    await phone.editor.fill("My draft")
+    await page.mouse.move(phone.target.x, phone.target.y)
+    await page.mouse.down()
+
+    try {
+      await page.keyboard.type("a")
+    } finally {
+      await page.mouse.up()
+    }
+
+    await expect.poll(() => phone.actions[0]?.type).toMatch(/^(tap|longPress)$/)
+    const touch = phone.actions[0].type
+    await page.keyboard.type("bc")
+    await page.keyboard.press("ArrowLeft")
+    await page.keyboard.press("Backspace")
+    await page.keyboard.insertText("é")
+    await page.keyboard.press("Enter")
+    expect(inputs()).toEqual([touch])
+    contact.resolve()
+    const expected = [touch, "a", "b", "c", "ArrowLeft", "Backspace", "é", "Enter"]
+    await expect.poll(inputs).toEqual(expected)
+    await expect(phone.screen).toBeFocused()
+    await expect(phone.editor).toHaveText("My draft")
+    expect(phone.prompts).toEqual([])
+
+    const modifier = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"))
+    await page.keyboard.press(modifier + "+Shift+p")
+    const palette = page.getByRole("dialog").getByRole("combobox")
+    await expect(palette).toBeFocused()
+    await page.keyboard.type("Review")
+    await expect(palette).toHaveValue("Review")
+    await page.keyboard.press("Escape")
+
+    const toolbar = phone.panel.getByRole("textbox", { name: "Text for simulator" })
+    await toolbar.click()
+    await page.keyboard.type("Manual")
+    await page.keyboard.press("Backspace")
+    await expect(toolbar).toHaveValue("Manua")
+    await phone.editor.click()
+    await page.keyboard.press("End")
+    await page.keyboard.type("!")
+    await expect(phone.editor).toHaveText("My draft!")
+    expect(inputs()).toEqual(expected)
+    expect(phone.prompts).toEqual([])
+  } finally {
+    contact.resolve()
+    phone.close()
+  }
 })

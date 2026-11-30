@@ -293,6 +293,18 @@ class Reader {
     return this.recover(getStill, packet, anchor)
   }
 
+  private async acquireDisplay(getStill: GetStill) {
+    const frame = await this.capture(getStill)
+    const anchor = this.anchor
+    const packet = this.latest
+    if (frame?.logicalWidth && anchor?.reference.capturedAt === frame.capturedAt && packet) {
+      // The still may finish after the sender has already delivered the right
+      // picture. Use those native pixels when they pass this exact measurement.
+      return (await this.confirmed(packet, anchor)) ?? frame
+    }
+    return frame
+  }
+
   // This path has no input authority. Only a visually confirmed native frame seeds
   // its dimensions; a changed aspect, invalidation or expired orientation lease
   // returns to strict acquisition. Ordinary repaints do not require image matching.
@@ -333,7 +345,7 @@ class Reader {
         this.controller.signal.throwIfAborted()
         if (meta.format !== "jpeg" || meta.width !== basis.width || meta.height !== basis.height) {
           this.displayBasis = undefined
-          return this.capture(getStill)
+          return this.acquireDisplay(getStill)
         }
         image = "data:image/jpeg;base64," + packet.bytes.toString("base64")
         this.displayPacket = { bytes: packet.bytes, image, width: meta.width, height: meta.height }
@@ -346,7 +358,7 @@ class Reader {
           capturedAt: new Date(packet.wallTime).toISOString(),
         }
     }
-    return this.capture(getStill)
+    return this.acquireDisplay(getStill)
   }
 
   private async watch<T>(signal: AbortSignal, capture: () => Promise<T>) {

@@ -1,8 +1,10 @@
 import { expect, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
+import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { InvalidRequestError } from "../../../protocol/src/errors"
 import { Schema } from "effect"
+import { openSession } from "./workspace"
 
 export async function mockIosReview(page: Page, sessionID: string) {
   const records = new Map<string, IosReview.Comment>()
@@ -416,4 +418,233 @@ export async function mockViewHierarchy(page: Page, sessionID: string) {
   })
 
   return { scene, images, frame, bundleId, udid, backId, frontId, connection, captures, lookups }
+}
+
+export async function openInteractScreen(
+  page: Page,
+  options: {
+    lowContrastField?: boolean
+    movedButton?: boolean
+    recentNative?: boolean
+    pointer?: boolean
+    confirm?: Promise<void>
+    onAction?: (action: typeof IosSimulator.Action.Type) => Promise<void>
+  } = {},
+) {
+  const udid = "4400aaaa-2222-4333-8444-555555555555"
+  const geometry = "1ca31ab0-5feb-4fe7-ba19-f993ebf05ab4"
+  const prompts: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "Boarding",
+    seed: { panes: { ses_boarding: { review: true } } },
+    onPrompt: ({ sessionID }) => prompts.push(sessionID),
+  })
+
+  await mockIosReview(page, "ses_boarding")
+
+  // The two encoders sample the same 393×852 pt screen. The timetable animates behind a
+  // stationary ticket button. A title in the top left and a badge below it distinguish rotation.
+  const sceneOptions = { moved: options.movedButton ?? false, field: options.lowContrastField ?? false }
+
+  const [still, boarding, departing, certified] = await page.evaluate(({ moved, field }) => {
+    return ["calibrated", "boarding", "departing", "certified"].map((scene) => {
+      const video = scene !== "calibrated"
+      const canvas = document.createElement("canvas")
+      canvas.width = video ? 472 : 1179
+      canvas.height = video ? 1022 : 2556
+      const ctx = canvas.getContext("2d")!
+      ctx.scale(canvas.width / 393, canvas.height / 852)
+      ctx.fillStyle = video ? (scene === "boarding" ? "#743054" : "#285f9a") : "#ccefdf"
+      ctx.fillRect(0, 0, 393, 852)
+      ctx.fillStyle = "#b5d3f2"
+      ctx.fillRect(0, 0, 393, 130)
+
+      if (video) {
+        ctx.fillStyle = "#0b0c0d"
+        ctx.beginPath()
+        ctx.roundRect(146, 13, 101, 33, 16)
+        ctx.fill()
+      }
+
+      ctx.fillStyle = "#14295b"
+      ctx.fillRect(23, 79, 148, 28)
+      ctx.fillStyle = "white"
+      ctx.font = "bold 17px sans-serif"
+      ctx.fillText("Boarding pass", 31, 99)
+      ctx.fillStyle = "#304658"
+      ctx.fillRect(0, 640, 393, 212)
+      ctx.fillStyle = "#3da086"
+      ctx.fillRect(277, 748, 64, 38)
+      ctx.fillStyle = "white"
+      ctx.fillRect(282, 751, 10, 8)
+
+      if (field) {
+        ctx.fillStyle = "#f6f6f7"
+        ctx.fillRect(0, 106, 393, 534)
+        ctx.fillStyle = "#f0f0f1"
+        ctx.beginPath()
+        ctx.roundRect(18, 120, 357, 48, 8)
+        ctx.fill()
+        ctx.fillStyle = "#c1c1c3"
+        ctx.font = "17px sans-serif"
+        ctx.fillText("Search departures", 43, 151)
+        ctx.fillStyle = "#365a66"
+        ctx.fillRect(18, 238, 357, 190)
+        ctx.fillStyle = "#7ed8b8"
+        const bars = [28, 145, 62, 112, 47, 163, 73, 135]
+
+        for (let i = 0; i < bars.length; i++) {
+          const height = bars[(i + (video ? 3 : 0)) % bars.length]
+          ctx.fillRect(30 + i * 43, 414 - height, 30, height)
+        }
+      }
+
+      const x = moved && (!video || scene === "certified") ? 87 : 224
+      ctx.fillStyle = "#3f4251"
+      ctx.fillRect(x - 78, 487, 156, 86)
+      ctx.fillStyle = "#fbd256"
+      ctx.fillRect(x - 64, 502, 128, 56)
+      ctx.fillStyle = "#512064"
+      ctx.fillRect(x - 13, 518, 8, 22)
+      ctx.fillStyle = "#0e5051"
+      ctx.fillRect(x + 4, 534, 11, 7)
+
+      return canvas.toDataURL("image/jpeg", video ? 0.8 : 0.91)
+    })
+  }, sceneOptions)
+
+  const certify = Promise.withResolvers<void>()
+  const play = Promise.withResolvers<void>()
+  const advance = Promise.withResolvers<void>()
+  const stop = Promise.withResolvers<void>()
+  const validation = Promise.withResolvers<void>()
+  const pointers: IosSimulatorPointer.Input[] = []
+  const actions: (typeof IosSimulator.Action.Type)[] = []
+  let calibrations = 0
+  let anchor = ""
+  await page.route("**/ios-simulator/devices", (r) => r.fulfill({ json: { devices: [{ udid, name: "Test Phone" }] } }))
+  await page.route("**/ios-simulator/snapshot?*", (r) => r.fulfill({ status: 503, json: { message: "No inspection" } }))
+  await page.route("**/ios-simulator/capabilities?*", (r) =>
+    r.fulfill({ json: { capabilities: { frame: true, pointer: options.pointer ?? true } } }),
+  )
+  await page.route("**/ios-simulator/frame?*", async (r) => {
+    if (new URL(r.request().url()).searchParams.get("mode") === "passive")
+      return r.fulfill({
+        json: { image: boarding, pixelWidth: 472, pixelHeight: 1022, capturedAt: new Date().toISOString() },
+      })
+
+    if (++calibrations > 1) {
+      validation.resolve()
+      await options.confirm
+    }
+
+    anchor = new Date().toISOString()
+    await r.fulfill({
+      json: {
+        image: still,
+        pixelWidth: 1179,
+        pixelHeight: 2556,
+        capturedAt: anchor,
+        logicalWidth: 393,
+        logicalHeight: 852,
+        ...(options.pointer !== false && { pointer: true, pointerGeometry: geometry }),
+      },
+    })
+  })
+  await page.route("**/ios-simulator/live-frame?*", async (r) => {
+    const params = new URL(r.request().url()).searchParams
+    const cursor = params.get("after")
+
+    if (!params.has("responsive") || cursor === "departing") {
+      await stop.promise
+
+      return r.abort()
+    }
+
+    let packet = { cursor: "boarding", image: boarding, ready: play.promise }
+
+    if (options.recentNative && !cursor) {
+      packet = { cursor: "certified", image: certified, ready: certify.promise }
+    } else if (cursor === "boarding") {
+      packet = { cursor: "departing", image: departing, ready: advance.promise }
+    }
+
+    await packet.ready
+    await r.fulfill({
+      json: {
+        kind: "frame",
+        cursor: packet.cursor,
+        image: packet.image,
+        pixelWidth: 472,
+        pixelHeight: 1022,
+        capturedAt: new Date().toISOString(),
+        ...(packet.cursor === "certified" && {
+          reference: { pixelWidth: 1179, pixelHeight: 2556, capturedAt: anchor },
+        }),
+      },
+    })
+  })
+  await page.route("**/ios-simulator/pointer", (r) => {
+    const packet = Schema.decodeUnknownSync(IosSimulatorPointer.Input)(r.request().postDataJSON())
+    expect(packet.udid).toBe(udid)
+    pointers.push(packet)
+
+    return r.fulfill({ json: { status: "accepted" } })
+  })
+  await page.route("**/ios-simulator/action", async (r) => {
+    const packet = Schema.decodeUnknownSync(IosSimulator.ActionInput)(r.request().postDataJSON())
+    expect(packet.udid).toBe(udid)
+    actions.push(packet.action)
+    await options.onAction?.(packet.action)
+    await r.fulfill({ json: { ok: true } })
+  })
+
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  const screen = panel.getByRole("region", { name: "Control simulator screen" })
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  await expect(screen).toHaveAttribute("aria-disabled", "false")
+  const rect = await screen.boundingBox()
+
+  if (!rect) throw new Error("Missing simulator control surface")
+  const point = options.lowContrastField ? { x: 100, y: 145 } : { x: 224, y: 530 }
+  const target = { x: rect.x + (rect.width * point.x) / 393, y: rect.y + (rect.height * point.y) / 852 }
+
+  return {
+    editor,
+    prompts,
+    panel,
+    screen,
+    image,
+    departing,
+    target,
+    geometry,
+    pointers,
+    actions,
+    validation: validation.promise,
+    get calibrations() {
+      return calibrations
+    },
+    async play() {
+      if (options.recentNative) {
+        certify.resolve()
+        await expect(image).toHaveAttribute("src", certified)
+      }
+
+      play.resolve()
+      await expect(image).toHaveAttribute("src", boarding)
+      await expect
+        .poll(() => image.evaluate((el) => el instanceof HTMLImageElement && el.complete && el.naturalWidth === 472))
+        .toBe(true)
+    },
+    advance: advance.resolve,
+    close() {
+      certify.resolve()
+      play.resolve()
+      advance.resolve()
+      stop.resolve()
+    },
+  }
 }

@@ -39,6 +39,10 @@ const motionPeriod = 1000 / 30
 
 const idlePeriod = 650
 
+const recentReferenceMs = 1000
+
+const hostReferenceMs = 4000
+
 export function liveFrame(props: FrameProps) {
   const panel = usePanel()
   const [visible, setVisible] = createSignal(!document.hidden)
@@ -55,7 +59,11 @@ export function liveFrame(props: FrameProps) {
     return saved?.udid === props.udid && saved.api === props.api ? saved.picture : undefined
   }
 
-  let sample: { picture: Picture; received: number } | undefined
+  type Sample = { picture: Picture; received: number; geometry?: string }
+
+  let sample: Sample | undefined
+  let previousSample: Sample | undefined
+  let referenceFloor = -Infinity
 
   function compatible(display: Picture, basis: Picture) {
     const ref = display.reference
@@ -80,6 +88,8 @@ export function liveFrame(props: FrameProps) {
       !display ||
       !source ||
       !ref ||
+      sample.geometry !== basis.pointerGeometry ||
+      Date.parse(ref.capturedAt) < referenceFloor ||
       photo()?.image !== display.image ||
       display.image !== source.image ||
       display.imageWidth !== source.imageWidth ||
@@ -93,7 +103,32 @@ export function liveFrame(props: FrameProps) {
     return elapsed <= 2500 && age >= -500 && Math.max(0, age) + elapsed <= 4500
   }
 
+  // The browser may still be decoding the newest packet. Return the current host-
+  // confirmed picture so the caller can compare the actual touched pixels.
+  function referenceFor(display: Picture | undefined) {
+    const current = sample
+
+    if (!display || !current || !referenced(current.picture)) return
+
+    if (referenced(display)) return current.picture
+    const prior = previousSample
+    const basis = measured()
+
+    if (
+      prior?.picture === display &&
+      prior.geometry &&
+      prior.geometry === current.geometry &&
+      prior.picture.reference?.capturedAt === current.picture.reference?.capturedAt &&
+      performance.now() - prior.received <= 100 &&
+      (current.picture.capturedAt ?? Infinity) - (display.capturedAt ?? -Infinity) <= 100 &&
+      basis &&
+      compatible(display, basis)
+    )
+      return current.picture
+  }
+
   let measuredAt = -Infinity
+  let recentReference: (() => Picture | undefined) | undefined
   let reveal: ((picture: Picture) => void) | undefined
   let confirm: (() => Promise<Picture>) | undefined
   let refresh: (() => void) | undefined
@@ -126,8 +161,102 @@ export function liveFrame(props: FrameProps) {
       let displayedThisActivation = false
       let lastAttempt = -Infinity
       let pending: ReturnType<typeof Promise.withResolvers<Picture>> | undefined
+      let confirmation: Promise<Picture> | undefined
       let holdUntil = 0
-      reveal = (picture) => {
+      let certified: Sample | undefined
+      let expiry: ReturnType<typeof setTimeout> | undefined
+
+      function forgetReference() {
+        clearTimeout(expiry)
+        expiry = undefined
+        certified = undefined
+      }
+
+      const streamPicture = () =>
+        cursor &&
+        monitorAfter === 0 &&
+        !calibratedOnly &&
+        !legacy &&
+        displayedThisActivation &&
+        sample?.picture.image === photo()?.image
+          ? sample?.picture
+          : undefined
+
+      // Only the last certified sender JPEG is useful for a local pixel comparison.
+      // Once it leaves the screen, release it even if the next read stays pending.
+      function rememberReference(picture: Picture) {
+        const basis = measured()
+
+        if (
+          streamPicture() !== picture ||
+          !key.interactive ||
+          !basis?.pointer ||
+          !basis.pointerGeometry ||
+          picture.imageWidth >= basis.imageWidth ||
+          !compatible(picture, basis)
+        ) {
+          forgetReference()
+
+          return
+        }
+
+        if (picture.reference) {
+          forgetReference()
+
+          if (referenced(picture)) certified = sample
+        } else if (certified && !expiry) {
+          const left = recentReferenceMs - (performance.now() - certified.received)
+
+          if (left <= 0) forgetReference()
+          else expiry = setTimeout(forgetReference, left)
+        }
+      }
+
+      recentReference = () => {
+        const current = streamPicture()
+        const basis = measured()
+        const anchor = certified?.picture.reference
+
+        if (
+          !active() ||
+          !ready() ||
+          key.revision !== props.revision ||
+          !current ||
+          current.reference ||
+          !sample ||
+          !certified ||
+          !anchor ||
+          !basis?.pointer ||
+          !basis.pointerGeometry ||
+          certified.geometry !== basis.pointerGeometry ||
+          sample.geometry !== certified.geometry ||
+          current.imageWidth !== certified.picture.imageWidth ||
+          current.imageHeight !== certified.picture.imageHeight ||
+          !compatible(certified.picture, basis)
+        )
+          return
+        const now = performance.now()
+        const at = current.capturedAt ?? NaN
+        const verifiedAt = certified.picture.capturedAt ?? NaN
+        const gap = at - verifiedAt
+        const origin = Date.parse(anchor.capturedAt)
+        const elapsed = now - certified.received
+
+        if (
+          elapsed <= recentReferenceMs &&
+          now - sample.received <= recentReferenceMs &&
+          gap >= 0 &&
+          gap <= recentReferenceMs &&
+          origin >= referenceFloor &&
+          Math.max(0, verifiedAt - origin) + elapsed <= hostReferenceMs &&
+          Math.max(0, at - origin) + (now - sample.received) <= hostReferenceMs
+        )
+          return certified.picture
+      }
+
+      const showStill = (picture: Picture) => {
+        forgetReference()
+        previousSample = undefined
         sample = undefined
         cursor = undefined
         holdUntil = performance.now() + idlePeriod
@@ -136,8 +265,61 @@ export function liveFrame(props: FrameProps) {
         if (!running) schedule(idlePeriod)
       }
 
+      reveal = (picture) => {
+        const current = streamPicture()
+
+        if (current && compatible(current, picture)) return
+        showStill(picture)
+      }
+
+      function measure(picture: Picture) {
+        const before = measured()
+
+        if (!picture.pointer || !picture.pointerGeometry) forgetReference()
+
+        const changed =
+          before &&
+          (before.pointerGeometry !== picture.pointerGeometry ||
+            before.width !== picture.width ||
+            before.height !== picture.height)
+
+        if (changed || (sample && !compatible(sample.picture, picture))) {
+          referenceFloor = picture.capturedAt ?? -Infinity
+          showStill(picture)
+        }
+
+        measuredAt = performance.now()
+        setMeasured(picture.width && picture.height ? picture : undefined)
+      }
+
       confirm = () => {
-        pending ??= Promise.withResolvers<Picture>()
+        if (pending) return pending.promise
+
+        if (confirmation) return confirmation
+
+        if (streamPicture()) {
+          // Keep the cursor request and its native sender alive during an input check.
+          confirmation = read("calibrated")
+            .then((picture) => {
+              signal.throwIfAborted()
+
+              if (!picture) throw new Error("Simulator calibration is unavailable.")
+              measure(picture)
+
+              return picture
+            })
+            .catch((cause) => {
+              forgetReference()
+              throw cause
+            })
+            .finally(() => {
+              confirmation = undefined
+            })
+
+          return confirmation
+        }
+
+        pending = Promise.withResolvers<Picture>()
 
         waiting?.abort()
 
@@ -161,7 +343,11 @@ export function liveFrame(props: FrameProps) {
       }
 
       onCleanup(() => {
+        forgetReference()
+        recentReference = undefined
+        previousSample = undefined
         sample = undefined
+        referenceFloor = -Infinity
         controller.abort()
         waiting?.abort()
         clearTimeout(timer)
@@ -189,6 +375,7 @@ export function liveFrame(props: FrameProps) {
           // Older hosts can answer unknown API paths with their HTML shell.
 
           if (result?.kind !== "idle" && result?.kind !== "frame") {
+            forgetReference()
             monitorAfter = Infinity
 
             return
@@ -203,6 +390,8 @@ export function liveFrame(props: FrameProps) {
 
           return result
         } catch (cause) {
+          forgetReference()
+
           if (signal.aborted) throw cause
 
           if (request.signal.aborted) return
@@ -320,7 +509,11 @@ export function liveFrame(props: FrameProps) {
           // A cached still can arrive after a newer video packet. Keep the displayed
           // sample and its evidence together until a new observation or a capture reset.
 
-          if (mode === "passive" && sample && (picture.capturedAt ?? NaN) < (sample.picture.capturedAt ?? NaN)) {
+          if (
+            mode === "passive" &&
+            (picture.capturedAt ?? NaN) < Math.max(referenceFloor, sample?.picture.capturedAt ?? -Infinity)
+          ) {
+            if (picture.reference) forgetReference()
             unchanged = Math.min(unchanged + 1, 7)
 
             return
@@ -337,12 +530,7 @@ export function liveFrame(props: FrameProps) {
             !legacy
 
           if (!picture.live || mode === "calibrated") {
-            measuredAt = performance.now()
-            setMeasured(
-              picture.width && picture.height && (!separate || compatible(sample?.picture ?? display, picture))
-                ? picture
-                : undefined,
-            )
+            measure(picture)
 
             if (pending) {
               pending.resolve(picture)
@@ -355,10 +543,13 @@ export function liveFrame(props: FrameProps) {
               const received =
                 sample && sample.picture.capturedAt === picture.capturedAt ? sample.received : performance.now()
 
-              sample = { picture, received }
+              if (sample?.picture.image !== picture.image) previousSample = sample
+              sample = { picture, received, geometry: basis?.pointerGeometry }
             }
 
             if (basis && !compatible(picture, basis)) {
+              previousSample = undefined
+              referenceFloor = picture.capturedAt ?? -Infinity
               setMeasured(undefined)
               lastAttempt = -Infinity
             }
@@ -382,10 +573,14 @@ export function liveFrame(props: FrameProps) {
             setLast({ ...key, picture })
           displayedThisActivation = true
           setReady(true)
+
+          if (mode === "passive") rememberReference(picture)
           setError("")
           failures = 0
         } catch (cause) {
           if (signal.aborted) return
+          forgetReference()
+          previousSample = undefined
           sample = undefined
           pending?.reject(cause)
           pending = undefined
@@ -432,6 +627,8 @@ export function liveFrame(props: FrameProps) {
     photo,
     measured,
     referenced,
+    referenceFor,
+    recentReference: () => recentReference?.(),
     recent: () =>
       ready() && last()?.revision === props.revision && performance.now() - measuredAt <= 1000 ? measured() : undefined,
     reveal: (picture: Picture) => reveal?.(picture),

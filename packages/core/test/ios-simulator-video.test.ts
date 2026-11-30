@@ -449,6 +449,47 @@ test.each(["Watch", "responsive"])(
   },
 )
 
+test.each([0, 180])(
+  "responsive display uses the packet present at calibration only when upright (%i°)",
+  async (angle) => {
+    const full = await fixtureImage()
+    const scaled = new Bun.Image(full).resize(96, 48)
+    const packet = await (angle ? scaled.rotate(angle) : scaled).jpeg().buffer()
+    await withHelper(
+      `const fs=require("node:fs"), path=require("node:path"); let sent=0;
+     setInterval(()=>process.stdout.write(fs.readFileSync(path.join(__dirname,"jpeg")),()=>{
+       if(++sent===3)fs.writeFileSync(path.join(__dirname,"sent"),"")
+     }),16)`,
+      async (dir) => {
+        await writeFile(join(dir, "jpeg"), packet)
+        const still = {
+          image: "data:image/jpeg;base64," + full.toString("base64"),
+          pixelWidth: 240,
+          pixelHeight: 120,
+          logicalWidth: 120,
+          logicalHeight: 60,
+          capturedAt: new Date().toISOString(),
+        }
+        const frame = await liveVideo(
+          id,
+          async () => {
+            await waitFor(() => Bun.file(join(dir, "sent")).exists())
+            return still
+          },
+          undefined,
+          new AbortController().signal,
+          "responsive",
+        )
+        expect(frame.kind).toBe("frame")
+        if (frame.kind === "frame") {
+          expect(frame.image).toBe(angle ? still.image : "data:image/jpeg;base64," + packet.toString("base64"))
+          expect(frame.reference?.capturedAt).toBe(angle ? undefined : still.capturedAt)
+        }
+      },
+    )
+  },
+)
+
 test.each(["swapped size", "expired orientation"])("Watch reacquires calibration on %s", async (scenario) => {
   const still = await fixtureImage()
   const jpeg = await new Bun.Image(still).resize(96, 48).jpeg().buffer()

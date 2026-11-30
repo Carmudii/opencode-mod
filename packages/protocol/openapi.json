@@ -15140,7 +15140,16 @@
                           },
                           "key": {
                             "type": "string",
-                            "enum": ["Home", "Enter"]
+                            "enum": [
+                              "Home",
+                              "Enter",
+                              "Backspace",
+                              "Delete",
+                              "ArrowLeft",
+                              "ArrowRight",
+                              "ArrowUp",
+                              "ArrowDown"
+                            ]
                           }
                         },
                         "required": ["type", "key"],

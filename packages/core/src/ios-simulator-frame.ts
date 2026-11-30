@@ -27,7 +27,9 @@ async function capture(udid: string, signal: AbortSignal): Promise<Frame> {
     const args = ["simctl", "io", udid]
     const options = { signal, timeout: 10000, killSignal: "SIGKILL" as const }
     const [photo, display] = await Promise.allSettled([
-      run("/usr/bin/xcrun", [...args, "screenshot", "--type=jpeg", "-"], {
+      // Asking simctl to ignore the hardware mask can briefly remove the Dynamic
+      // Island from the running framebuffer, including the concurrent MJPEG stream.
+      run("/usr/bin/xcrun", [...args, "screenshot", "--type=jpeg", "--mask=black", "-"], {
         ...options,
         cwd: directory,
         encoding: "buffer",

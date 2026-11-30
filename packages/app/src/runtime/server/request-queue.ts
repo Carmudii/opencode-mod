@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect"
 import {
   classifyRequest,
   createRequestQueueState,
@@ -23,6 +24,21 @@ const requestHeadersTimeoutMs = 60_000
 // server answers, so it needs a budget measured in minutes rather than seconds. Cutting it off
 // kills the script midway and leaves a registered but half-initialised worktree behind.
 const setupRequestHeadersTimeoutMs = 10 * 60_000
+
+// Unicode text can use a Maestro action with a 120-second execution limit.
+// Allow its runner to exit and the server to return the result of the edit.
+const simulatorTextHeadersTimeoutMs = 135_000
+
+const unicodeTextAction = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      action: Schema.Struct({
+        type: Schema.Literal("inputText"),
+        text: Schema.String.check(Schema.isPattern(/\P{ASCII}/u)),
+      }),
+    }),
+  ),
+)
 
 export function createRequestQueue(input: {
   fetch: typeof globalThis.fetch
@@ -108,11 +124,20 @@ export function createRequestQueue(input: {
   const fetch: typeof globalThis.fetch = Object.assign(
     async (resource: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(resource, init)
-      const kind = classifyRequest(request.method, new URL(request.url), input.prefix?.())
+      const url = new URL(request.url)
+      const prefix = input.prefix?.() ?? ""
+      const kind = classifyRequest(request.method, url, prefix)
 
       if (kind.bypass) return base(request)
 
       if (request.signal.aborted || queue.status === "disposed") throw reason(request.signal)
+
+      // Classify the generated client's serialized body when the request enters the queue.
+      // The decoder accepts strings and leaves opaque request bodies untouched.
+      const simulatorText =
+        request.method === "POST" &&
+        url.pathname === prefix + "/api/experimental/ios-simulator/action" &&
+        Option.isSome(unicodeTextAction(init?.body))
 
       const id = queue.nextId
       dispatch({
@@ -141,7 +166,7 @@ export function createRequestQueue(input: {
 
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
-        kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
+        simulatorText ? simulatorTextHeadersTimeoutMs : kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
       return base(new Request(request, { signal: controller.signal })).finally(() => {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 import { createRequestQueue } from "./request-queue"
 import type { RequestStallSnapshot } from "./request-queue-machine"
 
@@ -245,6 +245,59 @@ describe("createRequestQueue", () => {
     input.pending[0]!.resolve()
     await expect(create).resolves.toBeInstanceOf(Response)
     expect(input.queue.inflight()).toBe(0)
+  })
+
+  test("only Unicode simulator text gets time for the native fallback", async () => {
+    jest.useFakeTimers()
+    const input = setup({ limit: 8, prefix: "/opencode" })
+    const url = "http://server/opencode/api/experimental/ios-simulator/action"
+    const text = (value: string) => JSON.stringify({ udid: "phone", action: { type: "inputText", text: value } })
+
+    const post = (url: string, body: BodyInit, signal?: AbortSignal) =>
+      input.queue.fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal })
+
+    const cancel = new AbortController()
+
+    try {
+      const calls = [
+        post(url, text("café")),
+        post(url, text("雪")),
+        post(url, text("🙂"), cancel.signal),
+        post(url, text("plain")),
+        post(url, JSON.stringify({ udid: "phone", action: { type: "key", key: "Enter" } })),
+        post("http://server/opencode/api/other", text("雪")),
+        post(url, new Blob([text("雪")]).stream()),
+      ]
+
+      const results = Promise.allSettled(calls)
+      jest.advanceTimersByTime(59_999)
+      expect(input.pending.every((request) => !request.signal.aborted)).toBe(true)
+      jest.advanceTimersByTime(1)
+      expect(input.pending.map((request) => request.signal.aborted)).toEqual([
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+      ])
+      cancel.abort()
+      expect(input.pending[2]!.signal.reason?.name).toBe("AbortError")
+      jest.advanceTimersByTime(65_000)
+      input.pending[0]!.resolve()
+      await expect(calls[0]).resolves.toBeInstanceOf(Response)
+      jest.advanceTimersByTime(9_999)
+      expect(input.pending[1]!.signal.aborted).toBe(false)
+      jest.advanceTimersByTime(1)
+      expect(input.pending[1]!.signal.reason?.name).toBe("TimeoutError")
+      expect((await results).filter((result) => result.status === "fulfilled")).toHaveLength(1)
+      expect(input.pending).toHaveLength(calls.length)
+      expect(input.queue.inflight()).toBe(0)
+    } finally {
+      input.queue.dispose()
+      jest.useRealTimers()
+    }
   })
 
   test("caller aborts still reach the underlying request", async () => {

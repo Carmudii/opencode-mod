@@ -20,7 +20,10 @@ export const Action = Schema.Union([
     type: Schema.Literal("inputText"),
     text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   }),
-  Schema.Struct({ type: Schema.Literal("key"), key: Schema.Literals(["Home", "Enter"]) }),
+  Schema.Struct({
+    type: Schema.Literal("key"),
+    key: Schema.Literals(["Home", "Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]),
+  }),
   Schema.Struct({ type: Schema.Literal("appearance"), mode: Schema.Literals(["light", "dark"]) }),
 ])
 export const ActionInput = Schema.Struct({ udid: Schema.String.check(Schema.isMinLength(1)), action: Action })

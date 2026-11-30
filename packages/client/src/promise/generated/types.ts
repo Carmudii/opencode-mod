@@ -5325,7 +5325,10 @@ export type ExperimentalIosSimulatorActionInput = {
       }
     | { readonly type: "scroll"; readonly direction: "up" | "down" | "left" | "right" }
     | { readonly type: "inputText"; readonly text: string }
-    | { readonly type: "key"; readonly key: "Home" | "Enter" }
+    | {
+        readonly type: "key"
+        readonly key: "Home" | "Enter" | "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+      }
     | { readonly type: "appearance"; readonly mode: "light" | "dark" }
 }
 

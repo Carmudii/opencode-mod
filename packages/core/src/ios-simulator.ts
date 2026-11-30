@@ -265,6 +265,10 @@ function maestroCommand(action: Exclude<typeof IosSimulator.Action.Type, { type:
     case "scroll":
       return { swipe: { direction: action.direction.toUpperCase() } }
     case "key":
+      // Maestro's iOS driver implements Home, Return and Backspace. Navigation
+      // and forward deletion need the hardware keyboard route.
+      if (action.key !== "Home" && action.key !== "Enter" && action.key !== "Backspace")
+        throw new Error(`The ${action.key} key requires the native idb simulator input driver.`)
       return { pressKey: action.key }
     // Pass user text as data so Maestro cannot evaluate embedded expressions.
     case "inputText":

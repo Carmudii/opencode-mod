@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { ServiceUnavailableError } from "../../../protocol/src/errors"
-import { mockIosReview } from "../utils/ios-review"
+import { mockIosReview, openInteractScreen } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
 for (const scenario of ["live", "reconnect", "404", "HTML"] as const) {
@@ -251,3 +251,86 @@ for (const samePixels of [false, true]) {
     }
   })
 }
+
+test("an unverified tap on a moved target keeps live pixels streaming through calibration", async ({ page }, info) => {
+  await page.clock.install()
+  const confirm = Promise.withResolvers<void>()
+  const phone = await openInteractScreen(page, { recentNative: true, movedButton: true, confirm: confirm.promise })
+  const draft = "Boarding notes"
+
+  try {
+    await page.clock.fastForward(1500)
+    await phone.play()
+    await phone.editor.fill(draft)
+    await phone.editor.press("End")
+    await expect(phone.editor).toBeFocused()
+
+    const painted = await phone.panel.evaluateHandle((panel) => {
+      const widths: number[] = []
+      panel.addEventListener(
+        "load",
+        ({ target }) => {
+          if (target instanceof HTMLImageElement && target.alt === "Simulator screenshot")
+            widths.push(target.naturalWidth)
+        },
+        true,
+      )
+
+      return widths
+    })
+
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await phone.validation
+    await page.keyboard.type("cancelled")
+    await page.keyboard.press("Enter")
+    phone.advance()
+    await expect(phone.image).toHaveAttribute("src", phone.departing)
+    expect(phone.pointers).toEqual([])
+    confirm.resolve()
+    await expect(phone.panel.getByRole("alert")).toContainText("changed")
+    await expect(phone.image).toHaveAttribute("src", phone.departing)
+    await page.keyboard.type(" after rejection")
+    await page.keyboard.press("Enter")
+    expect(phone.pointers).toEqual([])
+    expect(phone.actions).toEqual([])
+    await expect(phone.editor).toHaveText(draft)
+    expect(phone.prompts).toEqual([])
+
+    // The native sender's dark island and its new blue timetable are visible together.
+    // The calibration still has the button at a different location and a light status bar.
+    const png = await phone.image.screenshot({ path: info.outputPath("confirmed-display.png"), scale: "css" })
+
+    const samples = await page.evaluate(
+      async (encoded) => {
+        const image = new Image()
+        image.src = encoded
+        await image.decode()
+        const canvas = document.createElement("canvas")
+        canvas.width = image.width
+        canvas.height = image.height
+        const ctx = canvas.getContext("2d")!
+        ctx.drawImage(image, 0, 0)
+
+        return [0.035, 0.4].map((y) =>
+          [...ctx.getImageData(Math.floor(image.width / 2), Math.floor(image.height * y), 1, 1).data].slice(0, 3),
+        )
+      },
+      "data:image/png;base64," + png.toString("base64"),
+    )
+
+    expect(Math.max(...samples[0])).toBeLessThan(30)
+    expect(samples[1][2] - samples[1][0]).toBeGreaterThan(80)
+    expect(new Set(await painted.jsonValue())).toEqual(new Set([472]))
+    await painted.dispose()
+    await phone.panel.getByRole("button", { name: "Home", exact: true }).click()
+    await expect.poll(() => phone.actions).toEqual([{ type: "key", key: "Home" }])
+    await phone.editor.click()
+    await phone.editor.press("End")
+    await page.keyboard.type("!")
+    await expect(phone.editor).toHaveText(draft + "!")
+    expect(phone.prompts).toEqual([])
+  } finally {
+    confirm.resolve()
+    phone.close()
+  }
+})
