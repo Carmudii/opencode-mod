@@ -411,12 +411,19 @@ export function createReviewModel(input: {
   // session of the same directory and server keeps the listener.
   createKeyed(
     () => ({ directory: directory(), data: view().server.data }),
-    (current) =>
+    (current) => {
+      onCleanup(refresh.clear)
       onCleanup(
         current.data.listen(({ details }) => {
-          if (details.type === "filesystem.changed" && details.location?.directory === current.directory) refresh()
+          // Location eviction releases the native watch. A visible diff read attaches to its replacement.
+          if (
+            (details.type === "filesystem.changed" || details.type === "location.shutdown") &&
+            details.location?.directory === current.directory
+          )
+            refresh()
         }),
-      ),
+      )
+    },
     { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },
   )
 

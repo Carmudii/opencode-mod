@@ -2444,7 +2444,9 @@ for (const source of ["listed", "loaded"] as const) {
     // A later refresh must not take focus back when the user chooses the chat composer.
     await workspace.editor.fill("Chat draft")
     current.text = "export const value = 'third'"
-    await workspace.push([filesystemEvent(root, `${root}/${file}`, "change")])
+    await workspace.push([
+      { id: "evt_reload", created: 2, type: "location.shutdown", location: { directory: root }, data: {} },
+    ])
     await expect(code).toHaveText(current.text)
     await expect(workspace.editor).toBeFocused()
     await page.keyboard.type(" stays here")

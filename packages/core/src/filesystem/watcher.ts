@@ -34,7 +34,13 @@ export type Update = ParcelWatcher.Event
 export type WatchInput =
   | { readonly path: string; readonly type: "file" }
   | { readonly path: string; readonly type: "entries"; readonly names: readonly string[] }
-  | { readonly path: string; readonly type: "directory"; readonly ignore?: readonly string[] }
+  | {
+      readonly path: string
+      readonly type: "directory"
+      readonly ignore?: readonly string[]
+      /** Let acquisition finish for as long as its scope lives. The caller bounds its own wait for readiness. */
+      readonly background?: true
+    }
 
 type Subscription = {
   readonly unsubscribe: () => Promise<void>
@@ -44,6 +50,7 @@ type Subscription = {
 
 type Target = {
   readonly target: string
+  readonly background?: boolean
   readonly ignore: readonly string[]
 } & (
   | { readonly type: "entries"; readonly names: readonly string[] }
@@ -105,8 +112,7 @@ export const layer = (options?: Options) =>
                       Effect.andThen(Effect.logInfo("watcher stopped", { path: key.target, type: key.type })),
                     )
                   : Effect.void,
-              // Native subscription may stay pending up to SUBSCRIBE_TIMEOUT_MS;
-              // scope shutdown must not wait behind an uninterruptible acquisition.
+              // Closing the scope must interrupt a pending native acquisition.
               { interruptible: true },
             )
             if (!subscription) {
@@ -135,7 +141,13 @@ export const layer = (options?: Options) =>
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
+            const pubsub = yield* RcMap.get(watchers, {
+              type: input.type,
+              target,
+              ignore,
+              names,
+              ...(input.type === "directory" && input.background ? { background: true } : {}),
+            })
             const subscription = yield* PubSub.subscribe(pubsub)
             if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
             yield* onReady
@@ -230,7 +242,7 @@ export const nativeLayer = Layer.succeed(
           ),
         )
       }
-      return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish)
+      return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish, input.background)
     },
   }),
 )
@@ -249,6 +261,7 @@ function subscribeDirectory(
   directory: string,
   ignore: readonly string[],
   publish: (update: Update) => void,
+  background?: boolean,
 ): Effect.Effect<Subscription | undefined> {
   if (!native || !backend) {
     return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
@@ -262,7 +275,7 @@ function subscribeDirectory(
   // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
   // so the array handed to native code must never be the mutable original.
   const pending = native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  return Effect.promise(() => pending).pipe(
+  const acquire = Effect.promise(() => pending).pipe(
     Effect.map((subscription) => ({ unsubscribe: () => subscription.unsubscribe(), backend })),
     // Interruption (including the timeout below) abandons the pending native
     // subscription, so close it once it eventually resolves.
@@ -271,7 +284,8 @@ function subscribeDirectory(
         pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
       }),
     ),
-    Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
+  )
+  return (background ? acquire : acquire.pipe(Effect.timeout(SUBSCRIBE_TIMEOUT_MS))).pipe(
     Effect.catchCause((cause) =>
       Effect.logError("failed to subscribe", {
         directory,

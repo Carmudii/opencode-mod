@@ -3,8 +3,11 @@ import path from "node:path"
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
+import { Bus } from "@opencode/core/bus"
+import { Watcher } from "@opencode/core/filesystem/watcher"
+import { FileSystem } from "@opencode/schema/filesystem"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
-import { Effect, Layer, Schedule } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Option, Schedule, Stream } from "effect"
 import { initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -70,6 +73,116 @@ it.live(
       expect(repeated.status).toBe(409)
     }),
   15_000,
+)
+
+it.live("the first working diff watches external edits before responding and reuses that subscription", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-review-watch-")))
+    const directory = path.join(tmp.path, "repo")
+    yield* Effect.promise(() => initRepo(directory))
+    const watcher = Context.get(yield* Layer.build(Watcher.testLayer), Watcher.Test)
+    const server = yield* serveRoutes(
+      {
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        models: { fetch: false },
+      },
+      [Watcher.node.replace(Layer.succeed(Watcher.Service, watcher))],
+    )
+    yield* server.pluginsLoaded(directory)
+    const url = new URL("/api/vcs/diff", "http://opencode.local")
+    url.searchParams.set("location[directory]", directory)
+    const watches = watcher
+      .subscriptions()
+      .pipe(Effect.map((all) => all.filter((entry) => entry.type === "directory" && entry.path === directory)))
+    url.searchParams.set("mode", "committed")
+    expect((yield* Effect.promise(() => server.fetch(url))).status).toBe(200)
+    expect(yield* watches).toHaveLength(0)
+
+    url.searchParams.set("mode", "working")
+    expect((yield* Effect.promise(() => server.fetch(url))).status).toBe(200)
+    expect(yield* watches).toHaveLength(1)
+    const file = path.join(directory, "new.ts")
+    const observed = yield* Context.get(server.context, Bus.Service)
+      .subscribe(FileSystem.Event.Changed)
+      .pipe(
+        Stream.filter((event) => event.location?.directory === directory && event.data.file === file),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    yield* Effect.promise(() => fs.writeFile(file, "export const changed = true\n"))
+    yield* watcher.emit({ type: "create", path: file })
+    const [event] = yield* Fiber.join(observed).pipe(Effect.timeout("2 seconds"))
+    expect(event.data.event).toBe("add")
+    const diff = yield* Effect.promise(async () => (await server.fetch(url)).json())
+    expect(diff.data).toContainEqual(
+      expect.objectContaining({ file: "new.ts", patch: expect.stringContaining("+export const changed = true") }),
+    )
+    expect(yield* watches).toHaveLength(1)
+  }),
+)
+
+it.live("working diffs return during slow watch setup and reconcile once the location is protected", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-review-pending-")))
+    const directory = path.join(tmp.path, "repo")
+    yield* Effect.promise(() => initRepo(directory))
+    const watcher = Context.get(yield* Layer.build(Watcher.testLayer), Watcher.Test)
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const held = Watcher.Service.of({
+      subscribe: (input, onReady) =>
+        input.type === "directory" && input.path === directory
+          ? Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(watcher.subscribe(input, onReady)),
+            )
+          : watcher.subscribe(input, onReady),
+    })
+    const server = yield* serveRoutes(
+      {
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        models: { fetch: false },
+      },
+      [Watcher.node.replace(Layer.succeed(Watcher.Service, held))],
+    )
+    yield* server.pluginsLoaded(directory)
+    const url = new URL("/api/vcs/diff?mode=working", "http://opencode.local")
+    url.searchParams.set("location[directory]", directory)
+    const read = () => server.fetch(url).then((response) => response.json())
+    const pending = yield* Effect.promise(() => Promise.all([read(), read()])).pipe(Effect.forkScoped())
+    yield* Deferred.await(entered)
+    const early = yield* Fiber.join(pending).pipe(Effect.timeoutOption("5 seconds"))
+    const covered = yield* Deferred.make<void>()
+    const observed = yield* Context.get(server.context, Bus.Service)
+      .subscribe(FileSystem.Event.Changed)
+      .pipe(
+        Stream.filter((event) => event.location?.directory === directory),
+        Stream.tap((event) => (event.data.file === directory ? Deferred.succeed(covered, undefined) : Effect.void)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    const file = path.join(directory, "during-setup.ts")
+    yield* Effect.promise(() => fs.writeFile(file, "export const duringSetup = true\n"))
+    yield* Deferred.succeed(release, undefined)
+    expect(Option.getOrUndefined(early)?.map((body) => body.data)).toEqual([[], []])
+    // An open Review rereads on the directory event before the next file-specific event.
+    yield* Deferred.await(covered).pipe(Effect.timeout("2 seconds"))
+    const [changed] = yield* Effect.promise(read).pipe(Effect.map((body) => body.data))
+    expect(changed.patch).toContain("+export const duringSetup = true")
+    yield* watcher.emit({ path: file, type: "update" })
+    const events = yield* Fiber.join(observed).pipe(Effect.timeout("2 seconds"))
+    expect(events.map((event) => [event.data.file, event.data.event])).toEqual([
+      [directory, "change"],
+      [file, "change"],
+    ])
+    expect(
+      (yield* watcher.subscriptions()).filter((entry) => entry.type === "directory" && entry.path === directory),
+    ).toHaveLength(1)
+  }),
 )
 
 it.live(

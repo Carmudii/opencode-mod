@@ -1,4 +1,6 @@
 import { Vcs } from "@opencode/core/vcs"
+import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
+import { Environment } from "@opencode/core/environment/index"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
@@ -90,6 +92,17 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
         response(
           Effect.gen(function* () {
             const vcs = yield* Vcs.Service
+            if (
+              ctx.query.mode !== "committed" &&
+              ctx.query.path === undefined &&
+              ctx.query["experimental.folder"] === undefined
+            ) {
+              const environment = yield* Environment.Service
+              if (environment.local) {
+                const watcher = yield* LocationWatcher.Service
+                yield* watcher.watchWorktree
+              }
+            }
             return yield* vcs
               .diff(ctx.query.mode, {
                 context: ctx.query.context,
