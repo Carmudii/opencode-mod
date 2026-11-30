@@ -28,16 +28,31 @@ export default function InspectorCanvas(props: {
   const ctx = usePlugin<typeof Simulator>()
   let screen!: HTMLDivElement
 
+  const onScreen = (el: Component) =>
+    el.width > 0 &&
+    el.height > 0 &&
+    el.x < props.shot.width &&
+    el.y < props.shot.height &&
+    el.x + el.width > 0 &&
+    el.y + el.height > 0
+
   const items = createMemo(() =>
     props.shot.elements
       .map((element, index) => ({ element, index }))
-      .filter(({ element }) => element.width > 0 && element.height > 0)
+      .filter(({ element }) => onScreen(element))
       .sort(
         (a, b) =>
           b.element.width * b.element.height - a.element.width * a.element.height ||
           Number(!!a.element.identifier) - Number(!!b.element.identifier),
       ),
   )
+
+  const tabStop = createMemo(() => {
+    const index = props.selected
+    const selected = index === undefined ? undefined : props.shot.elements[index]
+
+    return selected && onScreen(selected) ? index : items()[0]?.index
+  })
 
   const byPath = createMemo(() => {
     const nodes = new Map<string, Component | undefined>()
@@ -85,9 +100,7 @@ export default function InspectorCanvas(props: {
               aria-label={element.label || element.identifier || element.role || ctx.t("simTreeContainer")}
               aria-pressed={props.selected === index}
               aria-haspopup="dialog"
-              tabindex={
-                props.selected === index || (props.selected === undefined && items()[0]?.index === index) ? 0 : -1
-              }
+              tabindex={tabStop() === index ? 0 : -1}
               data-inspected={props.hover === index}
               onPointerEnter={() => props.onHover(index)}
               onPointerLeave={() => props.onHover(undefined)}

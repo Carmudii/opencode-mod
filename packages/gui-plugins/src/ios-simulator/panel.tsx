@@ -1,4 +1,5 @@
 import { batch, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { createKeyed, createLatest, Style, usePanel, usePlugin, type PanelProps } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -240,7 +241,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     },
   )
   const sameDevice = () => {
-    const shot = frame.latest ?? resume.capture
+    // Each response replaces the whole capture, so track that replacement once for the hierarchy.
+    const shot = unwrap(frame.latest) ?? resume.capture
     return shot?.udid === deviceId() ? shot : undefined
   }
 

@@ -52,7 +52,7 @@ for (const scheme of ["dark", "light"] as const) {
               role: "StaticText",
               path: [index + 2],
               x: 4,
-              y: index * 6,
+              y: (index - 1) * 6 - 2,
               width: 90,
               height: 5,
             })),
@@ -88,6 +88,11 @@ for (const scheme of ["dark", "light"] as const) {
     const properties = panel.getByRole("region", { name: "Properties", exact: true })
     const target = viewport.getByRole("button", { name: "Search", exact: true })
     await expect(target).toBeVisible()
+    await expect(viewport.getByRole("button", { name: "Result 1", exact: true })).toHaveCount(0)
+    await expect(viewport.getByRole("button", { name: "Result 2", exact: true })).toBeInViewport()
+    await hierarchy.getByRole("treeitem", { name: "Result 1 StaticText", exact: true }).click()
+    await expect(properties.getByRole("heading", { name: "Result 1", exact: true })).toBeVisible()
+    await expect(viewport.getByRole("button", { name: "Home", exact: true })).toHaveAttribute("tabindex", "0")
     await target.hover()
     await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
     await expect(target).toHaveCSS("position", "absolute")
