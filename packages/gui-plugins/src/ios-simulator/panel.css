@@ -162,9 +162,11 @@
   color: var(--v2-text-text-base);
 }
 .sim-side > section,
+.sim-side > .sim-properties,
 .sim-side > .sim-selection {
   padding-inline: 12px;
 }
+.sim-side > .sim-properties,
 .sim-side > section {
   padding-block-end: 12px;
 }
