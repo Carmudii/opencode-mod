@@ -58,7 +58,7 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.liveHierarchy",
       summary: "Observe changed simulator accessibility elements in screen points",
-      description: "Requires idb. An idle heartbeat confirms unchanged accessibility data. A service error invalidates the last observation. Use snapshot explicitly for a full tree.",
+      description: "Reads the foreground accessibility hierarchy with Xcode. An idle heartbeat confirms unchanged accessibility data. A service error invalidates the last observation. Use snapshot explicitly for a full tree.",
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.liveFrame", "/api/experimental/ios-simulator/live-frame", {

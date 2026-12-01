@@ -1,6 +1,7 @@
-import { invalidateSimulatorPointer } from "./ios-simulator-idb.js"
+import { invalidateNativePointer } from "./ios-simulator-native-pointer.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
-import { orientations, runMaestroAction, supportsMaestroOrientation } from "./ios-simulator-maestro.js"
+import { nativeAvailable, nativeOrientation } from "./ios-simulator-xctest.js"
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { execFile } from "node:child_process"
 import { mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -62,6 +63,7 @@ function run(signal: AbortSignal | undefined, args: string[], input?: string, se
       ["simctl", ...args],
       {
         signal,
+        env: simulatorToolEnvironment(),
         timeout: ((seconds ?? 0) + 30) * 1000,
         killSignal: "SIGKILL",
         maxBuffer: 8 * 1024 * 1024,
@@ -117,7 +119,7 @@ export async function simulatorSystemCapabilities(
     ui("appearance", ["light", "dark"]),
     ui("increase_contrast", ["enabled", "disabled"]),
     commands.has("io") ? run(signal, ["help", "io"]).then((r) => r.stdout + r.stderr) : "",
-    supportsMaestroOrientation(signal),
+    nativeAvailable(signal),
   ])
   return {
     appearance,
@@ -184,9 +186,9 @@ export async function simulatorSystemCommand(
       break
     case "orientation":
       invalidateSimulatorVideo(udid)
-      await invalidateSimulatorPointer(udid)
+      await invalidateNativePointer(udid)
       try {
-        await runMaestroAction(udid, { setOrientation: orientations[c.value] }, signal)
+        await nativeOrientation(udid, c.value, signal)
         return {}
       } finally {
         invalidateSimulatorVideo(udid)

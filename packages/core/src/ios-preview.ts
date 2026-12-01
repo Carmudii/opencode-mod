@@ -1,3 +1,4 @@
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
@@ -71,6 +72,7 @@ export const preview = Effect.fn("iosPreview.run")(function* (owner: string, inp
       const container = async (kind: "data" | "app") => {
         const { stdout } = await exec("/usr/bin/xcrun", ["simctl", "get_app_container", udid, target.bundleId, kind], {
           signal,
+          env: simulatorToolEnvironment(),
           timeout: 5000,
         })
         return realpath(stdout.trim())

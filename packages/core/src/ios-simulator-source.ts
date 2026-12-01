@@ -1,3 +1,4 @@
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { setTimeout as delay } from "node:timers/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -526,6 +527,7 @@ const pendingRefresh = new Set<string>()
 async function appContainer(udid: string, bundleId: string, kind: "app" | "data", signal: AbortSignal) {
   const { stdout } = await run("/usr/bin/xcrun", ["simctl", "get_app_container", udid, bundleId, kind], {
     signal,
+    env: simulatorToolEnvironment(),
     timeout: 20000,
   })
   return realpath(stdout.trim())

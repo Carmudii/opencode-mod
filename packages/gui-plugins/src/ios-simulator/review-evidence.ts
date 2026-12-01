@@ -50,6 +50,7 @@ const application = Schema.Struct({
   label: Schema.String,
   identifier: Schema.String,
   pid: Schema.optionalKey(Schema.String),
+  bundleIdentifier: Schema.optionalKey(Schema.String),
 })
 
 const readAX = Schema.decodeUnknownOption(
@@ -91,7 +92,7 @@ function foregroundApplication(shot: MeasuredTree, element: Component) {
   if (!root) return
 
   if (!applicationRole.test(root.role)) {
-    // Maestro can expose the app as a named, screen-sized wrapper under an anonymous root.
+    // Older full captures can expose the app as a named, screen-sized wrapper under an anonymous root.
     const outer = root.ancestors?.[0]
     const child = element === root ? shot.elements.find((row) => row.path?.[0] === 0 && row.path.length > 1) : element
     const owner = child?.ancestors?.find((row) => row.path.length === 1 && row.path[0] === 0)
@@ -117,11 +118,13 @@ function foregroundApplication(shot: MeasuredTree, element: Component) {
   }
 
   const pid = root.attributes?.pid
+  const bundleIdentifier = root.attributes?.bundleIdentifier
 
   return {
     label: root.label.length <= 256 ? root.label.trim() : "",
     identifier: root.identifier.length <= 256 ? root.identifier.trim() : "",
     ...(pid && /^[1-9]\d{0,9}$/.test(pid) && { pid }),
+    ...(bundleIdentifier && bundleIdentifier.length <= 255 && { bundleIdentifier }),
   }
 }
 
@@ -145,8 +148,10 @@ function inApplication(shot: MeasuredTree, index: number, before: ElementLocator
   const now = foregroundApplication(shot, shot.elements[index])
 
   if (!before || !now) return before === now ? index : undefined
-  const shared = (["label", "identifier", "pid"] as const).filter((key) => before[key] && now[key])
+  const shared = (["label", "identifier", "pid", "bundleIdentifier"] as const).filter((key) => before[key] && now[key])
 
+  // A legacy display name alone cannot establish the bundle that owns a new capture.
+  if (shared.length === 1 && shared[0] === "label" && before.bundleIdentifier !== now.bundleIdentifier) return
   if (shared.length && shared.every((key) => before[key] === now[key])) return index
 }
 

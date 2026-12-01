@@ -1,7 +1,7 @@
 import { simulatorLiveHierarchy } from "@opencode/core/ios-simulator-live-hierarchy"
 import { Instance } from "@opencode/core/instance/service"
 import { lookupSourceCandidates } from "@opencode/core/ios-source-candidate-lookup"
-import { idbPointerAvailable } from "@opencode/core/ios-simulator-idb"
+import { nativePointerAvailable } from "@opencode/core/ios-simulator-native-pointer"
 import { isFrameDeviceId, simulatorFrame, simulatorLiveFrame } from "@opencode/core/ios-simulator-frame"
 import { Permission } from "@opencode/core/permission"
 import {
@@ -44,7 +44,7 @@ export const frame = Effect.fn(function* (udid: string, mode?: "calibrated" | "p
   if (mode === "passive" || !isFrameDeviceId(udid)) return yield* capture
 
   const [image, ready] = yield* Effect.all(
-    [capture, Effect.promise(() => idbPointerAvailable(udid).catch(() => false))],
+    [capture, Effect.promise((signal) => nativePointerAvailable(udid, signal).catch(() => false))],
     { concurrency: 2 },
   )
   return ready && "logicalWidth" in image && image.logicalWidth && image.logicalHeight

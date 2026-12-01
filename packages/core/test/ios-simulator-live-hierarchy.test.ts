@@ -22,6 +22,30 @@ test("coalesces one native AX read while cancellation affects only its caller", 
   expect(calls).toBe(1)
 })
 
+test("keeps the last measured cursor when the final observer cancels a pending read", async () => {
+  const started = Promise.withResolvers<void>()
+  let hold = false
+  const read = liveHierarchyReader(async (_, signal) => {
+    if (hold) {
+      started.resolve()
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      )
+    }
+    return root
+  })
+  const controller = new AbortController()
+  const first = await read("A", undefined, controller.signal)
+  hold = true
+  const pending = read("A", first.cursor, controller.signal)
+  await started.promise
+  hold = false
+  controller.abort()
+  await expect(pending).rejects.toHaveProperty("name", "AbortError")
+  const resumed = await read("A", undefined, new AbortController().signal)
+  expect(resumed.cursor).toBe(first.cursor)
+})
+
 test("returns a new generation after failed observation; cursors do not cross devices", async () => {
   let available = true
   const read = liveHierarchyReader(async () => (available ? root : undefined))

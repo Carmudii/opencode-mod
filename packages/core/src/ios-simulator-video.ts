@@ -5,6 +5,7 @@ import { access } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { nativeVideoCommand } from "./ios-simulator-video-build.js"
 import { upright, videoGrid, type VideoGrid } from "./ios-simulator-video-orientation.js"
 
 export type SimulatorFrame = {
@@ -26,11 +27,12 @@ export function measuredReference(frame: SimulatorFrame) {
 type GetStill = (signal: AbortSignal) => Promise<SimulatorFrame>
 type Packet = { bytes: Buffer; at: number; wallTime: number; grid?: Promise<VideoGrid> }
 const readers = new Map<string, Reader>()
+const starting = new Set<{ udid: string; controller: AbortController }>()
 const maxPacket = 2 * 1024 * 1024
 const soi = Buffer.from([255, 216]),
   eoi = Buffer.from([255, 217])
 
-// The vendor encoder emits concatenated JPEGs. Keep at most one partial frame and
+// The sender emits concatenated JPEGs. Keep at most one partial frame and
 // hand off complete frames immediately, even when several arrive in one pipe read.
 export class VideoPackets {
   private pending: Buffer = Buffer.alloc(0)
@@ -72,7 +74,6 @@ type DisplayBasis = { width: number; height: number; geometry?: string; measured
 
 class Reader {
   readonly controller = new AbortController()
-  readonly child: ChildProcessWithoutNullStreams
   private idle?: ReturnType<typeof setTimeout>
   private latest?: Packet
   private anchor?: Anchor
@@ -95,26 +96,8 @@ class Reader {
 
   constructor(
     readonly udid: string,
-    executable: string,
+    readonly child: ChildProcessWithoutNullStreams,
   ) {
-    this.child = spawn(
-      executable,
-      [
-        "stream",
-        "--set",
-        join(homedir(), "Library/Developer/CoreSimulator/Devices"),
-        "--udid",
-        udid,
-        "--fps",
-        "30",
-        "--scale",
-        "0.4",
-        "--encoding",
-        "mjpeg",
-        "-",
-      ],
-      { stdio: "pipe" },
-    )
     const packets = new VideoPackets()
     this.child.stdout.on("data", (chunk: Buffer) => {
       if (this.failedAt !== undefined) return
@@ -475,32 +458,49 @@ class Reader {
 }
 
 export function invalidateSimulatorVideo(udid: string) {
-  readers.get(udid.toUpperCase())?.stop()
+  const key = udid.toUpperCase()
+  for (const start of starting) if (start.udid === key) start.controller.abort()
+  readers.get(key)?.stop()
+}
+
+async function videoCommand(udid: string, signal: AbortSignal) {
+  const file = process.env.OPENCODE_IOS_SIM_VIDEO
+  if (file === undefined) return nativeVideoCommand(udid, signal)
+  if (!isAbsolute(file)) return
+  try {
+    await access(file, constants.X_OK)
+  } catch {
+    return
+  }
+  const set = join(homedir(), "Library/Developer/CoreSimulator/Devices")
+  return {
+    file,
+    args: ["stream", "--set", set, "--udid", udid, "--fps", "30", "--scale", "0.4", "--encoding", "mjpeg", "-"],
+    env: process.env,
+  }
 }
 
 async function findReader(udid: string, signal: AbortSignal) {
-  let reader = readers.get(udid)
-  if (!reader && readers.size < 4) {
-    const file =
-      process.env.OPENCODE_IOS_SIM_VIDEO ?? join(homedir(), ".local/share/opencode/ios-simulator/idb/sim-video")
-    if (!isAbsolute(file)) return
+  const active = readers.get(udid)
+  if (active || readers.size >= 4) return active
+  const start = { udid, controller: new AbortController() }
+  starting.add(start)
+  try {
+    const stop = AbortSignal.any([signal, start.controller.signal])
+    const command = await videoCommand(udid, stop)
+    stop.throwIfAborted()
+    const existing = readers.get(udid)
+    if (existing || !command || readers.size >= 4) return existing
     try {
-      await access(file, constants.X_OK)
+      const reader = new Reader(udid, spawn(command.file, command.args, { stdio: "pipe", env: command.env }))
+      readers.set(udid, reader)
+      return reader
     } catch {
       return
     }
-    signal.throwIfAborted()
-    reader = readers.get(udid)
-    if (!reader && readers.size < 4) {
-      try {
-        reader = new Reader(udid, file)
-      } catch {
-        return
-      }
-      readers.set(udid, reader)
-    }
+  } finally {
+    starting.delete(start)
   }
-  return reader
 }
 
 export async function passiveVideo(udid: string, getStill: GetStill, signal: AbortSignal) {

@@ -25,19 +25,20 @@ const requestHeadersTimeoutMs = 60_000
 // kills the script midway and leaves a registered but half-initialised worktree behind.
 const setupRequestHeadersTimeoutMs = 10 * 60_000
 
-// Unicode text can use a Maestro action with a 120-second execution limit.
-// Allow its runner to exit and the server to return the result of the edit.
-const simulatorTextHeadersTimeoutMs = 135_000
+// XCTest can wait for the device, build and start the runner (240s), then perform the operation (120s).
+const simulatorRunnerHeadersTimeoutMs = 390_000
 
-const unicodeTextAction = Schema.decodeUnknownOption(
+const usesRunnerAction = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       action: Schema.Struct({
-        type: Schema.Literal("inputText"),
-        text: Schema.String.check(Schema.isPattern(/\P{ASCII}/u)),
+        type: Schema.Literals(["tap", "longPress", "swipe", "scroll", "inputText", "key"]),
       }),
     }),
   ),
+)
+const rotatesSimulator = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ command: Schema.Struct({ action: Schema.Literal("orientation") }) })),
 )
 
 export function createRequestQueue(input: {
@@ -134,10 +135,13 @@ export function createRequestQueue(input: {
 
       // Classify the generated client's serialized body when the request enters the queue.
       // The decoder accepts strings and leaves opaque request bodies untouched.
-      const simulatorText =
-        request.method === "POST" &&
-        url.pathname === prefix + "/api/experimental/ios-simulator/action" &&
-        Option.isSome(unicodeTextAction(init?.body))
+      const simulator = prefix + "/api/experimental/ios-simulator/"
+      const simulatorRunner =
+        (request.method === "GET" &&
+          (url.pathname === simulator + "snapshot" || url.pathname === simulator + "live-hierarchy")) ||
+        (request.method === "POST" &&
+          ((url.pathname === simulator + "action" && Option.isSome(usesRunnerAction(init?.body))) ||
+            (url.pathname === simulator + "system" && Option.isSome(rotatesSimulator(init?.body)))))
 
       const id = queue.nextId
       dispatch({
@@ -164,9 +168,11 @@ export function createRequestQueue(input: {
       const abort = () => controller.abort(request.signal.reason)
       request.signal.addEventListener("abort", abort, { once: true })
 
+      let deadline = kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs
+      if (simulatorRunner) deadline = simulatorRunnerHeadersTimeoutMs
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
-        simulatorText ? simulatorTextHeadersTimeoutMs : kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
+        deadline,
       )
 
       return base(new Request(request, { signal: controller.signal })).finally(() => {

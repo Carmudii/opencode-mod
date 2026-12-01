@@ -2,10 +2,10 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { Effect } from "effect"
 import { isFrameDeviceId } from "./ios-simulator-frame.js"
-import { idbHierarchy } from "./ios-simulator-idb.js"
+import { nativeHierarchy } from "./ios-simulator-xctest.js"
 import { DeviceSelectionError, SimulatorError, snapshotElements } from "./ios-simulator.js"
 
-type Root = NonNullable<Awaited<ReturnType<typeof idbHierarchy>>>
+type Root = Parameters<typeof snapshotElements>[0]
 
 function flatten(root: Root) {
   const stack = [{ node: root, depth: 0 }]
@@ -49,7 +49,7 @@ type State = {
   expiry?: ReturnType<typeof setTimeout>
 }
 
-export function liveHierarchyReader(read: typeof idbHierarchy) {
+export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) => Promise<Root | undefined>) {
   const devices = new Map<string, State>()
   async function sample(udid: string, state: State, signal: AbortSignal): Promise<Sample> {
     const remaining = state.completed + 300 - performance.now()
@@ -57,13 +57,14 @@ export function liveHierarchyReader(read: typeof idbHierarchy) {
     signal.throwIfAborted()
     if (!state.flight) {
       const controller = new AbortController()
-      const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
+      // Even a resumed Watch can queue behind input from another client and need a new runner.
+      const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(360_000)])
       const result = read(udid, deadline)
         .then((root) => {
           deadline.throwIfAborted()
           if (!root)
             throw new Error(
-              "Live accessibility unavailable. Check idb and the selected booted simulator, or use a manual snapshot.",
+              "Live accessibility unavailable. Check the selected booted simulator, or use a manual snapshot.",
             )
           const { data, digest } = flatten(root)
           if (digest !== state.digest || !state.latest) {
@@ -80,8 +81,10 @@ export function liveHierarchyReader(read: typeof idbHierarchy) {
           return state.latest
         })
         .catch((error) => {
-          state.latest = undefined
-          state.digest = undefined
+          if (!controller.signal.aborted) {
+            state.latest = undefined
+            state.digest = undefined
+          }
           throw error
         })
         .finally(() => {
@@ -131,7 +134,7 @@ export function liveHierarchyReader(read: typeof idbHierarchy) {
   }
 }
 
-const observe = liveHierarchyReader(idbHierarchy)
+const observe = liveHierarchyReader((udid, signal) => nativeHierarchy(udid, signal, "quick"))
 
 export function simulatorLiveHierarchy(udid: string, after?: string) {
   if (!isFrameDeviceId(udid)) return Effect.fail(new DeviceSelectionError({ message: "Specify a simulator UDID" }))

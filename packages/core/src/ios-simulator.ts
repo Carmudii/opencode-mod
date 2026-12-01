@@ -1,15 +1,12 @@
 export * as Simulator from "./ios-simulator.js"
-import { idbAction, idbHierarchy, idbPointer, idbPointerAvailable } from "./ios-simulator-idb.js"
-import { maestroPath, runMaestroAction } from "./ios-simulator-maestro.js"
+import { nativeHardwareKey, nativePointer, nativePointerAvailable } from "./ios-simulator-native-pointer.js"
+import { nativeAction, nativeSnapshot, type View } from "./ios-simulator-xctest.js"
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { simulatorSystemCapabilities, simulatorSystemCommand } from "./ios-simulator-system.js"
 import type { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Data, Effect } from "effect"
-import { once } from "node:events"
 import { execFile } from "node:child_process"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { promisify } from "node:util"
 
 const run = promisify(execFile)
@@ -29,6 +26,7 @@ export async function requireFrameDevice(udid: string, signal: AbortSignal) {
 async function listBooted(signal: AbortSignal) {
   const { stdout } = await run("/usr/bin/xcrun", ["simctl", "list", "devices", "booted", "--json"], {
     signal,
+    env: simulatorToolEnvironment(),
     timeout: 20000,
   })
   const result: { devices: Record<string, { udid: string; name: string; isAvailable: boolean; state: string }[]> } =
@@ -53,8 +51,6 @@ function bootedDevices() {
 
 export const simulatorDevices = () =>
   bootedDevices().pipe(Effect.map(({ devices }) => ({ devices: devices.map(({ name, udid }) => ({ name, udid })) })))
-
-type View = { attributes: Record<string, string>; children?: View[] }
 
 function bounds(view: View) {
   const match = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(view.attributes.bounds)
@@ -116,111 +112,27 @@ const selectBootedDevice = Effect.fn(function* (requested?: string) {
 export const selectDevice = (requested?: string) =>
   selectBootedDevice(requested).pipe(Effect.map((device) => device.udid))
 
-const fullCaptures = new Map<string, EventTarget>()
-
-// Maestro pretty-prints the root closing brace at column zero before cleaning up
-// its XCTest runner. Start the screenshot there, but require a successful exit.
-export async function captureFullSnapshot(
-  cli: string,
-  udid: string,
-  signal: AbortSignal,
-  screenshot: (signal: AbortSignal) => Promise<Buffer>,
-) {
-  signal.throwIfAborted()
-  let active
-  while ((active = fullCaptures.get(udid))) {
-    await once(active, "released", { signal })
-    signal.throwIfAborted()
-  }
-  const slot = new EventTarget()
-  fullCaptures.set(udid, slot)
-  try {
-    return await runFullSnapshot(cli, udid, signal, screenshot)
-  } finally {
-    fullCaptures.delete(udid)
-    slot.dispatchEvent(new Event("released"))
-  }
-}
-
-async function runFullSnapshot(
-  cli: string,
-  udid: string,
-  signal: AbortSignal,
-  screenshot: (signal: AbortSignal) => Promise<Buffer>,
-) {
-  const controller = new AbortController()
-  const captureSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(120000)])
-  const printed = Promise.withResolvers<void>()
-  const command = run(cli, ["--device", udid, "hierarchy", "--no-ansi"], {
-    signal: captureSignal,
-    maxBuffer: 32 * 1024 * 1024,
-  })
-  // execFile can reject on abort before the process exits. Keep the device slot
-  // through close, allowing Maestro a short grace period for its own cleanup.
-  const closed = new Promise<void>((resolve) => command.child.once("close", () => resolve()))
-  let escalation: ReturnType<typeof setTimeout> | undefined
-  const escalate = () => {
-    escalation = setTimeout(() => {
-      if (command.child.exitCode === null && command.child.signalCode === null) command.child.kill("SIGKILL")
-    }, 500)
-  }
-  captureSignal.addEventListener("abort", escalate, { once: true })
-  let newline = false
-  const onData = (chunk: Buffer | string) => {
-    const text = typeof chunk === "string" ? chunk : chunk.toString()
-    if ((newline && text.startsWith("}")) || text.includes("\n}")) {
-      printed.resolve()
-      command.child.stdout?.off("data", onData)
-    }
-    newline = text.endsWith("\n")
-  }
-  command.child.stdout?.on("data", onData)
-  const hierarchy = command.then(({ stdout }) => {
-    // On first use Maestro prints a telemetry notice before the hierarchy.
-    const start = stdout.search(/^\{/m)
-    const end = stdout.lastIndexOf("\n}")
-    if (start < 0 || end < start) throw new Error("Maestro returned no accessibility hierarchy")
-    return JSON.parse(stdout.slice(start, end + 2)) as View
-  })
-  hierarchy.then(() => printed.resolve(), printed.reject)
-  const image = printed.promise.then(() => screenshot(captureSignal))
-  try {
-    const [root, png] = await Promise.all([hierarchy, image])
-    return { root, png }
-  } finally {
-    controller.abort()
-    await Promise.allSettled([command, image, closed])
-    clearTimeout(escalation)
-    captureSignal.removeEventListener("abort", escalate)
-  }
-}
-
-async function screenshot(udid: string, signal: AbortSignal) {
-  const dir = await mkdtemp(join(tmpdir(), "opencode-simulator-"))
-  try {
-    const path = join(dir, "screen.png")
-    await run("/usr/bin/xcrun", ["simctl", "io", udid, "screenshot", path], { signal, timeout: 20000 })
-    return await readFile(path, { signal })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}
-
 export async function readSnapshot(
   udid: string,
   detail: "quick" | "full",
   allowFullFallback: boolean,
   signal: AbortSignal,
-  quickReader: (target: string, cancel: AbortSignal) => Promise<View | undefined> = idbHierarchy,
-  fullReader = async (target: string, cancel: AbortSignal) =>
-    captureFullSnapshot(await maestroPath(), target, cancel, (s) => screenshot(target, s)),
+  capture = nativeSnapshot,
 ) {
-  const quick = detail === "quick" ? await quickReader(udid, signal) : undefined
   signal.throwIfAborted()
-  if (quick) return { root: quick, png: await screenshot(udid, signal), hierarchyKind: "accessibility" as const }
-  if (detail === "quick" && !allowFullFallback)
-    throw new Error("Accessibility snapshot unavailable. Check idb and the selected simulator.")
-  return { ...(await fullReader(udid, signal)), hierarchyKind: "full" as const }
+  if (detail === "quick") {
+    try {
+      const shot = await capture(udid, signal, "quick")
+      signal.throwIfAborted()
+      return { ...shot, hierarchyKind: "accessibility" as const }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!allowFullFallback) throw error
+    }
+  }
+  const shot = await capture(udid, signal, "full")
+  signal.throwIfAborted()
+  return { ...shot, hierarchyKind: "full" as const }
 }
 
 export const simulatorSnapshot = Effect.fn(function* (
@@ -248,51 +160,18 @@ export const simulatorSnapshot = Effect.fn(function* (
   })
 })
 
-function maestroCommand(action: Exclude<typeof IosSimulator.Action.Type, { type: "appearance" }>) {
-  switch (action.type) {
-    case "tap":
-      return { tapOn: { point: `${action.x},${action.y}` } }
-    case "longPress":
-      return { longPressOn: { point: `${action.x},${action.y}` } }
-    case "swipe":
-      return {
-        swipe: {
-          start: `${action.fromX},${action.fromY}`,
-          end: `${action.toX},${action.toY}`,
-          ...(action.durationMs !== undefined && { duration: action.durationMs }),
-        },
-      }
-    case "scroll":
-      return { swipe: { direction: action.direction.toUpperCase() } }
-    case "key":
-      // Maestro's iOS driver implements Home, Return and Backspace. Navigation
-      // and forward deletion need the hardware keyboard route.
-      if (action.key !== "Home" && action.key !== "Enter" && action.key !== "Backspace")
-        throw new Error(`The ${action.key} key requires the native idb simulator input driver.`)
-      return { pressKey: action.key }
-    // Pass user text as data so Maestro cannot evaluate embedded expressions.
-    case "inputText":
-      return { inputText: "${MAESTRO_IOS_SIMULATOR_INPUT}" }
-  }
-}
-
 export const simulatorAction = Effect.fn(function* (input: typeof IosSimulator.ActionInput.Type) {
   const action = input.action
-  if (yield* Effect.tryPromise({ try: (signal) => idbAction(input.udid, action, signal), catch: unavailable }))
-    return { ok: true as const }
-  const udid = yield* selectDevice(input.udid)
+  const udid = input.udid.toUpperCase()
+  if (!knownBooted.has(udid)) yield* selectDevice(udid)
   yield* Effect.tryPromise({
     try: async (signal) => {
       if (action.type === "appearance") {
         await simulatorSystemCommand(udid, { action: "appearance", value: action.mode }, signal)
         return
       }
-      await runMaestroAction(
-        udid,
-        maestroCommand(action),
-        signal,
-        action.type === "inputText" ? action.text : undefined,
-      )
+      if (action.type === "key" && action.key !== "Home" && (await nativeHardwareKey(udid, action.key, signal))) return
+      await nativeAction(udid, action, signal)
     },
     catch: unavailable,
   })
@@ -300,12 +179,12 @@ export const simulatorAction = Effect.fn(function* (input: typeof IosSimulator.A
 })
 
 export const simulatorPointer = (input: IosSimulatorPointer.Input) =>
-  Effect.tryPromise({ try: (signal) => idbPointer(input, signal), catch: unavailable })
+  Effect.tryPromise({ try: (signal) => nativePointer(input, signal), catch: unavailable })
 
 export const capabilities = Effect.fn(function* (requested: string) {
   const udid = yield* selectDevice(requested)
   const [capabilities, pointer] = yield* Effect.tryPromise({
-    try: (signal) => Promise.all([simulatorSystemCapabilities(udid, signal), idbPointerAvailable()]),
+    try: (signal) => Promise.all([simulatorSystemCapabilities(udid, signal), nativePointerAvailable(udid, signal)]),
     catch: unavailable,
   })
   return { capabilities: { ...capabilities, frame: capabilities.screenshot, pointer } }

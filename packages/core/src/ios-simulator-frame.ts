@@ -1,3 +1,4 @@
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { execFile } from "node:child_process"
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -25,7 +26,7 @@ async function capture(udid: string, signal: AbortSignal): Promise<Frame> {
   try {
     const limit = 16 * 1024 * 1024
     const args = ["simctl", "io", udid]
-    const options = { signal, timeout: 10000, killSignal: "SIGKILL" as const }
+    const options = { signal, env: simulatorToolEnvironment(), timeout: 10000, killSignal: "SIGKILL" as const }
     const [photo, display] = await Promise.allSettled([
       // Asking simctl to ignore the hardware mask can briefly remove the Dynamic
       // Island from the running framebuffer, including the concurrent MJPEG stream.

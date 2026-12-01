@@ -1,9 +1,10 @@
+import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdir, opendir, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path"
-import { invalidateSimulatorPointer } from "./ios-simulator-idb.js"
+import { invalidateNativePointer } from "./ios-simulator-native-pointer.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
 import { IosProject } from "@opencode/schema/ios-project"
 import { Flock } from "@opencode/util/flock"
@@ -48,7 +49,7 @@ function execute(
       tool === "plutil" || tool === "ps" ? args : [tool, ...args],
       {
         cwd,
-        ...(logs && { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }),
+        env: { ...simulatorToolEnvironment(), ...(logs && { LC_ALL: "C", TZ: "UTC" }) },
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -189,7 +190,7 @@ export async function runProject(
     if (command.action === "boot") return { log: (await run("simctl", ["bootstatus", device.udid, "-b"])) || "Booted" }
     if (command.action === "shutdown") {
       invalidateSimulatorVideo(device.udid)
-      await invalidateSimulatorPointer(device.udid)
+      await invalidateNativePointer(device.udid)
       try {
         return {
           log:

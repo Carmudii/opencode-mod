@@ -6,15 +6,15 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { Effect } from "effect"
 import { simulatorAction } from "../src/ios-simulator"
-import { idbAction } from "../src/ios-simulator-idb"
+import { nativeAction } from "../src/ios-simulator-xctest"
 import { tmpdir } from "./fixture/tmpdir"
 
 const run = promisify(execFile)
 const tap = { type: "tap", x: 180, y: 104 } as const
 
 test("refuses ambiguous targets and pre-cancelled input before opening a driver", async () => {
-  expect(await idbAction("booted", tap, new AbortController().signal)).toBe(false)
-  await expect(idbAction("booted", tap, AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
+  await expect(nativeAction("booted", tap, new AbortController().signal)).rejects.toThrow("UDID")
+  await expect(nativeAction("booted", tap, AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
 })
 
 // Opt in with a disposable booted iPhone in portrait. The fixture has no dependencies.
@@ -73,7 +73,7 @@ test.skipIf(!udid)(
       }
       await observed(0)
       const signal = new AbortController().signal
-      expect(await idbAction(device, tap, signal)).toBe(true)
+      expect(await nativeAction(device, tap, signal)).toBeUndefined()
       await observed(1)
       const durations: number[] = []
       for (let i = 0; i < 5; i++) {
@@ -83,33 +83,39 @@ test.skipIf(!udid)(
       }
       await observed(6)
       console.info("Simulator warm tap p50 (ms)", Math.round(durations.toSorted((a, b) => a - b)[2]))
-      const hold = idbAction(device, { type: "longPress", x: 35, y: 260 }, signal)
+      const hold = nativeAction(device, { type: "longPress", x: 35, y: 260 }, signal)
       const abort = new AbortController()
-      const skipped = idbAction(device, tap, abort.signal)
+      const skipped = nativeAction(device, tap, abort.signal)
       abort.abort()
       await expect(skipped).rejects.toHaveProperty("name", "AbortError")
-      expect(await hold).toBe(true)
-      expect(await idbAction(device, tap, signal)).toBe(true)
+      expect(await hold).toBeUndefined()
+      expect(await nativeAction(device, tap, signal)).toBeUndefined()
       await observed(7)
       expect(
-        await idbAction(device, { type: "swipe", fromX: 30, fromY: 300, toX: 240, toY: 300, durationMs: 180 }, signal),
-      ).toBe(true)
+        await nativeAction(
+          device,
+          { type: "swipe", fromX: 30, fromY: 300, toX: 240, toY: 300, durationMs: 180 },
+          signal,
+        ),
+      ).toBeUndefined()
       await observed(7, "", 1, 1)
       const cancelActive = new AbortController()
-      const activeHold = idbAction(device, { type: "longPress", x: 35, y: 260 }, cancelActive.signal)
+      const activeHold = nativeAction(device, { type: "longPress", x: 35, y: 260 }, cancelActive.signal)
       await observed(7, "", 1, 2)
       cancelActive.abort()
       await expect(activeHold).rejects.toHaveProperty("name", "AbortError")
-      expect(await idbAction(device, { type: "tap", x: 180, y: 200 }, signal)).toBe(true)
+      expect(await nativeAction(device, { type: "tap", x: 180, y: 200 }, signal)).toBeUndefined()
       const text = "test123"
-      expect(await idbAction(device, { type: "inputText", text }, signal)).toBe(true)
+      expect(await nativeAction(device, { type: "inputText", text }, signal)).toBeUndefined()
       await observed(7, text)
-      expect(await idbAction(device, { type: "key", key: "ArrowLeft" }, signal)).toBe(true)
-      expect(await idbAction(device, { type: "key", key: "Backspace" }, signal)).toBe(true)
+      const key = (key: "ArrowLeft" | "Backspace" | "Delete") =>
+        Effect.runPromise(simulatorAction({ udid: device, action: { type: "key", key } }))
+      expect(await key("ArrowLeft")).toEqual({ ok: true })
+      expect(await key("Backspace")).toEqual({ ok: true })
       await observed(7, "test13")
-      expect(await idbAction(device, { type: "inputText", text: "Z" }, signal)).toBe(true)
+      expect(await nativeAction(device, { type: "inputText", text: "Z" }, signal)).toBeUndefined()
       await observed(7, "test1Z3")
-      expect(await idbAction(device, { type: "key", key: "Delete" }, signal)).toBe(true)
+      expect(await key("Delete")).toEqual({ ok: true })
       await observed(7, "test1Z")
     } finally {
       await simctl("uninstall", device, bundle)

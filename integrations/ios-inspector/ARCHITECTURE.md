@@ -3,8 +3,8 @@
 ## Context
 
 The inspector runs on the macOS host serving an OpenCode session. Its
-authenticated snapshot endpoint pairs a PNG from simctl with either a quick
-accessibility tree from idb or a full XCTest hierarchy from Maestro. Inspect requests
+authenticated snapshot endpoint asks a bundled XCTest runner for the foreground
+application's hierarchy and a screenshot of the selected simulator. Inspect requests
 the full hierarchy on entry and displays the measured rows together. If that capture
 fails, the user can retry it or request an accessibility snapshot. Live mode tracks
 accessibility changes independently. Overlay positions use
@@ -102,15 +102,11 @@ SwiftSyntax, the compiler parse tree and SourceKit-LSP describe source structure
 
 The server issues a single-use refresh request in the selected application's simulator container. The SDK runs it on the main actor and responds with its runtime session and build. Source mappings resolve under the selected local workspace. Installed build evidence and the mutable app export have distinct roles. Native screenshots use a separate opt-in request to the identified foreground application and capture the selected component. Uploaded pictures retain their attachment time. A native capture also records its capture time, runtime session and build.
 
-The panel keeps its last image during a refresh and pauses requests while hidden. Quick inspection and full inspection use separate trees. A unique accessibility identifier can follow the same element between them. A numeric path only identifies a position within the originating kind of tree.
+The panel keeps its last image during a refresh and pauses requests while hidden. Each hierarchy request takes one XCTest snapshot. Full inspection preserves its ordered descendants. Quick inspection returns the application root and a compact list of visible named elements and controls. A unique accessibility identifier can follow an element between these views of the same app. A numeric path identifies a position within the originating tree.
 
-On the serving Mac, the optional idb companion and its matching Python client accelerate input over a private per-device Unix socket. The tested Apple Silicon pair comes from the same v1.7.8 release. Extract the companion archive with its adjacent resources under `~/.local/share/opencode/ios-simulator/idb/` and install the matching wheel in a Python 3.12 virtual environment named `venv` inside that directory. The host also accepts an explicit pair of executable paths in `OPENCODE_IOS_IDB` and `OPENCODE_IOS_IDB_COMPANION`. An unavailable idb connection or an empty quick tree falls back to the installed automation tools. [Meta idb release](https://github.com/meta/idb/releases/tag/v1.7.8)
+Install full Xcode and an iOS Simulator runtime on the serving Mac. OpenCode builds its bundled UI test runner on first use and reuses the build for the same Xcode and SDK. The runner reads the foreground application in the selected booted simulator. Each request has its own identity, and manual captures return the tree and PNG from that request. Live hierarchy reads omit the image. XCTest delivers text to the focused app and handles completed gestures and interface orientation.
 
-On the test Mac with iOS 18.6, seven warm tap requests to the authenticated API took 91–94 ms. The first tap opened the native connection and took 2.36 seconds. On the same app, a quick inspection with a PNG took a median of 1.21 seconds for five accessibility nodes. A full inspection took 21.95 seconds and returned 18 nodes. These timings measure API completion. Screen presentation has its own capture, transport and browser decode costs.
-
-For live display, the host delivers changed JPEGs from the device-specific `sim-video` sender included in the companion archive. Once orientation is established, both Live and Interact can repaint while the host checks the next coordinate reference. Input uses separately measured logical dimensions. With a 30 Hz UIKit animation on the iOS 18.6 simulator, Chromium displayed 29.3 distinct frames per second in Live. Across eight large screen changes after idle, the median application-draw-to-display delay was 31 ms. Hosts without the sender fall back to periodic screenshots. [Live frame implementation and limits](../../packages/core/src/ios-simulator-video.md)
-
-A UIKit test app drew a timestamp and checksum at 30 Hz. In an 8.5-second portrait run on an iPhone 16 simulator, Chromium read 249 distinct timestamps from the visible session panel (29.3 fps). The median time from the app drawing a frame to the browser sampling it was 49 ms, with a 95th percentile of 66 ms.
+The host streams changed frames from the selected simulator. Interact validates the live picture against measured screen geometry before starting a touch. Periodic screenshots provide a fallback when the live sender is unavailable. [Live frame implementation and limits](../../packages/core/src/ios-simulator-video.md)
 
 The ordinary session composer owns pending comments and handles delivery, queueing, and retries. The inbox records the submitted review when it delivers the message. The session database retains comments, replies, revisions, and bounded screenshot evidence. Updates check the expected revision. Deleting the session removes its review data.
 

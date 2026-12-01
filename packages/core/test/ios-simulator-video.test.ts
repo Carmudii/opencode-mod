@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
+import { execFile } from "node:child_process"
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { Effect } from "effect"
 import { simulatorFrame } from "../src/ios-simulator-frame.js"
 import {
@@ -12,6 +14,98 @@ import {
   VideoPackets,
 } from "../src/ios-simulator-video.js"
 import { upright, videoGrid } from "../src/ios-simulator-video-orientation.js"
+import { simulatorToolEnvironment } from "../src/ios-simulator-xcode.js"
+
+test.skipIf(process.platform !== "darwin" || !simulatorToolEnvironment().DEVELOPER_DIR)(
+  "the built-in encoder maps one physical IOSurface landmark to all four UI orientations",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sim-video-orientation-"))
+    const run = promisify(execFile)
+    const scope = { cwd: dir, env: simulatorToolEnvironment() }
+    try {
+      const fixture = join(import.meta.dir, "fixture", "ios-simulator-video-surface.m")
+      await run(
+        "/usr/bin/xcrun",
+        [
+          "--sdk",
+          "macosx",
+          "clang",
+          "-fobjc-arc",
+          fixture,
+          "-o",
+          "orientation",
+          "-framework",
+          "Foundation",
+          "-framework",
+          "CoreGraphics",
+          "-framework",
+          "CoreImage",
+          "-framework",
+          "ImageIO",
+          "-framework",
+          "IOSurface",
+        ],
+        scope,
+      )
+      await run(join(dir, "orientation"), [], scope)
+      const positions = [
+        [0.18, 0.23],
+        [0.82, 0.77],
+        [0.77, 0.18],
+        [0.23, 0.82],
+      ] as const
+      for (const [index, [x, y]] of positions.entries()) {
+        const grid = await videoGrid(await readFile(join(dir, `${index + 1}.jpg`)))
+        expect([grid.width, grid.height]).toEqual(index < 2 ? [240, 480] : [480, 240])
+        const offset = (Math.floor(24 * y) * 24 + Math.floor(24 * x)) * 3
+        expect(grid.rgb[offset]).toBeGreaterThan(225)
+        expect(grid.rgb[offset + 1]).toBeLessThan(25)
+        expect(grid.rgb[offset + 2]).toBeLessThan(25)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+// Opt in with an explicit disposable simulator running an animated, asymmetric fixture.
+const videoDevice = process.env.IOS_SIMULATOR_VIDEO_TEST_UDID
+test.skipIf(!videoDevice || process.platform !== "darwin")(
+  "Xcode alone delivers changed, calibrated native JPEGs from the selected fixture",
+  async () => {
+    const udid = videoDevice!.toUpperCase()
+    const override = process.env.OPENCODE_IOS_SIM_VIDEO
+    delete process.env.OPENCODE_IOS_SIM_VIDEO
+    const signal = AbortSignal.timeout(20_000)
+    const still = (cancel: AbortSignal) => Effect.runPromise(simulatorFrame(udid), { signal: cancel })
+    try {
+      const measured = await still(signal)
+      const width = Math.round(measured.pixelWidth * 0.4)
+      const height = Math.round(measured.pixelHeight * 0.4)
+      let cursor: string | undefined
+      let first: Buffer | undefined
+      let confirmed = false
+      let changed = false
+      while (!changed || !confirmed) {
+        const next = await liveVideo(udid, still, cursor, signal, "responsive")
+        if (next.kind === "idle") continue
+        expect(next.cursor).not.toBe(cursor)
+        cursor = next.cursor
+        if (next.pixelWidth !== width || next.pixelHeight !== height) continue
+        confirmed ||= !!next.reference
+        const grid = await videoGrid(Buffer.from(next.image.slice(next.image.indexOf(",") + 1), "base64"))
+        expect([grid.width, grid.height]).toEqual([width, height])
+        const previous = (first ??= grid.rgb)
+        changed ||= grid.rgb.some((value, i) => Math.abs(value - previous[i]!) > 24)
+      }
+    } finally {
+      invalidateSimulatorVideo(udid)
+      if (override !== undefined) process.env.OPENCODE_IOS_SIM_VIDEO = override
+    }
+  },
+  25_000,
+)
 
 test("fragmented video packets discard junk, emit consecutive frames and reject oversized partial frames", () => {
   const parser = new VideoPackets()
@@ -101,6 +195,42 @@ function alive(pid: number) {
   }
 }
 const noImage = async () => ({ image: "", pixelWidth: 1, pixelHeight: 1, capturedAt: new Date().toISOString() })
+
+test("an explicit video sender receives the selected device and the sim-video argument contract", async () => {
+  await withHelper(
+    `const path=require("node:path").join(__dirname,"args");
+     writeFileSync(path+".tmp",JSON.stringify(process.argv.slice(2)));
+     require("node:fs").renameSync(path+".tmp",path);setInterval(()=>{},1000)`,
+    async (dir) => {
+      await passiveVideo(id, noImage, new AbortController().signal)
+      const path = join(dir, "args")
+      await waitFor(() => Bun.file(path).exists())
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual([
+        "stream",
+        "--set",
+        join(homedir(), "Library/Developer/CoreSimulator/Devices"),
+        "--udid",
+        id,
+        "--fps",
+        "30",
+        "--scale",
+        "0.4",
+        "--encoding",
+        "mjpeg",
+        "-",
+      ])
+    },
+  )
+})
+
+test("invalidation during sender lookup cancels cold startup before it touches the device", async () => {
+  await withHelper("setInterval(()=>{},1000)", async (dir) => {
+    const pending = passiveVideo(id, noImage, new AbortController().signal)
+    invalidateSimulatorVideo(id)
+    await expect(pending).rejects.toThrow()
+    expect(await Bun.file(join(dir, "pid")).exists()).toBe(false)
+  })
+})
 
 test("the last canceled request terminates its helper and screenshot; a second waiting client survives the first abort", async () => {
   await withHelper("setInterval(()=>{},1000)", async (dir) => {

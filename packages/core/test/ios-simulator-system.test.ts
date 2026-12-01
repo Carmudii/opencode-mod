@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { Effect } from "effect"
 import { sourceMap } from "../src/ios-simulator-source"
 import { simulatorFrame } from "../src/ios-simulator-frame"
-import { supportsMaestroOrientation } from "../src/ios-simulator-maestro"
+import { nativeAvailable } from "../src/ios-simulator-xctest"
 import { simulatorSystemCapabilities, simulatorSystemCommand, systemCommandSchema } from "../src/ios-simulator-system"
 
 test("rejects ambiguous selectors and malformed commands", async () => {
@@ -49,7 +49,7 @@ test("discovers a booted device, lists apps and captures its screen", { skip: !u
   assert.ok(udid)
   const caps = await simulatorSystemCapabilities(udid)
   assert.ok(caps.listApps && caps.screenshot && caps.video)
-  assert.equal(caps.orientation, await supportsMaestroOrientation())
+  assert.equal(caps.orientation, await nativeAvailable())
   if (!caps.orientation)
     await assert.rejects(simulatorSystemCommand(udid, { action: "orientation", value: "portrait" }), /Unsupported/)
   assert.match((await simulatorSystemCommand(udid, { action: "listApps" })).text ?? "", /CFBundleIdentifier/)

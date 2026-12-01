@@ -2,7 +2,12 @@ import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { Schema } from "effect"
-import { idbPointer, invalidateSimulatorPointer } from "../src/ios-simulator-idb"
+import {
+  invalidateNativePointer,
+  nativeHardwareKey,
+  nativePointer,
+  nativePointerAvailable,
+} from "../src/ios-simulator-native-pointer"
 import { forgetPointerGeometry, pointerGeometry, recordPointerGeometry } from "../src/ios-simulator-pointer"
 
 const udid = crypto.randomUUID().toUpperCase()
@@ -22,8 +27,11 @@ test("a contact requires a measured explicit device and in-bounds logical points
   expect(() => decode({ ...input, udid: "booted" })).toThrow()
   expect(() => decode({ ...input, x: 0.5 })).toThrow()
   for (const invalid of [input, { ...input, x: 393 }, { ...input, sequence: 1 }])
-    expect(await idbPointer(invalid, new AbortController().signal)).toEqual({ status: "rejected" })
-  await expect(idbPointer(input, AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
+    expect(await nativePointer(invalid, new AbortController().signal)).toEqual({ status: "rejected" })
+  await expect(nativePointer(input, AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
+  expect(await nativePointerAvailable("booted")).toBe(false)
+  await expect(nativeHardwareKey("booted", "Delete", new AbortController().signal)).rejects.toThrow("UDID")
+  await expect(nativeHardwareKey(udid, "Delete", AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
 })
 
 test("calibration survives same-device measurements and expires on an ambiguous or same-size rotated screen", () => {
@@ -43,7 +51,6 @@ const log = process.env.IOS_SIMULATOR_POINTER_TEST_OBSERVATIONS
 test.skipIf(!device || !log)(
   "UIKit receives movement while held and releases a disconnected or invalidated contact",
   async () => {
-    const geometry = recordPointerGeometry(device!, "UI Orientation: Portrait", 393, 852)!
     const rows = async () =>
       (await readFile(log!, "utf8"))
         .split("\n")
@@ -57,26 +64,56 @@ test.skipIf(!device || !log)(
       }
     }
     const signal = new AbortController().signal
-    const packet = { ...input, udid: device!, gesture: crypto.randomUUID(), geometry, x: 140, y: 350 }
     const before = (await rows()).length
     try {
-      expect((await idbPointer(packet, signal)).status).toBe("accepted")
+      expect(await nativePointerAvailable(device!, signal)).toBe(true)
+      const geometry = recordPointerGeometry(device!, "UI Orientation: Portrait", 393, 852)!
+      const packet = { ...input, udid: device!, gesture: crypto.randomUUID(), geometry, x: 140, y: 350 }
+      expect((await nativePointer(packet, signal)).status).toBe("accepted")
       await observed(before, "began", 140)
-      expect((await idbPointer({ ...packet, gesture: crypto.randomUUID() }, signal)).status).toBe("rejected")
-      expect((await idbPointer({ ...packet, sequence: 1, phase: "move", x: 220 }, signal)).status).toBe("accepted")
+      expect((await nativePointer({ ...packet, gesture: crypto.randomUUID() }, signal)).status).toBe("rejected")
+      expect((await nativePointer({ ...packet, phase: "cancel", gesture: crypto.randomUUID() }, signal)).status).toBe(
+        "rejected",
+      )
+      await expect(nativeHardwareKey(device!, "Delete", signal)).rejects.toThrow("Release")
+      expect((await nativePointer({ ...packet, sequence: 1, phase: "move", x: 220 }, signal)).status).toBe("accepted")
       await observed(before, "moved", 220)
       expect((await rows()).slice(before).some((r) => r.phase === "ended")).toBe(false)
       // No more HTTP messages: the worker's lease must release at the last position.
       await observed(before, "ended", 220)
-      expect((await idbPointer({ ...packet, sequence: 2, phase: "up" }, signal)).status).toBe("rejected")
+      expect((await nativePointer({ ...packet, sequence: 2, phase: "up" }, signal)).status).toBe("rejected")
+      const tap = { ...packet, gesture: crypto.randomUUID(), x: 155 }
+      expect((await nativePointer(tap, signal)).status).toBe("accepted")
+      await observed(before, "began", 155)
+      expect((await nativePointer({ ...tap, phase: "keepalive", sequence: 1 }, signal)).status).toBe("accepted")
+      expect((await nativePointer({ ...tap, phase: "up", sequence: 2 }, signal)).status).toBe("accepted")
+      await observed(before, "ended", 155)
+      expect((await nativePointer(tap, signal)).status).toBe("rejected")
+
+      const cancelled = { ...packet, gesture: crypto.randomUUID(), x: 165 }
+      expect((await nativePointer(cancelled, signal)).status).toBe("accepted")
+      const abort = new AbortController()
+      const move = nativePointer({ ...cancelled, phase: "move", sequence: 1, x: 265 }, abort.signal)
+      abort.abort()
+      await expect(move).rejects.toHaveProperty("name", "AbortError")
+      await observed(before, "ended", 165)
+
+      const skipped = { ...packet, gesture: crypto.randomUUID(), x: 185 }
+      expect((await nativePointer(skipped, signal)).status).toBe("accepted")
+      expect((await nativePointer({ ...skipped, phase: "move", sequence: 2 }, signal)).status).toBe("rejected")
+      await observed(before, "ended", 185)
+
       const next = { ...packet, gesture: crypto.randomUUID(), x: 175 }
-      expect((await idbPointer(next, signal)).status).toBe("accepted")
+      expect((await nativePointer(next, signal)).status).toBe("accepted")
       await observed(before, "began", 175)
-      await invalidateSimulatorPointer(device!)
+      await invalidateNativePointer(device!)
       await observed(before, "ended", 175)
-      expect((await idbPointer({ ...next, sequence: 1, phase: "move" }, signal)).status).toBe("rejected")
+      expect((await nativePointer({ ...next, sequence: 1, phase: "move" }, signal)).status).toBe("rejected")
+      const key = nativeHardwareKey(device!, "Delete", signal).catch((error: Error) => error.name)
+      await invalidateNativePointer(device!)
+      expect(await key).toBe("AbortError")
     } finally {
-      await invalidateSimulatorPointer(device!)
+      await invalidateNativePointer(device!)
     }
   },
   15000,

@@ -12,6 +12,8 @@ The JSON object contains `schemaVersion` (1), `bundleId`, `capturedAt` (ISO 8601
 
 ## Inspect your app
 
+For a screenshot and the accessibility hierarchy of the foreground app, choose a booted device in the iOS Simulator panel and open **Inspect**. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
+
 Open your app's workspace in OpenCode. In the iOS Simulator panel, open **Tools → Project and build** and choose **Discover projects and simulators**. Select your Xcode project or workspace, app scheme and simulator. Build and install the app, select **Enable inspector on relaunch**, then relaunch it.
 
 OpenCode passes `--export-inspector` to your app on that relaunch. In your guarded Debug simulator code, check `ProcessInfo.processInfo.arguments.contains("--export-inspector")` after presenting the window and start the refresh listener described below.

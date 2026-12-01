@@ -247,9 +247,35 @@ describe("createRequestQueue", () => {
     expect(input.queue.inflight()).toBe(0)
   })
 
-  test("only Unicode simulator text gets time for the native fallback", async () => {
+  test("allows capture and resumed Watch to prepare XCTest while device discovery keeps its deadline", async () => {
     jest.useFakeTimers()
-    const input = setup({ limit: 8, prefix: "/opencode" })
+    const input = setup({ prefix: "/team", limit: 4, slowLimit: 4 })
+    const api = "http://server/team/api/experimental/ios-simulator/"
+    const cancel = new AbortController()
+    try {
+      const calls = [
+        input.queue.fetch(api + "snapshot?detail=full"),
+        input.queue.fetch(api + "live-hierarchy", { signal: cancel.signal }),
+        input.queue.fetch(api + "live-hierarchy?after=old-generation"),
+        input.queue.fetch(api + "devices"),
+      ]
+      const results = Promise.allSettled(calls)
+      jest.advanceTimersByTime(60_000)
+      expect(input.pending.map((item) => item.signal.aborted)).toEqual([false, false, false, true])
+      cancel.abort()
+      expect(input.pending[1]!.signal.reason?.name).toBe("AbortError")
+      input.pending[0]!.resolve()
+      input.pending[2]!.resolve()
+      expect((await results).map((item) => item.status)).toEqual(["fulfilled", "rejected", "fulfilled", "rejected"])
+    } finally {
+      input.queue.dispose()
+      jest.useRealTimers()
+    }
+  })
+
+  test("bounds native simulator input and rotation through cold startup and preserves cancellation", async () => {
+    jest.useFakeTimers()
+    const input = setup({ limit: 10, prefix: "/opencode" })
     const url = "http://server/opencode/api/experimental/ios-simulator/action"
     const text = (value: string) => JSON.stringify({ udid: "phone", action: { type: "inputText", text: value } })
 
@@ -267,6 +293,11 @@ describe("createRequestQueue", () => {
         post(url, JSON.stringify({ udid: "phone", action: { type: "key", key: "Enter" } })),
         post("http://server/opencode/api/other", text("雪")),
         post(url, new Blob([text("雪")]).stream()),
+        post(
+          url.replace("/action", "/system"),
+          JSON.stringify({ command: { action: "orientation", value: "landscapeLeft" } }),
+        ),
+        post(url.replace("/action", "/system"), JSON.stringify({ command: { action: "screenshot" } })),
       ]
 
       const results = Promise.allSettled(calls)
@@ -277,9 +308,11 @@ describe("createRequestQueue", () => {
         false,
         false,
         false,
+        false,
+        false,
         true,
         true,
-        true,
+        false,
         true,
       ])
       cancel.abort()
@@ -287,7 +320,7 @@ describe("createRequestQueue", () => {
       jest.advanceTimersByTime(65_000)
       input.pending[0]!.resolve()
       await expect(calls[0]).resolves.toBeInstanceOf(Response)
-      jest.advanceTimersByTime(9_999)
+      jest.advanceTimersByTime(264_999)
       expect(input.pending[1]!.signal.aborted).toBe(false)
       jest.advanceTimersByTime(1)
       expect(input.pending[1]!.signal.reason?.name).toBe("TimeoutError")

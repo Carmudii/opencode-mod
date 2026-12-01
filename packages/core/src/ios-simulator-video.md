@@ -1,13 +1,10 @@
-# Optional simulator preview on macOS
+# Native simulator preview on macOS
 
-The frame service uses the installed Xcode's `xcrun simctl` for calibrated frames. A caller may request `mode: "passive"` to use the optional native MJPEG sender. Passive responses omit logical dimensions, including responses from the still-image fallback. Request a fresh calibrated frame or hierarchy snapshot before mapping coordinates. The preview cannot measure browser paint latency or establish hit targets.
+The frame service uses the installed Xcode's `xcrun simctl` for calibrated frames. Live preview and `mode: "passive"` use OpenCode's built-in MJPEG sender. Passive responses omit logical dimensions, including responses from the still-image fallback. Request a fresh calibrated frame or hierarchy snapshot before mapping coordinates.
 
-The tested sender is Meta idb **v1.7.8** for Apple Silicon. Extract the complete release archive into `~/.local/share/opencode/ios-simulator/idb/`, preserving the executable bits and bundled resources. The resulting `sim-video` and `idb_companion` are siblings. The frame service spawns only `sim-video`; it needs neither the Python idb client nor a separately running companion. An absolute `OPENCODE_IOS_SIM_VIDEO` overrides the executable location. Installation is optional and manual. [Upstream release archive](https://github.com/meta/idb/releases/download/v1.7.8/idb-companion.macos-arm64.tar.gz)
+On first use, OpenCode compiles the embedded `ios-simulator-video-native.m` with the selected Xcode's macOS Clang. It caches the host executable by source hash and architecture under `~/Library/Caches/OpenCode/simulator-video/`. Each sender opens the exact UDID's integrated display in the default CoreSimulator device set. It samples the display's IOSurface, applies the reported UI orientation and encodes JPEGs with Core Image. This works with Simulator.app closed. CoreSimulator's display interface is private to Xcode. The calibrated still path remains available if the sender cannot compile or open that interface.
 
-| Artifact | SHA-256 |
-| --- | --- |
-| Release archive | `44369a2df0b62e3a1764de61bd09280999c7e9b27ea8f20bff1ea3a9db0302a2` |
-| Tested sim-video | `cbac2e24c8bce18aab0ab21f85e9300e13d5862300eaaf88ec499ccfb2e9dccd` |
+An absolute `OPENCODE_IOS_SIM_VIDEO` selects a custom executable. Overrides retain the existing `stream --set <device-set> --udid <udid> --fps 30 --scale 0.4 --encoding mjpeg -` arguments and write concatenated JPEGs to stdout.
 
 Tested with Xcode 27.0 (27A266a) and the iOS 18.6 simulator. Each warm sender targets one booted UDID in the current user's default device set, at 30 fps and 40% scale. The default frame path checks dimensions and visual similarity against a recent oriented still in all four orientations. Missing, stale, ambiguous or mismatched evidence falls back to a still. Uniform or rapidly changing screens can therefore run at screenshot speed on this path.
 
