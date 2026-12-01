@@ -28,7 +28,7 @@ const arrive = (url: string, now: number, priority: RequestPriority = 0, slow = 
   type: "request.arrived",
   method: priority === 2 ? "POST" : "GET",
   url,
-  slow,
+  group: slow ? "repository" : "general",
   priority,
   now,
 })
@@ -135,6 +135,8 @@ describe("classifyRequest", () => {
       ["GET", "/api/session/ses_1/message"],
       ["GET", "/api/vcs/diff"],
       ["POST", "/api/worktree"],
+      ["GET", "/api/experimental/ios-simulator/live-frame"],
+      ["POST", "/api/experimental/ios-simulator/action"],
       ["GET", "/api/project"],
     ] as const
 

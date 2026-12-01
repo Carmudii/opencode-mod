@@ -46,6 +46,7 @@ export type State =
   | { readonly status: "unknown" }
   | {
       readonly status: "checking"
+      readonly previouslySupported: boolean
       readonly connections: number
       readonly attempt: number
       readonly issued: number
@@ -309,12 +310,20 @@ function unknown(state: State, event: Event): Transition {
 
 function checking(state: Extract<State, { status: "checking" }>, event: Event): Transition {
   if (event.type === "server.connected")
-    return check(state.issued + 1, state.sessions, state.connections + 1, state.mutations, [
-      { type: "abort", attempts: [state.attempt] },
-    ])
+    return check(
+      state.issued + 1,
+      state.sessions,
+      state.connections + 1,
+      state.mutations,
+      [{ type: "abort", attempts: [state.attempt] }],
+      state.previouslySupported,
+    )
 
-  if (event.type === "capability.checked" && event.attempt === state.attempt) {
-    if (!event.supported) return lost(state, { status: "unsupported" })
+  if ((event.type === "capability.checked" || event.type === "capability.failed") && event.attempt === state.attempt) {
+    if (event.type === "capability.checked" && !event.supported) return lost(state, { status: "unsupported" })
+
+    if (event.type === "capability.failed" && !state.previouslySupported)
+      return lost(state, { status: "failed", error: event.error })
 
     // Every session lists again; a list it already had stays shown meanwhile.
     const ids = Object.keys(state.sessions)
@@ -342,9 +351,6 @@ function checking(state: Extract<State, { status: "checking" }>, event: Event): 
       ids.map((sessionID, index): Command => ({ type: "load-list", sessionID, attempt: state.issued + 1 + index })),
     )
   }
-
-  if (event.type === "capability.failed" && event.attempt === state.attempt)
-    return lost(state, { status: "failed", error: event.error })
 
   if (event.type === "session.loaded" && !state.sessions[event.sessionID])
     return changed({ ...state, sessions: { ...state.sessions, [event.sessionID]: { status: "waiting" } } })
@@ -401,6 +407,7 @@ function supported(state: Supported, event: Event): Transition {
       state.connections + 1,
       state.mutations,
       abort(Object.values(state.sessions).flatMap(listAttempt)),
+      true,
     )
 
   const list = "sessionID" in event ? state.sessions[event.sessionID] : undefined
@@ -675,11 +682,12 @@ function check(
   connections: number,
   mutations: Readonly<Record<string, Mutations>>,
   commands: readonly Command[] = [],
+  previouslySupported = false,
 ): Transition {
-  return changed({ status: "checking", connections, attempt, issued: attempt, sessions, mutations }, [
-    ...commands,
-    { type: "check-capability", attempt },
-  ])
+  return changed(
+    { status: "checking", previouslySupported, connections, attempt, issued: attempt, sessions, mutations },
+    [...commands, { type: "check-capability", attempt }],
+  )
 }
 
 function abort(attempts: readonly number[]): Command[] {

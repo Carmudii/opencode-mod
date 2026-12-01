@@ -105,6 +105,259 @@ describe("createRequestQueue", () => {
     expect(input.queue.inflight()).toBe(0)
   })
 
+  test.each(["", "/temporary/lease"])(
+    "stalled simulator captures leave room for Git and a terminal under %s",
+    async (prefix) => {
+      const { queue, pending, settle } = setup({ limit: 4, prefix })
+      const api = `http://server${prefix}/api`
+      const shots = Array.from({ length: 4 }, (_, i) => `${api}/experimental/ios-simulator/snapshot?udid=${i}`)
+      const git = api + "/vcs/diff"
+      const terminal = api + "/experimental/session/ses_test/terminal"
+      const cancel = new AbortController()
+
+      const results = Promise.allSettled([
+        ...shots.map((url, i) => queue.fetch(url, { signal: i === 2 ? cancel.signal : undefined })),
+        queue.fetch(git),
+        queue.fetch(terminal, { method: "POST" }),
+      ])
+
+      try {
+        expect(pending.map((item) => item.url)).toEqual([shots[0], shots[1], git, terminal])
+        expect(queue.queued()).toBe(2)
+        cancel.abort()
+        pending[2]!.resolve()
+        pending[3]!.resolve()
+        await settle()
+        expect(queue.inflight()).toBe(2)
+        expect(queue.queued()).toBe(1)
+        pending[0]!.resolve()
+        await settle()
+        expect(pending.at(-1)?.url).toBe(shots[3])
+        expect(pending.some((item) => item.url === shots[2])).toBe(false)
+      } finally {
+        queue.dispose()
+        await results
+      }
+    },
+  )
+
+  test.each(["catalogs", "mixed"])("Git and terminal setup progress while %s wait for a workspace", async (mode) => {
+    const prefix = "/temporary/work"
+    const { queue, pending, settle } = setup({ limit: 4, prefix })
+    const api = "http://server" + prefix + "/api"
+    const location = "?location%5Bdirectory%5D=%2Fproject"
+
+    const reads =
+      mode === "catalogs"
+        ? ["/provider", "/model", "/integration", "/location", "/plugin"]
+        : ["/experimental/ios-simulator/live-hierarchy", "/model", "/experimental/ios-simulator/live-frame", "/fs/list"]
+
+    const started = () => pending.map((entry) => entry.url)
+
+    const parked = Promise.allSettled([
+      ...reads.map((path) => queue.fetch(api + path + location)),
+      queue.fetch(api + "/session/ses_example/permission"),
+      queue.fetch(api + "/session/ses_example/form"),
+      queue.fetch(api + "/rpc/opencode.goal/get" + location, { method: "POST" }),
+      queue.fetch(api + "/experimental/fs/watch" + location, { method: "POST" }),
+    ])
+
+    try {
+      expect(started()).toEqual(reads.slice(0, 2).map((path) => api + path + location))
+      const git = queue.fetch(api + "/vcs/diff" + location)
+      expect(started().at(-1)).toBe(api + "/vcs/diff" + location)
+      const status = queue.fetch(api + "/git-workspace/status" + location)
+      const gitResults = Promise.allSettled([git, status])
+      expect(queue.inflight()).toBe(3)
+
+      for (const [method, path] of [
+        ["GET", "/info"],
+        ["GET", "/experimental/session/ses_example/terminal"],
+        ["POST", "/experimental/session/ses_example/terminal"],
+        ["GET", "/experimental/persistent-pty/pty_example/snapshot"],
+        ["POST", "/experimental/persistent-pty/pty_example/connect-token"],
+      ]) {
+        const url = api + path + location
+        const response = queue.fetch(url, { method })
+        expect(started().at(-1)).toBe(url)
+        expect(queue.inflight()).toBe(4)
+        pending.at(-1)!.resolve()
+        await response
+      }
+
+      pending[2]!.resolve()
+      await settle()
+      expect(started().at(-1)).toBe(api + "/git-workspace/status" + location)
+      pending.at(-1)!.resolve()
+      await gitResults
+      expect(queue.inflight()).toBe(2)
+    } finally {
+      queue.dispose()
+      await parked
+    }
+  })
+
+  test("an unrelated stalled read cannot take the terminal's last slot during workspace startup", async () => {
+    const { queue, pending } = setup({ limit: 4 })
+    const api = "http://server/api"
+    const requests = ["/provider", "/model", "/ordinary-a", "/ordinary-b"]
+    const held = Promise.allSettled(requests.map((route) => queue.fetch(api + route)))
+
+    try {
+      expect(queue.inflight()).toBe(3)
+      const info = queue.fetch(api + "/info")
+      expect(pending.at(-1)?.url).toBe(api + "/info")
+      pending.at(-1)!.resolve()
+      await info
+      const terminal = api + "/experimental/session/ses_test/terminal"
+      const create = queue.fetch(terminal, { method: "POST" })
+      expect(pending.at(-1)?.url).toBe(terminal)
+      pending.at(-1)!.resolve()
+      await create
+      expect(queue.queued()).toBe(1)
+    } finally {
+      queue.dispose()
+      await held
+    }
+  })
+
+  test.each([true, false])(
+    "a stalled group lets the first competing group start (workspace first: %s)",
+    async (workspaceFirst) => {
+      const { queue, pending, settle } = setup({ limit: 4 })
+      const api = "http://server/api"
+      const sim = "/experimental/ios-simulator/"
+      const files = "/fs/list?location%5Bdirectory%5D=%2Fproject"
+      const held = workspaceFirst ? ["/location", files] : [sim + "live-frame", sim + "live-hierarchy"]
+      const next = workspaceFirst ? sim + "action" : files
+
+      const results = Promise.allSettled([
+        ...held.map((path) => queue.fetch(api + path)),
+        queue.fetch(api + next, { method: workspaceFirst ? "POST" : "GET" }),
+        queue.fetch(api + "/info"),
+      ])
+
+      try {
+        expect(pending.map((item) => item.url)).toEqual([...held, next, "/info"].map((path) => api + path))
+
+        if (workspaceFirst) {
+          const frame = queue.fetch(api + sim + "live-frame")
+          expect(queue.queued()).toBe(1)
+          pending[2]!.resolve()
+          await settle()
+          expect(pending.at(-1)?.url).toBe(api + sim + "live-frame")
+          pending.at(-1)!.resolve()
+          await frame
+        }
+      } finally {
+        queue.dispose()
+        await results
+      }
+    },
+  )
+
+  test.each([true, false])(
+    "a simulator input and its frame both start beside two stalled workspace reads (frame first: %s)",
+    async (frameFirst) => {
+      const prefix = "/temporary/lease"
+      const { queue, pending, settle } = setup({ limit: 4, prefix })
+      const api = "http://server" + prefix + "/api"
+      const sim = api + "/experimental/ios-simulator/"
+      const location = api + "/location"
+      const files = api + "/fs/list?location%5Bdirectory%5D=%2Fproject"
+      const frame = sim + "live-frame?udid=one"
+      const input = sim + (frameFirst ? "pointer" : "action")
+      const terminal = api + "/experimental/session/ses_test/terminal"
+      const order = frameFirst ? [frame, input] : [input, frame]
+      const send = (url: string) => queue.fetch(url, { method: url === input ? "POST" : "GET" })
+
+      const results = Promise.allSettled([
+        queue.fetch(location),
+        queue.fetch(files),
+        ...order.map(send),
+        queue.fetch(sim + "system", { method: "POST" }),
+        queue.fetch(sim + "snapshot"),
+        queue.fetch(terminal),
+      ])
+
+      try {
+        expect(pending.map((item) => item.url)).toEqual([location, files, ...order])
+        expect(queue.inflight()).toBe(4)
+        pending.find((item) => item.url === input)!.resolve()
+        await settle()
+        expect(pending.at(-1)?.url).toBe(terminal)
+        expect(queue.queued()).toBe(2)
+      } finally {
+        queue.dispose()
+        await results
+      }
+    },
+  )
+
+  test("Git reclaims every free slot when the last workspace read leaves", async () => {
+    const { queue, pending, settle } = setup({ limit: 2, slowLimit: 2 })
+    const cold = new AbortController()
+
+    const results = Promise.allSettled([
+      queue.fetch("http://server/api/provider", { signal: cold.signal }),
+      queue.fetch("http://server/api/vcs"),
+      queue.fetch("http://server/api/worktree"),
+    ])
+
+    try {
+      expect(queue.inflight()).toBe(1)
+      cold.abort()
+      await settle()
+      expect(pending.slice(1).map((entry) => entry.url)).toEqual([
+        "http://server/api/vcs",
+        "http://server/api/worktree",
+      ])
+      expect(queue.queued()).toBe(0)
+    } finally {
+      queue.dispose()
+      await results
+    }
+  })
+
+  test("Watch and Interact share simulator slots and dispatch waiting inputs in order", async () => {
+    const { queue, pending, settle } = setup({ limit: 4 })
+    const sim = "http://server/api/experimental/ios-simulator/"
+    const watch = new AbortController()
+    const frame = sim + "live-frame?udid=one"
+    const tree = sim + "live-hierarchy?udid=one"
+    const next = sim + "snapshot?udid=two"
+    const first = sim + "pointer"
+    const second = sim + "action"
+    const info = "http://server/api/info"
+    const git = "http://server/api/vcs"
+
+    const results = Promise.allSettled([
+      queue.fetch(frame),
+      queue.fetch(tree, { signal: watch.signal }),
+      queue.fetch(info),
+      queue.fetch(git),
+      queue.fetch(next),
+      queue.fetch(first, { method: "POST" }),
+      queue.fetch(second, { method: "POST" }),
+    ])
+
+    try {
+      expect(pending.map((item) => item.url)).toEqual([frame, tree, info, git])
+      watch.abort()
+      await settle()
+      expect(pending.at(-1)?.url).toBe(first)
+      pending.at(-1)!.resolve()
+      await settle()
+      expect(pending.at(-1)?.url).toBe(second)
+      pending.at(-1)!.resolve()
+      await settle()
+      expect(pending.at(-1)?.url).toBe(next)
+    } finally {
+      queue.dispose()
+      await results
+    }
+  })
+
   test("writes, then navigation reads, take the next free slot in order without promoting history or indexes", async () => {
     const input = setup({ limit: 1 })
 
@@ -249,9 +502,10 @@ describe("createRequestQueue", () => {
 
   test("allows capture and resumed Watch to prepare XCTest while device discovery keeps its deadline", async () => {
     jest.useFakeTimers()
-    const input = setup({ prefix: "/team", limit: 4, slowLimit: 4 })
+    const input = setup({ prefix: "/team", limit: 6 })
     const api = "http://server/team/api/experimental/ios-simulator/"
     const cancel = new AbortController()
+
     try {
       const calls = [
         input.queue.fetch(api + "snapshot?detail=full"),
@@ -259,6 +513,7 @@ describe("createRequestQueue", () => {
         input.queue.fetch(api + "live-hierarchy?after=old-generation"),
         input.queue.fetch(api + "devices"),
       ]
+
       const results = Promise.allSettled(calls)
       jest.advanceTimersByTime(60_000)
       expect(input.pending.map((item) => item.signal.aborted)).toEqual([false, false, false, true])

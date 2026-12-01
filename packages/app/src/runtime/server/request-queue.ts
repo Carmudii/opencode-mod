@@ -37,6 +37,7 @@ const usesRunnerAction = Schema.decodeUnknownOption(
     }),
   ),
 )
+
 const rotatesSimulator = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ command: Schema.Struct({ action: Schema.Literal("orientation") }) })),
 )
@@ -136,6 +137,7 @@ export function createRequestQueue(input: {
       // Classify the generated client's serialized body when the request enters the queue.
       // The decoder accepts strings and leaves opaque request bodies untouched.
       const simulator = prefix + "/api/experimental/ios-simulator/"
+
       const simulatorRunner =
         (request.method === "GET" &&
           (url.pathname === simulator + "snapshot" || url.pathname === simulator + "live-hierarchy")) ||
@@ -148,7 +150,7 @@ export function createRequestQueue(input: {
         type: "request.arrived",
         method: request.method,
         url: request.url,
-        slow: kind.slow,
+        group: kind.group,
         priority: kind.priority,
         now: now(),
       })
@@ -169,7 +171,9 @@ export function createRequestQueue(input: {
       request.signal.addEventListener("abort", abort, { once: true })
 
       let deadline = kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs
+
       if (simulatorRunner) deadline = simulatorRunnerHeadersTimeoutMs
+
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
         deadline,

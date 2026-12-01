@@ -13,7 +13,21 @@ export const REQUEST_STALL_MS = 2_000
 
 export const REQUEST_STALL_COOLDOWN_MS = 10_000
 
-const slowRequestPaths = ["/api/vcs", "/api/worktree"]
+const slowRequestPaths = ["/api/vcs", "/api/worktree", "/api/git-workspace"]
+
+const defaultLocationReads = new Set([
+  "/api/location",
+  "/api/provider",
+  "/api/model",
+  "/api/integration",
+  "/api/plugin",
+])
+
+const terminalPath = /^\/api\/experimental\/(?:persistent-pty\/|session\/[^/]+\/terminal(?:\/|$))/
+
+const sessionRequestList = /^\/api\/session\/[^/]+\/(?:permission|form)$/
+
+type RequestGroup = "general" | "repository" | "workspace" | "simulator" | "simulatorInput" | "control"
 
 export type RequestQueueConfig = {
   readonly limit: number
@@ -29,7 +43,7 @@ export type RequestEntry = {
   readonly url: string
   /** When the request arrived while it waits, and when it started once in flight. */
   readonly at: number
-  readonly slow: boolean
+  readonly group: RequestGroup
   readonly priority: RequestPriority
 }
 
@@ -68,7 +82,7 @@ export type RequestQueueEvent =
       readonly type: "request.arrived"
       readonly method: string
       readonly url: string
-      readonly slow: boolean
+      readonly group: RequestGroup
       readonly priority: RequestPriority
       readonly now: number
     }
@@ -91,7 +105,12 @@ export type RequestQueueTransition = {
 
 export type RequestClassification =
   | { readonly bypass: true }
-  | { readonly bypass: false; readonly slow: boolean; readonly setup: boolean; readonly priority: RequestPriority }
+  | {
+      readonly bypass: false
+      readonly group: RequestGroup
+      readonly setup: boolean
+      readonly priority: RequestPriority
+    }
 
 const none: readonly RequestQueueEffect[] = []
 
@@ -167,13 +186,42 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
 
   return {
     bypass: false,
-    slow: slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)),
+    group: requestGroup(method, pathname, url.searchParams),
     setup: method === "POST" && pathname === "/api/worktree",
     priority: method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
   }
 }
 
 type OpenState = Exclude<RequestQueueState, { status: "disposed" }>
+
+function requestGroup(method: string, pathname: string, query: URLSearchParams): RequestGroup {
+  if (pathname === "/api/info" || terminalPath.test(pathname)) return "control"
+
+  if (slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`))) return "repository"
+
+  if (pathname.startsWith("/api/experimental/ios-simulator/")) {
+    if (
+      method === "POST" &&
+      (pathname === "/api/experimental/ios-simulator/pointer" || pathname === "/api/experimental/ios-simulator/action")
+    )
+      return "simulatorInput"
+
+    return "simulator"
+  }
+
+  // Session startup also performs these two location reads using POST.
+  if (pathname === "/api/rpc/opencode.goal/get" || pathname === "/api/experimental/fs/watch") return "workspace"
+
+  if (method !== "GET") return "general"
+
+  if (defaultLocationReads.has(pathname) || sessionRequestList.test(pathname)) return "workspace"
+
+  if (!query.has("location[directory]")) return "general"
+
+  if (pathname === "/api/session" || pathname.startsWith("/api/session/")) return "general"
+
+  return "workspace"
+}
 
 function arrived(
   state: OpenState,
@@ -185,13 +233,13 @@ function arrived(
     method: event.method,
     url: event.url,
     at: event.now,
-    slow: event.slow,
+    group: event.group,
     priority: event.priority,
   }
 
   const nextId = entry.id + 1
 
-  if (canStart(state.inflight, entry.slow, config))
+  if (canStart(state.inflight, entry, config))
     return {
       state: { ...state, nextId, inflight: [...state.inflight, entry] },
       effects: [{ type: "request.start", id: entry.id }],
@@ -242,18 +290,23 @@ function left(
 
   if (state.status === "running") return { state: { ...state, inflight }, effects: none }
 
-  // A slow request waits its turn behind faster ones while the slow slots are full.
-  const next = state.waiting.findIndex((entry) => canStart(inflight, entry.slow, config))
+  // When the last workspace read leaves, Git can reclaim its normal concurrency.
+  const waiting = [...state.waiting]
+  const starts: RequestQueueEffect[] = []
 
-  if (next === -1) return { state: { ...state, inflight }, effects: none }
+  while (waiting.length && inflight.length < config.limit) {
+    const next = waiting.findIndex((entry) => canStart(inflight, entry, config))
 
-  const promoted = { ...state.waiting[next]!, at: event.now }
-  const waiting = state.waiting.toSpliced(next, 1)
-  const start: RequestQueueEffect = { type: "request.start", id: promoted.id }
+    if (next === -1) break
 
-  if (waiting.length) return { state: { ...state, inflight: [...inflight, promoted], waiting }, effects: [start] }
+    const entry = waiting.splice(next, 1)[0]!
+    inflight.push({ ...entry, at: event.now })
+    starts.push({ type: "request.start", id: entry.id })
+  }
 
-  return { state: running(state, [...inflight, promoted]), effects: [stop, start] }
+  if (waiting.length) return { state: { ...state, inflight, waiting }, effects: starts }
+
+  return { state: running(state, inflight), effects: [stop, ...starts] }
 }
 
 // Debug exports include the console, so list what the server is busy with while requests wait. Priority
@@ -294,12 +347,46 @@ function running(state: OpenState, inflight: readonly RequestEntry[]): RequestQu
   return { status: "running", nextId: state.nextId, warnedAt: state.warnedAt, inflight }
 }
 
-function canStart(inflight: readonly RequestEntry[], slow: boolean, config: RequestQueueConfig) {
+function canStart(inflight: readonly RequestEntry[], { group }: RequestEntry, config: RequestQueueConfig) {
   if (inflight.length >= config.limit) return false
 
-  if (!slow) return true
+  if (group === "control") return true
 
-  return inflight.reduce((count, entry) => (entry.slow ? count + 1 : count), 0) < config.slowLimit
+  // One actual pointer or keyboard/action request may share the interactive slot.
+  // A long-polling frame can then coexist with its input, in either arrival order.
+  const input = inflight.find((entry) => entry.group === "simulatorInput")
+
+  if (group === "simulatorInput" && !input) return true
+
+  const background = group === "workspace" || group === "simulator" || group === "simulatorInput"
+  const workspace = inflight.filter((entry) => entry.group === "workspace").length
+
+  const simulator = inflight.filter(
+    (entry) => entry !== input && (entry.group === "simulator" || entry.group === "simulatorInput"),
+  ).length
+
+  // Other reads may depend on the same cold location. Keep the last slot for
+  // server info, PTY operations or an explicit simulator input.
+  if (
+    (workspace + simulator > 0 || background) &&
+    inflight.length >= Math.max(1, config.limit - 1) &&
+    !input &&
+    inflight.every((entry) => entry.group !== "control")
+  )
+    return false
+
+  if (group === "repository") return inflight.filter((entry) => entry.group === "repository").length < config.slowLimit
+
+  if (!background) return true
+
+  // Two Watch reads or two location reads can run together. Let the first operation
+  // in the other group start even if both reads stall. Writes get the next eligible slot.
+  const limit = Math.max(1, config.limit - 2)
+  const same = group === "workspace" ? workspace : simulator
+
+  if (same >= limit) return false
+
+  return same === 0 || workspace + simulator < limit || group === "simulatorInput"
 }
 
 function describe(entry: RequestEntry, now: number): RequestStallItem {

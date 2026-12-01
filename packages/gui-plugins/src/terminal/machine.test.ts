@@ -512,6 +512,21 @@ describe("terminal machine", () => {
     expect(sessionConnection(relisted, "ses_2")).toBe(0)
   })
 
+  test("a failed reconnect check keeps confirmed support until the server reports terminals unavailable", () => {
+    const rechecking = replay([{ type: "server.connected" }, { type: "server.connected" }], listed()).state
+    const failed = transition(rechecking, { type: "capability.failed", attempt: 4, error: "timeout" })
+
+    expect(serverAvailable(failed.state)).toBe(true)
+    expect(sessionView(failed.state, "ses_1")).toEqual({ type: "ready", items: [info("pty_1")] })
+    expect(failed.commands).toEqual([{ type: "load-list", sessionID: "ses_1", attempt: 5 }])
+
+    const unavailable = transition(failed.state, { type: "list.unavailable", sessionID: "ses_1", attempt: 5 })
+    const disabled = transition(rechecking, { type: "capability.checked", attempt: 4, supported: false })
+
+    expect(serverAvailable(unavailable.state)).toBe(false)
+    expect(serverAvailable(disabled.state)).toBe(false)
+  })
+
   test("a failed support check shows its error with a retry that checks again", () => {
     const failed = replay([
       { type: "server.connected" },
