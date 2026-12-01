@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, REMOTE_SERVER, seed, SERVER, session, sessionHref, tabKey } from "../utils/app"
-import { mockIosReview, mockReviewPhones } from "../utils/ios-review"
+import { mockIosReview, mockReviewPhones, openInteractScreen } from "../utils/ios-review"
 import { mockRemoteServer, openSession } from "../utils/workspace"
 
 test.use({ hasTouch: true })
@@ -302,6 +302,44 @@ for (const scheme of ["dark", "light"] as const) {
     expect(frames).toHaveLength(framesAtCapture)
   })
 }
+
+test("tapping the simulator on mobile leaves host text entry to the explicit field", async ({ page }) => {
+  const phone = await openInteractScreen(page)
+
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole("tab", { name: "More...", exact: true }).tap()
+    await page
+      .getByRole("dialog", { name: "More options" })
+      .getByRole("button", { name: /^iOS Simulator/ })
+      .tap()
+    await expect(phone.screen).toHaveAttribute("aria-disabled", "false")
+    await phone.play()
+    await phone.screen.tap()
+    await expect.poll(() => phone.pointers.map((packet) => packet.phase)).toEqual(["down", "up"])
+    await expect(phone.screen).toBeFocused()
+
+    const requestsKeyboard = await phone.screen.evaluate(
+      (el) => el instanceof HTMLElement && el.isContentEditable && el.inputMode !== "none",
+    )
+
+    expect(requestsKeyboard).toBe(false)
+
+    const field = phone.panel.getByRole("textbox", { name: "Text for simulator" })
+    await field.tap()
+    await expect(field).toBeFocused()
+    await expect(field).toBeEditable()
+    await expect(field).not.toHaveAttribute("inputmode", "none")
+    await page.keyboard.insertText("Route 8")
+    await expect(field).toHaveValue("Route 8")
+    expect(phone.actions).toEqual([])
+    await phone.panel.getByRole("button", { name: "Type text", exact: true }).tap()
+    await expect.poll(() => phone.actions).toEqual([{ type: "inputText", text: "Route 8" }])
+    expect(phone.prompts).toEqual([])
+  } finally {
+    phone.close()
+  }
+})
 
 test("Interact paints JPEG independently of a pending or failed inspection", async ({ page }) => {
   await openSession(page, { name: "Frame", seed: { panes: { ses_frame: { review: true } } } })

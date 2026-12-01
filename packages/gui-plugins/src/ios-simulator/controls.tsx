@@ -650,6 +650,7 @@ export default function Controls(
                     role="region"
                     tabIndex={0}
                     contentEditable={true}
+                    inputmode="none"
                     spellcheck={false}
                     style={{ "caret-color": "transparent" }}
                     ref={(element) => {
