@@ -41,16 +41,9 @@
   flex: none;
   color: var(--v2-icon-icon-muted);
 }
-.sim-device [data-component="select-v2-root"],
-.sim-device > [data-component="select-v2"] {
-  flex: 0 1 26ch;
+.sim-device [data-component="select-v2-root"] {
   min-inline-size: 0;
   max-inline-size: 26ch;
-}
-.sim-device [data-component="select-v2"] {
-  min-inline-size: 0;
-  inline-size: 100%;
-  max-inline-size: 100%;
 }
 .sim-toolbar .sim-modes {
   inline-size: 144px;
@@ -482,38 +475,6 @@
   overflow-wrap: anywhere;
 }
 
-.sim-loading:is([data-sim-loading="device"], [data-sim-loading="frame"]) {
-  margin: auto;
-  justify-items: center;
-  text-align: center;
-}
-
-.sim-screen:has(> [data-sim-loading="frame"]) {
-  box-shadow: none;
-}
-
-.sim-loading-device {
-  position: relative;
-  display: grid;
-  place-items: center;
-  inline-size: min(64px, 50cqw);
-  aspect-ratio: 1 / 1.8;
-  border-radius: 12px;
-  border: 1px solid var(--v2-border-border-muted);
-  background: var(--v2-background-bg-base);
-  box-shadow: var(--v2-elevation-raised);
-}
-
-.sim-loading-device::after {
-  content: "";
-  position: absolute;
-  inset-block-end: 6px;
-  inline-size: 28%;
-  block-size: 2px;
-  border-radius: 2px;
-  background: var(--v2-border-border-strong);
-}
-
 .sim-loading-rows {
   display: grid;
   gap: 11px;
@@ -537,10 +498,4 @@
 
 .sim-loading-rows i:last-child {
   inline-size: 54%;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sim-loading [data-component="loader-v2"] {
-    animation: none;
-  }
 }

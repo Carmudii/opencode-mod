@@ -3,7 +3,6 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-j
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
-import { SimulatorLoading } from "./loading"
 import { liveFrame, matchesCalibratedSize, type FrameProps, type Picture } from "./live-frame"
 import { simulatorPointer } from "./pointer"
 import { corresponding } from "./gesture-frame"
@@ -20,6 +19,7 @@ type DisplayFrame = { image: string; width: number; height: number }
 export default function Controls(
   props: FrameProps & {
     fallback?: DisplayFrame
+    onLoading: (read: (() => boolean) | undefined) => void
     onLastFrame?: (udid: string, frame: DisplayFrame) => void
   },
 ) {
@@ -94,6 +94,9 @@ export default function Controls(
         aspect: fallback.width / fallback.height,
       }
   }
+
+  props.onLoading(() => !live.error() && (!picture() || (interactive() && !live.measured())))
+  onCleanup(() => props.onLoading(undefined))
 
   const layout = () => {
     const display = picture()
@@ -605,14 +608,7 @@ export default function Controls(
     <>
       <Viewport aspect={layout()?.aspect} imageWidth={layout()?.imageWidth} passive={!interactive()}>
         <div class="sim-screen">
-          <Show
-            when={picture()}
-            fallback={
-              <Show when={!live.error()}>
-                <SimulatorLoading kind="frame" label={ctx.t("loading")} />
-              </Show>
-            }
-          >
+          <Show when={picture()}>
             {(photo) => (
               <>
                 <img
@@ -729,9 +725,6 @@ export default function Controls(
           </Show>
         </div>
       </Viewport>
-      <Show when={interactive() && live.photo() && !live.measured()?.width}>
-        <p role="status">Screen input is waiting for measured simulator dimensions.</p>
-      </Show>
       <Show when={live.error()}>
         {(message) => (
           <p role="alert">

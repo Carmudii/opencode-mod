@@ -150,6 +150,7 @@ export default {
   device: "Simulator device",
   refresh: "Refresh",
   loading: "Loading simulator…",
+  waitingForDimensions: "Screen input is waiting for measured simulator dimensions.",
   empty: "No simulator devices available.",
   elements: "Accessibility elements",
   screenshot: "Simulator screenshot",

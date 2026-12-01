@@ -546,6 +546,34 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   const reading = () => list.loading || frame.loading || (view3D() && layers.loading)
   const pending = () => list.error ?? (inspect() && !watching() && !current()?.native ? frame.error : undefined)
+  const [screenLoading, setScreenLoading] = createSignal<() => boolean>()
+  const displayLoading = () => (deviceId() ? screenLoading()?.() : list.loading)
+
+  createKeyed(
+    () =>
+      panel.visible() &&
+      visible() &&
+      !pending() &&
+      displayLoading() && { mode: mode(), udid: preference().value?.udid },
+    (key) => {
+      let toast: ReturnType<typeof ctx.toast.show> | undefined
+
+      const timer = setTimeout(() => {
+        toast = ctx.toast.show({
+          title: ctx.t("loading"),
+          description: key.mode === "Interact" ? ctx.t("waitingForDimensions") : undefined,
+          variant: "loading",
+          persistent: true,
+        })
+      }, 300)
+
+      onCleanup(() => {
+        clearTimeout(timer)
+        toast?.dismiss()
+      })
+    },
+    { equals: (a, b) => a.mode === b.mode && a.udid === b.udid },
+  )
 
   function loadFullHierarchy() {
     if (detail() === "full") refresh((value) => value + 1)
@@ -558,9 +586,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         <div class="sim-device">
           <ctx.ui.Icon name="monitor" />
           <Select
-            appearance="base"
             aria-label={ctx.t("device")}
             placeholder={ctx.t("device")}
+            placement="bottom-start"
+            gutter={6}
             options={devices()}
             current={device()}
             value={(item) => item.udid}
@@ -865,17 +894,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             when={device()?.udid}
             keyed
             fallback={
-              <Show
-                when={list.loading && !pending()}
-                fallback={
-                  <Show when={!list.error}>
-                    <p role="status" class="sim-empty">
-                      {devices().length ? ctx.t("device") : ctx.t("empty")}
-                    </p>
-                  </Show>
-                }
-              >
-                <SimulatorLoading kind="device" label={ctx.t("loading")} />
+              <Show when={!list.loading && !list.error}>
+                <p role="status" class="sim-empty">
+                  {devices().length ? ctx.t("device") : ctx.t("empty")}
+                </p>
               </Show>
             }
           >
@@ -888,6 +910,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     api={api()}
                     revision={revision()}
                     interactive={!inspect()}
+                    onLoading={(read) => setScreenLoading(() => read)}
                     fallback={
                       (!inspect() || watching()) && resume.lastFrame?.udid === udid
                         ? resume.lastFrame.frame

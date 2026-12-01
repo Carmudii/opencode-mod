@@ -587,7 +587,7 @@ test("a current host reference avoids repeat capture after idle, while stale and
 })
 
 for (const width of [1440, 390]) {
-  test(`simulator pending frame fits at ${width}px and yields to a capture error`, async ({ page }, info) => {
+  test(`simulator loading toast fits at ${width}px and yields to a capture error`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.emulateMedia({ reducedMotion: "reduce" })
     await openSession(page, { name: "Loading", seed: { panes: { ses_loading: { review: true } } } })
@@ -613,22 +613,20 @@ for (const width of [1440, 390]) {
     }
 
     const stage = page.getByRole("region", { name: "Simulator image viewport" })
-    const status = stage.getByRole("status")
+    const toast = page.locator(".toast-v2--loading").filter({ hasText: "Loading simulator…" })
 
     try {
-      await expect(status).toBeVisible()
+      await expect(toast).toBeVisible()
+      await expect(stage.getByRole("status")).toHaveCount(0)
       await page.screenshot({ path: info.outputPath("loading.png") })
-      await expect(status).toHaveAttribute("data-sim-loading", "frame")
-      const size = await status.boundingBox()
+      const size = await toast.boundingBox()
       expect(size!.width).toBeLessThanOrEqual(width)
-      expect(size!.height).toBeGreaterThan(45)
-      expect(await status.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0)
     } finally {
       release.resolve()
     }
 
     await expect(page.getByRole("alert").filter({ hasText: "Capture unavailable" })).toBeVisible()
-    await expect(status).toHaveCount(0)
+    await expect(toast).toHaveCount(0)
   })
 }
 
@@ -699,6 +697,10 @@ test("returning to Interact paints fresh calibration before the next passive res
   await hide(false)
   await expect(img).toHaveAttribute("src", images[0])
   await expect(surface).toHaveAttribute("aria-disabled", "true")
+  const waiting = "Screen input is waiting for measured simulator dimensions."
+  const toast = page.locator(".toast-v2--loading").filter({ hasText: waiting })
+  await expect(toast).toBeVisible()
+  await expect(panel.getByText(waiting, { exact: true })).toHaveCount(0)
   calibration.resolve()
   await received.promise
   const start = performance.now()
@@ -718,6 +720,7 @@ test("returning to Interact paints fresh calibration before the next passive res
     images[1],
   )
   const elapsed = performance.now() - start
+  await expect(toast).toHaveCount(0)
   await writeFile(
     info.outputPath("resume.json"),
     JSON.stringify({ calibrationToDecodedMs: elapsed, passiveRequests: passive }),

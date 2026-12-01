@@ -1,3 +1,4 @@
+import { TextField } from "@opencode/ui/text-field"
 import { usePlugin } from "@opencode/plugin/gui"
 import { createSignal, Show } from "solid-js"
 import type Activity from "./index"
@@ -8,6 +9,8 @@ export default function ActivitySettings() {
   const ui = ctx.ui
   const preferences = ctx.stores.background
   const [error, setError] = createSignal<"settings.invalid" | "settings.failed">()
+
+  const [draftDelay, setDraftDelay] = createSignal<string>()
 
   const save = (mutate: (draft: { enabled: boolean; delay: number }) => undefined) => {
     try {
@@ -42,31 +45,35 @@ export default function ActivitySettings() {
         title={ctx.t("settings.delay")}
         description={ctx.t("settings.delay.description")}
       >
-        <input
-          aria-label={ctx.t("settings.delay")}
-          aria-invalid={error() === "settings.invalid"}
-          aria-describedby={error() ? "activity-background-error" : undefined}
-          type="number"
-          min="1"
-          max="3600"
-          step="1"
-          class="w-20 rounded border border-border-base p-2"
-          disabled={!preferences.ready()}
-          value={backgroundDelay(preferences.value?.delay ?? 5)}
-          onChange={(event) => {
-            const delay = event.currentTarget.valueAsNumber
+        <div class="w-20 shrink-0">
+          <TextField
+            label={ctx.t("settings.delay")}
+            hideLabel
+            validationState={error() === "settings.invalid" ? "invalid" : undefined}
+            aria-describedby={error() ? "activity-background-error" : undefined}
+            type="number"
+            min="1"
+            max="3600"
+            step="1"
+            disabled={!preferences.ready()}
+            value={draftDelay() ?? String(backgroundDelay(preferences.value?.delay ?? 5))}
+            onChange={setDraftDelay}
+            on:change={(event: Event & { currentTarget: HTMLInputElement }) => {
+              const delay = event.currentTarget.valueAsNumber
 
-            if (!Number.isInteger(delay) || delay < 1 || delay > 3600) {
-              setError("settings.invalid")
+              if (!Number.isInteger(delay) || delay < 1 || delay > 3600) {
+                setError("settings.invalid")
 
-              return
-            }
+                return
+              }
 
-            save((draft) => {
-              draft.delay = delay
-            })
-          }}
-        />
+              save((draft) => {
+                draft.delay = delay
+              })
+              if (!error()) setDraftDelay(undefined)
+            }}
+          />
+        </div>
       </ui.SettingsRow>
       <Show when={error()}>
         {(key) => (

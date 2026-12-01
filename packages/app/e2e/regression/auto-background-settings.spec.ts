@@ -38,7 +38,11 @@ test("General Settings finds, validates and retains auto-background preferences 
   await results.getByRole("option", { name: /^Auto-background delay/ }).click()
   const delay = settings.getByRole("spinbutton", { name: delayName, exact: true })
   await expect(delay).toBeInViewport()
+  await expect(delay).toHaveAttribute("data-slot", "input-input")
   await expect(delay).toHaveValue("5")
+  await delay.press("ArrowUp")
+  await delay.press("Enter")
+  await expect(delay).toHaveValue("6")
 
   for (const invalid of ["0", "3601"]) {
     await delay.fill(invalid)
