@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show, onCleanup, type JSX } from "solid-js"
 import { createKeyed, createLatest, usePlugin, type ComposerNote, type PanelProps } from "@opencode/plugin/gui"
 import { Option, Predicate, Schema } from "effect"
+import { relocateLayer, type SceneCapture } from "./debugger-scene"
 import { ReviewPopup, type CommentAnchor } from "./review-popup"
 import { InspectorDetails } from "./inspector-details"
 import { SourceCandidates } from "./source-candidates"
@@ -1132,8 +1133,8 @@ export function ReviewTarget(
 
 export function ReviewMarkers(props: {
   pending: readonly IosReview.Draft[]
-  udid: string
-  shot: Snapshot
+  capture: SceneCapture
+  visible(index: number): boolean
   onPick(index: number, id: string): void
 }) {
   const ctx = usePlugin<typeof Simulator>()
@@ -1141,12 +1142,18 @@ export function ReviewMarkers(props: {
   const markers = createMemo(() => {
     const groups = new Map<number, { id: string; count: number }>()
 
+    const capture = props.capture
     for (const item of props.pending) {
-      if (item.udid !== props.udid || item.viewHierarchy?.kind === "sdk") continue
+      if (item.udid !== capture.udid) continue
 
-      const index = matchingReviewElement(props.shot, item)
+      const index =
+        item.viewHierarchy?.kind === "sdk"
+          ? relocateLayer(item.viewHierarchy, capture)
+          : !capture.native
+            ? matchingReviewElement(capture.shot, item)
+            : undefined
 
-      if (index === undefined) continue
+      if (index === undefined || (capture.native && !props.visible(index))) continue
       const previous = groups.get(index)
 
       if (previous) previous.count++
@@ -1159,14 +1166,14 @@ export function ReviewMarkers(props: {
   return (
     <For each={markers()}>
       {(marker) => {
-        const element = props.shot.elements[marker.index]
+        const element = props.capture.shot.elements[marker.index]
 
         return (
           <span
             class="absolute z-10"
             style={{
-              left: `clamp(0%, ${(100 * element.x) / props.shot.width}%, calc(100% - 2rem))`,
-              top: `clamp(0%, ${(100 * element.y) / props.shot.height}%, calc(100% - 2rem))`,
+              left: `clamp(0%, ${(100 * element.x) / props.capture.shot.width}%, calc(100% - 2rem))`,
+              top: `clamp(0%, ${(100 * element.y) / props.capture.shot.height}%, calc(100% - 2rem))`,
             }}
           >
             <Button

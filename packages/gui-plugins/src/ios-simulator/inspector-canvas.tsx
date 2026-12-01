@@ -5,14 +5,14 @@ import type Simulator from "./index"
 import { RegionPicker } from "./region"
 import { ReviewMarkers } from "./review"
 import LayoutOverlay, { type LayoutState } from "./layout-overlay"
-import type { Component, Snapshot } from "./review-evidence"
+import type { Component } from "./review-evidence"
+import { screenTargets, type SceneCapture } from "./debugger-scene"
 import Viewport from "./viewport"
 
 export type CommentAnchor = { x: number; y: number; trigger: HTMLElement }
 
 export default function InspectorCanvas(props: {
-  udid: string
-  shot: Snapshot
+  capture: SceneCapture
   selected?: number
   hover?: number
   layout?: LayoutState
@@ -26,38 +26,40 @@ export default function InspectorCanvas(props: {
   onHover: (index: number | undefined) => void
 }) {
   const ctx = usePlugin<typeof Simulator>()
+  const shot = () => props.capture.shot
   let screen!: HTMLDivElement
 
   const onScreen = (el: Component) =>
     el.width > 0 &&
     el.height > 0 &&
-    el.x < props.shot.width &&
-    el.y < props.shot.height &&
+    el.x < shot().width &&
+    el.y < shot().height &&
     el.x + el.width > 0 &&
     el.y + el.height > 0
 
-  const items = createMemo(() =>
-    props.shot.elements
-      .map((element, index) => ({ element, index }))
+  const items = createMemo(() => {
+    if (props.capture.native) return screenTargets(props.capture).filter(({ element }) => onScreen(element))
+
+    return shot()
+      .elements.map((element, index) => ({ element, index, clip: undefined }))
       .filter(({ element }) => onScreen(element))
       .sort(
         (a, b) =>
           b.element.width * b.element.height - a.element.width * a.element.height ||
           Number(!!a.element.identifier) - Number(!!b.element.identifier),
-      ),
-  )
+      )
+  })
 
   const tabStop = createMemo(() => {
     const index = props.selected
-    const selected = index === undefined ? undefined : props.shot.elements[index]
 
-    return selected && onScreen(selected) ? index : items()[0]?.index
+    return items().some((item) => item.index === index) ? index : items()[0]?.index
   })
 
   const byPath = createMemo(() => {
     const nodes = new Map<string, Component | undefined>()
 
-    for (const element of props.shot.elements) {
+    for (const element of shot().elements) {
       if (!element.path) continue
       const path = element.path.join("/")
       nodes.set(path, nodes.has(path) ? undefined : element)
@@ -66,7 +68,7 @@ export default function InspectorCanvas(props: {
     return nodes
   })
 
-  const hovered = () => props.hover !== undefined && props.shot.elements[props.hover]
+  const hovered = () => props.hover !== undefined && shot().elements[props.hover]
 
   const parent = createMemo(() => {
     const node = hovered()
@@ -81,22 +83,22 @@ export default function InspectorCanvas(props: {
   })
 
   const bounds = (el: Component) => ({
-    left: (el.x / props.shot.width) * 100 + "%",
-    top: (el.y / props.shot.height) * 100 + "%",
-    width: (el.width / props.shot.width) * 100 + "%",
-    height: (el.height / props.shot.height) * 100 + "%",
+    left: (el.x / shot().width) * 100 + "%",
+    top: (el.y / shot().height) * 100 + "%",
+    width: (el.width / shot().width) * 100 + "%",
+    height: (el.height / shot().height) * 100 + "%",
   })
 
   return (
-    <Viewport aspect={props.shot.width / props.shot.height} imageWidth={props.shot.width}>
+    <Viewport aspect={shot().width / shot().height} imageWidth={shot().width}>
       <div class="sim-screen" ref={screen} tabindex={-1} dir="ltr">
-        <img src={props.shot.image} draggable={false} alt={ctx.t("screenshot")} />
+        <img src={shot().image} draggable={false} alt={ctx.t("screenshot")} />
         <For each={items()}>
-          {({ element, index }) => (
+          {({ element, index, clip }) => (
             <button
               type="button"
               class="sim-hit"
-              style={bounds(element)}
+              style={{ ...bounds(element), "clip-path": clip }}
               aria-label={element.label || element.identifier || element.role || ctx.t("simTreeContainer")}
               aria-pressed={props.selected === index}
               aria-haspopup="dialog"
@@ -128,14 +130,15 @@ export default function InspectorCanvas(props: {
         <Show when={parent()}>
           {(el) => <span class="sim-parent-outline" aria-hidden="true" style={bounds(el())} />}
         </Show>
-        <LayoutOverlay width={props.shot.width} height={props.shot.height} state={props.layout} />
-        <ReviewMarkers pending={props.pending} shot={props.shot} udid={props.udid} onPick={props.onMarker} />
+        <LayoutOverlay width={shot().width} height={shot().height} state={props.layout} />
+        <ReviewMarkers
+          pending={props.pending}
+          capture={props.capture}
+          visible={(index) => items().some((item) => item.index === index)}
+          onPick={props.onMarker}
+        />
         <Show when={props.drawing}>
-          <RegionPicker
-            width={props.shot.width}
-            height={props.shot.height}
-            select={(el) => props.onRegion(el, screen)}
-          />
+          <RegionPicker width={shot().width} height={shot().height} select={(el) => props.onRegion(el, screen)} />
         </Show>
         <Show when={props.region}>
           {(el) => <span class="sim-region-box" aria-hidden="true" style={bounds(el())} />}

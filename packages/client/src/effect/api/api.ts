@@ -3315,6 +3315,7 @@ export type ExperimentalIosSimulatorSystemOperation<E = never> = (
 export type ExperimentalIosSimulatorViewSceneInput = {
   readonly udid: string
   readonly bundleId: string
+  readonly includeTextures?: boolean | undefined
   readonly sessionID: Session.ID
 }
 export type ExperimentalIosSimulatorViewSceneOutput = {

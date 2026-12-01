@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { IosReview } from "@opencode/schema/ios-review"
-import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
+import {
+  captureLayers,
+  debuggerRows,
+  relocateLayer,
+  screenTargets,
+  selectedLayer,
+  type SceneCapture,
+} from "./debugger-scene"
 import { hierarchy } from "./hierarchy-model"
 
 type Scene = Parameters<typeof captureLayers>[0]
@@ -92,6 +99,33 @@ test("orders native subtrees without changing identities or substituting view-lo
     },
   ])
     expect(relocateLayer(target, captureLayers(next, "device", 2, 3))).toBeUndefined()
+})
+
+test("2D hits use native paint order, converted corners and visible clipping ancestors", () => {
+  const root = { ...layer("window", [0]), clipsToBounds: true }
+
+  const rotated = captureLayers(
+    {
+      ...app,
+      nodes: [
+        root,
+        layer("front", [0, 0], 4),
+        layer("back", [0, 1]),
+        { ...layer("hidden", [0, 2]), hidden: true },
+        layer("hidden child", [0, 2, 0]),
+        { ...layer("outside", [0, 3]), quad: quad.map((p) => ({ x: p.x + 40, y: p.y })) },
+        { ...layer("touching", [0, 4]), quad: quad.map((p) => ({ x: p.x + 30, y: p.y })) },
+      ],
+    },
+    "device",
+    0,
+    0,
+  )
+
+  const hits = screenTargets(rotated)
+  expect(hits.map((hit) => hit.index)).toEqual([0, 2, 1])
+  expect(hits.every((hit) => hit.clip?.startsWith("polygon("))).toBe(true)
+  expect(rotated.native?.navigator).toHaveLength(7)
 })
 
 test("AX subtree navigation crosses missing wrappers and only shares measured path context", () => {

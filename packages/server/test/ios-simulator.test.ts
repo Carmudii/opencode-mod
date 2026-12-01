@@ -49,6 +49,7 @@ it.live(
       ["action", { udid: "device", action: { type: "tap", x: -2, y: 4 } }],
       ["system", { udid: "device", command: { action: "location", latitude: 100, longitude: 0 } }],
       ["view-scene", { udid: "device" }],
+      ["view-scene", { udid: "device", bundleId: "test.inspector", sessionID: "ses_test", includeTextures: "false" }],
       ["pointer", { udid: "device", phase: "move" }],
     ] as const) {
       expect((yield* request(path, false, body)).status).toBe(401)
@@ -363,6 +364,9 @@ it.live(
       })
       const common = { sessionID: session.id, udid, bundleId }
       await expect(client.experimental.iosSimulator.viewScene(common)).rejects.toThrow(/permission denied/i)
+      await expect(client.experimental.iosSimulator.viewScene({ ...common, includeTextures: false })).rejects.toThrow(
+        /permission denied/i,
+      )
       await expect(client.experimental.iosSimulator.sourceMap({ ...common, identifier: "badge" })).rejects.toThrow(
         /permission denied/i,
       )
@@ -404,8 +408,14 @@ if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_VIEW_SC
       yield* Effect.promise(async () => {
         const session = await defaultSession(client, fixtureDirectory)
         const scope = { sessionID: session.id, udid: device, bundleId: fixtureBundle }
-        const scene = await client.experimental.iosSimulator.viewScene(scope)
-        expect(scene.nodes.some((n) => n.texture.kind === "isolated")).toBe(true)
+        const textured = await client.experimental.iosSimulator.viewScene(scope)
+        expect(textured.nodes.some((n) => n.texture.kind === "isolated")).toBe(true)
+        const scene = await client.experimental.iosSimulator.viewScene({ ...scope, includeTextures: false })
+        expect(
+          scene.nodes.every(({ texture }) => texture.kind === "unavailable" && texture.reason === "notRequested"),
+        ).toBe(true)
+        expect(scene.runtimeSessionId).toBe(textured.runtimeSessionId)
+        expect(scene.buildId).toBe(textured.buildId)
         const node = scene.nodes.find((n) => !n.identifier)
         if (!node) throw new Error("Fixture requires an anonymous native layer")
         const selected = {

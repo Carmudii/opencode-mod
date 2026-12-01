@@ -12,7 +12,7 @@ The JSON object contains `schemaVersion` (1), `bundleId`, `capturedAt` (ISO 8601
 
 ## Inspect your app
 
-For a screenshot and the accessibility hierarchy of the foreground app, choose a booted device in the iOS Simulator panel and open **Inspect**. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
+Choose a booted device in the iOS Simulator panel and open **Inspect**. In 2D, Inspect shows the screenshot and XCTest accessibility tree first. If the foreground app provides a compatible native view capture, Inspect automatically switches the tree to UIKit classes and keeps the screenshot visible. The hierarchy source identifies which tree you are viewing. Live mode uses the accessibility tree. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
 
 Open your app's workspace in OpenCode. In the iOS Simulator panel, open **Tools → Project and build** and choose **Discover projects and simulators**. Select your Xcode project or workspace, app scheme and simulator. Build and install the app, select **Enable inspector on relaunch**, then relaunch it.
 

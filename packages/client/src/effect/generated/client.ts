@@ -1923,7 +1923,12 @@ const EndpointExperimentalIosSimulatorViewScene =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorViewSceneInput) =>
     preserveEffect<ExperimentalIosSimulatorViewSceneOutput>()(
       raw["iosSimulator.viewScene"]({
-        payload: { udid: input["udid"], bundleId: input["bundleId"], sessionID: input["sessionID"] },
+        payload: {
+          udid: input["udid"],
+          bundleId: input["bundleId"],
+          includeTextures: input["includeTextures"],
+          sessionID: input["sessionID"],
+        },
       }).pipe(Effect.mapError(mapClientError)),
     )
 

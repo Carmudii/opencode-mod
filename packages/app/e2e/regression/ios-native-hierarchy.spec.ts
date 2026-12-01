@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
+import { holdRoute } from "../utils/app"
 import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
@@ -14,6 +15,85 @@ async function openLayers(page: Page, bundleId: string) {
 
   return panel
 }
+
+async function foregroundFixture(page: Page) {
+  await page.setViewportSize({ width: 1700, height: 1000 })
+  const sessionID = "ses_stationlayers"
+  await openSession(page, { name: "StationLayers", seed: { panes: { [sessionID]: { review: true } } } })
+  await mockIosReview(page, sessionID)
+  const fixture = await mockViewHierarchy(page, sessionID, { foregroundApp: true })
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+
+  return { ...fixture, panel, sessionID, launcher: page.getByRole("button", { name: /^iOS Simulator/ }) }
+}
+
+test("2D Inspect shows the foreground UIKit hierarchy on the captured screenshot", async ({ page }) => {
+  const { panel, launcher, images, scene, sessionID, udid, bundleId, frontId } = await foregroundFixture(page)
+  const layers = await holdRoute(page, "**/ios-simulator/view-scene", { method: "POST" })
+  const screenshot = panel.getByRole("img", { name: "Simulator screenshot", exact: true })
+  const hierarchy = panel.getByRole("region", { name: "View hierarchy", exact: true })
+
+  try {
+    await launcher.click()
+    await expect(screenshot).toHaveAttribute("src", images.screen)
+    await expect(screenshot).toHaveJSProperty("naturalWidth", scene.screen.width)
+    await expect(hierarchy.getByRole("treeitem", { name: "Photos Button", exact: true })).toBeVisible()
+    await expect
+      .poll(() => layers.requests.map((request) => request.postDataJSON()))
+      .toEqual([{ sessionID, udid, bundleId, includeTextures: false }])
+  } finally {
+    layers.release()
+  }
+
+  await expect(hierarchy.getByText("UIKit view hierarchy", { exact: true })).toBeVisible()
+  await expect(hierarchy.getByRole("treeitem", { name: "Balance UIView", exact: true })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "3D View Hierarchy", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  )
+  await expect(screenshot).toHaveAttribute("src", images.screen)
+  await panel.getByRole("button", { name: "Review", exact: true }).click()
+  await expect(hierarchy.getByRole("treeitem", { name: "Review UIButton", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  )
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+
+  const identity = properties
+    .getByRole("heading", { name: "View identity", exact: true })
+    .locator("xpath=ancestor::section[1]")
+
+  await expect(properties.getByRole("heading", { name: "Review", exact: true })).toBeVisible()
+  await expect(identity.getByText(frontId, { exact: true })).toBeVisible()
+  expect(layers.requests).toHaveLength(1)
+})
+
+test("2D Inspect keeps the accessibility screenshot and selection when foreground UIKit is unavailable", async ({
+  page,
+}) => {
+  const { panel, launcher, images, connection, captures, bundleId, udid, sessionID } = await foregroundFixture(page)
+  connection.available = false
+  const unavailable = page.waitForResponse("**/ios-simulator/view-scene")
+  await launcher.click()
+  expect((await unavailable).status()).toBe(503)
+
+  const hierarchy = panel.getByRole("region", { name: "View hierarchy", exact: true })
+  await expect(hierarchy.getByText("Accessibility hierarchy", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("img", { name: "Simulator screenshot", exact: true })).toHaveAttribute(
+    "src",
+    images.screen,
+  )
+  await expect(hierarchy.getByRole("treeitem", { name: "Balance UIView", exact: true })).toHaveCount(0)
+  await panel.getByRole("button", { name: "Photos", exact: true }).click()
+  await expect(hierarchy.getByRole("treeitem", { name: "Photos Button", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  )
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
+  await expect(properties.getByRole("heading", { name: "Accessibility", exact: true })).toBeVisible()
+  expect(captures).toEqual([{ sessionID, udid, bundleId, includeTextures: false }])
+})
 
 test("a native parent without a screen quad remains selectable above its projected child", async ({ page }, info) => {
   await page.setViewportSize({ width: 1700, height: 1000 })

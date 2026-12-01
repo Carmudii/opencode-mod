@@ -2,7 +2,7 @@ import type { ServerRef } from "@opencode/plugin/gui"
 import type { IosReview } from "@opencode/schema/ios-review"
 import type { Capture } from "./resume"
 import type { HierarchyElement } from "./hierarchy-model"
-import type { ViewDebuggerRow } from "./view-debugger-model"
+import { corners, type Point, type ViewDebuggerRow } from "./view-debugger-model"
 
 type Scene = Awaited<ReturnType<ServerRef["client"]["experimental"]["iosSimulator"]["viewScene"]>>
 
@@ -16,6 +16,7 @@ export function captureLayers(
   epoch: number,
   revision: number,
   runtime?: string,
+  image = "",
 ): SceneCapture {
   const layers: Layer[] = []
   const elements: Capture["shot"]["elements"] = []
@@ -63,7 +64,7 @@ export function captureLayers(
         })),
       ],
     },
-    shot: { image: "", width: scene.screen.width, height: scene.screen.height, runtime, elements },
+    shot: { image, width: scene.screen.width, height: scene.screen.height, runtime, elements },
   }
 }
 
@@ -129,6 +130,92 @@ export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
     if (children) for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
   }
   return ordered
+}
+
+function winding(polygon: readonly Point[]) {
+  return Math.sign(
+    polygon.reduce((sum, a, i) => {
+      const b = polygon[(i + 1) % polygon.length]
+
+      return sum + a.x * b.y - a.y * b.x
+    }, 0),
+  )
+}
+
+// Clip a projected convex view to the visible bounds inherited from its clipping ancestors.
+function intersect(subject: readonly Point[], clip: readonly Point[]) {
+  let polygon = subject
+  const direction = winding(clip)
+
+  if (!direction) return []
+
+  for (let i = 0; i < clip.length && polygon.length; i++) {
+    const a = clip[i]
+    const b = clip[(i + 1) % clip.length]
+    const distance = (p: Point) => direction * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x))
+    const output: Point[] = []
+    let previous = polygon[polygon.length - 1]
+    let from = distance(previous)
+
+    for (const point of polygon) {
+      const to = distance(point)
+
+      if (Math.sign(from) * Math.sign(to) < 0) {
+        const fraction = from / (from - to)
+        output.push({
+          x: previous.x + fraction * (point.x - previous.x),
+          y: previous.y + fraction * (point.y - previous.y),
+        })
+      }
+
+      if (to >= 0) output.push(point)
+      previous = point
+      from = to
+    }
+
+    polygon = output
+  }
+
+  return polygon
+}
+
+export function screenTargets(capture: SceneCapture) {
+  const hidden = new Set<number>()
+  const clips = new Map<number, readonly Point[]>()
+  const targets: { index: number; element: Capture["shot"]["elements"][number]; clip?: string }[] = []
+
+  for (const row of debuggerRows(capture)) {
+    const parent = row.parent
+
+    if (row.hidden || (parent !== undefined && hidden.has(parent))) {
+      hidden.add(row.index)
+      continue
+    }
+
+    const inherited = parent === undefined ? undefined : clips.get(parent)
+    const quad = corners(row)
+    const polygon = inherited && quad ? intersect(quad, inherited) : quad
+    const clip = capture.native?.layers[row.index].clipsToBounds && polygon ? polygon : inherited
+
+    if (clip) clips.set(row.index, clip)
+
+    const element = capture.shot.elements[row.index]
+
+    if (!element || !polygon || polygon.length < 3 || !winding(polygon)) continue
+    const { x, y, width, height } = element
+
+    const rect =
+      polygon.length === 4 &&
+      polygon.every((p, i) => p.x === (i === 0 || i === 3 ? x : x + width) && p.y === (i < 2 ? y : y + height))
+
+    const outline = rect
+      ? undefined
+      : `polygon(${polygon.map((p) => `${(100 * (p.x - x)) / width}% ${(100 * (p.y - y)) / height}%`).join(", ")})`
+
+    targets.push({ index: row.index, element, clip: outline })
+  }
+
+  return targets
 }
 
 export function selectedLayer(capture: SceneCapture, index: number): IosReview.ViewHierarchy | undefined {

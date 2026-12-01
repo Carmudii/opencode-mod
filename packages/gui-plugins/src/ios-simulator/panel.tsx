@@ -23,7 +23,13 @@ import { liveHierarchy } from "./live-hierarchy"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import { ReviewTarget } from "./review"
-import { elementLocator, matchingElement, type Component, type ElementLocator } from "./review-evidence"
+import {
+  elementLocator,
+  matchingElement,
+  measuredForeground,
+  type Component,
+  type ElementLocator,
+} from "./review-evidence"
 import type { Detail, Mode, SimulatorResume } from "./resume"
 import System from "./system"
 import css from "./panel.css?inline"
@@ -234,6 +240,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         at: new Date().toISOString(),
       }
       if (!signal.aborted) {
+        resume.screenHierarchy = undefined
         resume.capture = result
         resume.received = performance.now()
       }
@@ -245,6 +252,66 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const shot = unwrap(frame.latest) ?? resume.capture
     return shot?.udid === deviceId() ? shot : undefined
   }
+
+  const screenLayers = createLatest(
+    () => {
+      const base = sameDevice()
+
+      if (
+        !inspect() ||
+        view3D() ||
+        watching() ||
+        !panel.visible() ||
+        !visible() ||
+        frame.loading ||
+        frame.error ||
+        !base ||
+        base.scene !== scene() ||
+        base.revision !== revision() ||
+        detail() !== "full" ||
+        base.detail !== "full" ||
+        base.shot.hierarchyKind === "accessibility"
+      )
+        return
+      const foreground = measuredForeground(base.shot)
+
+      if (foreground) return { base, foreground }
+    },
+    async ({ base, foreground }, signal) => {
+      const cached = resume.screenHierarchy
+
+      if (cached?.base === base) return cached
+
+      const data = await api()
+        .viewScene(
+          { sessionID: props.session.id, udid: base.udid, bundleId: foreground.bundleId, includeTextures: false },
+          { signal },
+        )
+        .catch(() => undefined)
+
+      if (signal.aborted) return
+
+      const compatible =
+        data &&
+        data.nodes.length > 0 &&
+        data.bundleId === foreground.bundleId &&
+        data.screen.width === base.shot.width &&
+        data.screen.height === base.shot.height &&
+        (!foreground.orientation ||
+          !data.screen.interfaceOrientation ||
+          foreground.orientation === data.screen.interfaceOrientation)
+
+      const capture = compatible
+        ? captureLayers(data, base.udid, base.scene, base.revision, base.shot.runtime, base.shot.image)
+        : undefined
+
+      const result = { base, capture }
+
+      if (resume.capture === base) resume.screenHierarchy = result
+
+      return result
+    },
+  )
 
   const current = createMemo<SceneCapture | undefined>(() => {
     const candidate = lastLayers()
@@ -258,7 +325,21 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         ? candidate
         : undefined
 
-    const shot = frozen() ?? native ?? sameDevice()
+    const base = sameDevice()
+    const paired = unwrap(screenLayers.latest)
+
+    const screen =
+      !view3D() &&
+      detail() === "full" &&
+      !frame.error &&
+      !screenLayers.error &&
+      paired &&
+      paired.base === base &&
+      paired.base.revision === revision()
+        ? paired.capture
+        : undefined
+
+    const shot = frozen() ?? native ?? screen ?? base
 
     return inspect() && !watching() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
   })
@@ -318,7 +399,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       identifier: row.element.identifier,
       target: {
         element: row.element,
-        viewHierarchy: view3D() && row.index !== undefined ? selectedLayer(row.capture, row.index) : undefined,
+        viewHierarchy:
+          (view3D() || row.capture.native) && row.index !== undefined
+            ? selectedLayer(row.capture, row.index)
+            : undefined,
       },
     }
   })
@@ -379,8 +463,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const watch = !watching()
     const tree = live.tree()
     const element = liveElement()
-    const paired = watch ? current() : undefined
-    const index = selection()?.index
+    const displayed = watch ? current() : undefined
+    const paired: SceneCapture | undefined = displayed?.native && !view3D() ? sameDevice() : displayed
+    const index = paired === displayed ? selection()?.index : undefined
     batch(() => {
       clearSelection()
       setView3D(false)
@@ -772,6 +857,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           aria-label={ctx.t("simTreeTitle")}
         >
           <h2 class="sim-pane-heading">{ctx.t("simTreeTitle")}</h2>
+          <Show when={!view3D() && current()}>
+            {(capture) => (
+              <p class="px-3 text-12-regular text-text-weak">
+                {ctx.t(capture().native ? "uikitHierarchy" : "axHierarchy")}
+              </p>
+            )}
+          </Show>
           <Show when={current()?.shot.hierarchyKind === "accessibility" && !frame.error}>
             <div class="sim-tree-detail">
               <Button size="small" variant="ghost" disabled={frame.loading} onClick={loadFullHierarchy}>
@@ -928,8 +1020,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     keyed
                     fallback={
                       <InspectorCanvas
-                        udid={udid}
-                        shot={f().shot}
+                        capture={f()}
                         layout={layout()}
                         selected={selection()?.index}
                         hover={hover()}

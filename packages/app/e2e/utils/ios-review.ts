@@ -226,7 +226,7 @@ export async function mockTimetableCapture(page: Page) {
   return { colors, elements, image }
 }
 
-export async function mockViewHierarchy(page: Page, sessionID: string) {
+export async function mockViewHierarchy(page: Page, sessionID: string, options: { foregroundApp?: boolean } = {}) {
   await mockReviewPhones(page)
   const bundleId = "com.example.cards"
   const udid = "a"
@@ -349,10 +349,24 @@ export async function mockViewHierarchy(page: Page, sessionID: string) {
         image: images.screen,
         hierarchyKind: new URL(route.request().url()).searchParams.get("detail") === "quick" ? "accessibility" : "full",
         elements: [
+          ...(options.foregroundApp
+            ? [
+                {
+                  identifier: "",
+                  label: "Cards",
+                  role: "Application",
+                  path: [],
+                  attributes: { bundleIdentifier: bundleId },
+                  x: 0,
+                  y: 0,
+                  ...screen,
+                },
+              ]
+            : []),
           {
             identifier: "Photos",
             label: "Photos",
-            role: "Application",
+            role: options.foregroundApp ? "Button" : "Application",
             path: [1],
             x: 11,
             y: 40,
@@ -371,9 +385,18 @@ export async function mockViewHierarchy(page: Page, sessionID: string) {
     const input = route.request().postDataJSON()
     captures.push(input)
     expect(route.request().method()).toBe("POST")
-    expect(input).toEqual({ udid, bundleId, sessionID })
+    const metadata = options.foregroundApp && input.includeTextures === false
+    expect(input).toEqual({ udid, bundleId, sessionID, ...(metadata && { includeTextures: false }) })
 
     if (!connection.available) return route.fulfill({ status: 503, json: { message: "App is disconnected" } })
+
+    if (metadata)
+      return route.fulfill({
+        json: {
+          ...scene,
+          nodes: scene.nodes.map((node) => ({ ...node, texture: { kind: "unavailable", reason: "Not requested" } })),
+        },
+      })
 
     return route.fulfill({ json: scene })
   })

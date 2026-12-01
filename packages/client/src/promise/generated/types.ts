@@ -5367,6 +5367,7 @@ export type ExperimentalIosSimulatorSystemOutput = { text?: string; path?: strin
 export type ExperimentalIosSimulatorViewSceneInput = {
   readonly udid: string
   readonly bundleId: string
+  readonly includeTextures?: boolean | undefined
   readonly sessionID: string
 }
 

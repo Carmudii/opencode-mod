@@ -729,7 +729,7 @@ export const captureComponent = Effect.fn(function* (
 export const viewScene = Effect.fn(function* (
   directory: string,
   input: typeof IosSimulator.ViewSceneInput.Type,
-  includeTextures = true,
+  includeTextures = input.includeTextures ?? true,
 ) {
   const udid = yield* selectDevice(input.udid)
   return yield* Effect.tryPromise({

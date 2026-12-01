@@ -1,5 +1,6 @@
 export * as IosSimulator from "./ios-simulator.js"
 import { Schema } from "effect"
+import { optional } from "./schema.js"
 
 export const HierarchyKind = Schema.Literals(["accessibility", "full"])
 
@@ -81,8 +82,14 @@ const nativeIdentity = {
   runtimeSessionId: identityString,
   buildId: identityString,
 }
-export const ViewSceneInput = Schema.Struct({ udid: Schema.NonEmptyString, bundleId })
-export const ViewLayerInput = Schema.Struct({ ...ViewSceneInput.fields, ...nativeIdentity })
+const sceneTarget = { udid: Schema.NonEmptyString, bundleId }
+export const ViewSceneInput = Schema.Struct({
+  ...sceneTarget,
+  includeTextures: optional(
+    Schema.Boolean.annotate({ description: "Include isolated layer images. Defaults to true." }),
+  ),
+})
+export const ViewLayerInput = Schema.Struct({ ...sceneTarget, ...nativeIdentity })
 export const SourceMapInput = Schema.Struct({
   peerIdentifier: Schema.optionalKey(componentIdentifier),
   capture: Schema.optionalKey(Schema.Literal("fresh")),

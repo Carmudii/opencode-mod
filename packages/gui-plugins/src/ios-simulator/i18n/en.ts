@@ -13,6 +13,8 @@ export default {
   liveTreeUpdating: "Updating live hierarchy…",
   liveTreeUnavailable: "Live hierarchy unavailable. Capture the screen to inspect it.",
   watchProperties: "Select an element in the live hierarchy.",
+  uikitHierarchy: "UIKit view hierarchy",
+  axHierarchy: "Accessibility hierarchy",
   nativeLayers: "UIKit view layers",
   axLayers: "Accessibility bounds",
   capturingLayers: "Capturing app layers…",

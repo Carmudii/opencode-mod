@@ -1962,7 +1962,12 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/ios-simulator/view-scene`,
-              body: { udid: input["udid"], bundleId: input["bundleId"], sessionID: input["sessionID"] },
+              body: {
+                udid: input["udid"],
+                bundleId: input["bundleId"],
+                includeTextures: input["includeTextures"],
+                sessionID: input["sessionID"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 503],
               empty: false,

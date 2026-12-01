@@ -15873,6 +15873,10 @@
                     "type": "string",
                     "maxLength": 255
                   },
+                  "includeTextures": {
+                    "type": "boolean",
+                    "description": "Include isolated layer images. Defaults to true."
+                  },
                   "sessionID": {
                     "$ref": "#/components/schemas/Session.ID"
                   }
