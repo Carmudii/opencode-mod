@@ -1036,11 +1036,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         }}
                         onRegion={(el, trigger) => {
                           const shot = f()
-                          resume.selection = undefined
-                          setLayout(undefined)
+                          clearSelection()
                           select({ capture: shot, element: el })
-                          draw(false)
-                          setAttached(false)
                           freeze(shot)
                           const box = trigger.getBoundingClientRect()
                           setAnchor({
