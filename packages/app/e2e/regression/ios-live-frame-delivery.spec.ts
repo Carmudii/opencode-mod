@@ -252,10 +252,17 @@ for (const samePixels of [false, true]) {
   })
 }
 
-test("an unverified tap on a moved target keeps live pixels streaming through calibration", async ({ page }, info) => {
+test("an unavailable native touch checks the legacy target while live frames keep arriving", async ({ page }, info) => {
   await page.clock.install()
   const confirm = Promise.withResolvers<void>()
-  const phone = await openInteractScreen(page, { recentNative: true, movedButton: true, confirm: confirm.promise })
+
+  const phone = await openInteractScreen(page, {
+    recentNative: true,
+    movedButton: true,
+    confirm: confirm.promise,
+    onPointer: async () => ({ status: "unavailable" }),
+  })
+
   const draft = "Boarding notes"
 
   try {
@@ -285,13 +292,13 @@ test("an unverified tap on a moved target keeps live pixels streaming through ca
     await page.keyboard.press("Enter")
     phone.advance()
     await expect(phone.image).toHaveAttribute("src", phone.departing)
-    expect(phone.pointers).toEqual([])
+    expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down"])
     confirm.resolve()
     await expect(phone.panel.getByRole("alert")).toContainText("changed")
     await expect(phone.image).toHaveAttribute("src", phone.departing)
     await page.keyboard.type(" after rejection")
     await page.keyboard.press("Enter")
-    expect(phone.pointers).toEqual([])
+    expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down"])
     expect(phone.actions).toEqual([])
     await expect(phone.editor).toHaveText(draft)
     expect(phone.prompts).toEqual([])

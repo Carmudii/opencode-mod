@@ -1,4 +1,5 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { Predicate } from "effect"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
@@ -26,6 +27,12 @@ export default function Controls(
   const live = liveFrame(props)
   const decoded = new WeakMap<Picture, Promise<HTMLImageElement>>()
 
+  const pointerMeasuredAt = createMemo(() => {
+    const frame = live.measured()
+
+    if (frame?.pointer && frame.pointerGeometry) return performance.now()
+  })
+
   const decode = (frame: Picture) => {
     const cached = decoded.get(frame)
 
@@ -42,6 +49,7 @@ export default function Controls(
     if (
       live.ready() &&
       live.measured() &&
+      pointerMeasuredAt() === undefined &&
       !live.recent() &&
       !live.referenceFor(geometry()?.frame) &&
       !live.recentReference()
@@ -307,6 +315,7 @@ export default function Controls(
       const signal = controller.signal
       const queue: { input: Input; delivery: AbortSignal }[] = []
       let windowInput = new AbortController()
+      let recheckPointer = false
 
       function leaveWindow() {
         windowInput.abort()
@@ -326,11 +335,41 @@ export default function Controls(
         setPending(0)
       })
 
-      async function verifyTouch(target: NonNullable<Evidence["size"]>, targets: Point[], signal: AbortSignal) {
+      async function verifyTouch(
+        target: NonNullable<Evidence["size"]>,
+        targets: Point[],
+        signal: AbortSignal,
+        native: boolean,
+      ) {
         const sameGeometry = (other: { width?: number; height?: number; pointerGeometry?: string }) =>
           other.width === target.width &&
           other.height === target.height &&
           (!target.pointerGeometry || target.pointerGeometry === other.pointerGeometry)
+
+        if (native) {
+          const current = () => {
+            const display = geometry()
+
+            return pointerMeasuredAt() !== undefined && !!target.pointerGeometry && !!display && sameGeometry(display)
+          }
+
+          const measuredAt = pointerMeasuredAt()
+
+          if (measuredAt === undefined || !current()) return
+
+          // The host checks orientation and scale on every HID phase. Refresh a quiet
+          // display before its 10s geometry lease expires, using local elapsed time.
+          if (
+            recheckPointer ||
+            (performance.now() - measuredAt >= 8_000 && !live.referenceFor(live.photo()) && !live.recentReference())
+          ) {
+            signal.throwIfAborted()
+            await live.confirm()
+            recheckPointer = false
+          }
+
+          return current
+        }
 
         const matches = (a: Picture, b: Picture) =>
           a === b ||
@@ -386,6 +425,7 @@ export default function Controls(
         }
 
         const displayed = geometry()
+
         const proof =
           displayed && sameGeometry(displayed) && (live.referenceFor(displayed.frame) ?? live.recentReference())
 
@@ -435,15 +475,18 @@ export default function Controls(
             continue
           }
 
+          let attemptedPointer = false
+
           try {
             if (input.size) {
-              const valid = await verifyTouch(input.size, input.targets ?? [], deliverySignal)
+              const native = "stream" in input
+              const valid = await verifyTouch(input.size, input.targets ?? [], deliverySignal, native)
 
               deliverySignal.throwIfAborted()
 
               if (!valid?.()) {
                 input.field?.abort()
-                setError("The simulator screen changed. Repeat the gesture on the current frame.")
+                setError(ctx.t(native ? "gestureUnavailable" : "gestureChanged"))
                 queue.shift()
                 setPending(queue.length)
                 continue
@@ -453,6 +496,8 @@ export default function Controls(
             if (signal.aborted) return
 
             if ("stream" in input) {
+              attemptedPointer = true
+
               const supported = await input.stream.run(
                 (packet, signal) => key.api.pointer(packet, { signal }),
                 deliverySignal,
@@ -482,7 +527,27 @@ export default function Controls(
 
             input.field?.abort()
 
-            if (!deliverySignal.aborted) setError(String(cause))
+            if (!deliverySignal.aborted) {
+              if (attemptedPointer) {
+                recheckPointer = true
+                // Refresh the geometry for the next user press. A lost reply can
+                // follow real input, so the failed contact is never sent again.
+                void live.confirm().then(
+                  () => {
+                    recheckPointer = false
+                  },
+                  () => {},
+                )
+              }
+
+              const detail =
+                Predicate.hasProperty(cause, "data") &&
+                Predicate.hasProperty(cause.data, "message") &&
+                Predicate.isString(cause.data.message) &&
+                cause.data.message
+
+              setError(detail || (cause instanceof Error && cause.message) || ctx.t("inputFailed"))
+            }
           }
 
           queue.shift()
@@ -713,7 +778,9 @@ export default function Controls(
             )}
           </For>
           <Show when={error()}>
-            <p role="alert">{error()}</p>
+            <p role="alert" class="text-12-regular text-text-weak break-words">
+              {error()}
+            </p>
           </Show>
         </div>
       </Show>

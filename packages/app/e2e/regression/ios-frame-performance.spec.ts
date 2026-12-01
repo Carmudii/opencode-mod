@@ -826,8 +826,8 @@ test("a held simulator drag moves before release, coalesces pending motion, and 
   expect(actions).toHaveLength(1)
 })
 
-test("one press reaches the stationary simulator button while its surroundings animate", async ({ page }) => {
-  const phone = await openInteractScreen(page)
+test("a native drag follows screen coordinates when the button moves between frames", async ({ page }) => {
+  const phone = await openInteractScreen(page, { movedButton: true })
 
   try {
     await phone.play()
@@ -836,6 +836,8 @@ test("one press reaches the stationary simulator button while its surroundings a
 
     try {
       await expect.poll(() => phone.pointers[0]?.phase).toBe("down")
+      phone.advance()
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
       await page.mouse.move(phone.target.x + 4, phone.target.y + 3)
       await expect.poll(() => phone.pointers.some((p) => p.phase === "move")).toBe(true)
     } finally {
@@ -868,7 +870,7 @@ test("a stationary field with faint placeholder text accepts typing while the ch
     await expect
       .poll(() => phone.actions.map((action) => (action.type === "inputText" ? action.text : action.type)).join(""))
       .toBe("Gate 8")
-    expect(phone.calibrations).toBeGreaterThan(1)
+    expect(phone.calibrations).toBe(1)
     expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down", "up"])
     expect(Math.abs(phone.pointers[0].x - 100)).toBeLessThanOrEqual(2)
     expect(Math.abs(phone.pointers[0].y - 145)).toBeLessThanOrEqual(2)
@@ -880,10 +882,10 @@ test("a stationary field with faint placeholder text accepts typing while the ch
   }
 })
 
-test("a recent native frame confirms the same button while a new still is held", async ({ page }) => {
+test("a native tap reaches the displayed coordinates while a new still is held", async ({ page }) => {
   await page.clock.install()
   const still = Promise.withResolvers<void>()
-  const phone = await openInteractScreen(page, { recentNative: true, confirm: still.promise })
+  const phone = await openInteractScreen(page, { recentNative: true, movedButton: true, confirm: still.promise })
 
   try {
     // Age the initial still before releasing the certified and then unreferenced sender frames.
@@ -900,6 +902,68 @@ test("a recent native frame confirms the same button while a new still is held",
     expect(phone.actions).toEqual([])
   } finally {
     still.resolve()
+    phone.close()
+  }
+})
+
+test("a rejected native press shows one alert and discards its typing until the next accepted press", async ({
+  page,
+}) => {
+  const verdict = Promise.withResolvers<void>()
+  let reject = true
+
+  const phone = await openInteractScreen(page, {
+    onPointer: async (packet) => {
+      if (packet.phase === "down" && reject) {
+        reject = false
+        await verdict.promise
+
+        return { status: "rejected" }
+      }
+
+      return { status: "accepted" }
+    },
+  })
+
+  const draft = "Unsent boarding notes"
+  const alert = phone.panel.getByRole("alert")
+
+  try {
+    await phone.play()
+    await phone.editor.fill(draft)
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await expect.poll(() => phone.pointers[0]?.phase).toBe("down")
+    await page.keyboard.type("queued")
+    await page.keyboard.press("Enter")
+    verdict.resolve()
+    await expect(alert).toHaveCount(1)
+    await expect(alert).toContainText(/touch|gesture|frame/i)
+    await expect(alert).not.toContainText(/\[object Object\]|^\w*Error:/)
+    await page.keyboard.type("discard")
+    await page.keyboard.press("Enter")
+    await expect(phone.editor).toHaveText(draft)
+    expect(phone.actions).toEqual([])
+    expect(phone.prompts).toEqual([])
+
+    await phone.screen.click()
+    await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
+    await expect(alert).toHaveCount(0)
+    await page.keyboard.type("x")
+    await page.keyboard.press("Enter")
+    await expect
+      .poll(() => phone.actions)
+      .toEqual([
+        { type: "inputText", text: "x" },
+        { type: "key", key: "Enter" },
+      ])
+    const touches = phone.pointers.filter((packet) => packet.phase === "down" || packet.phase === "up")
+    expect(touches.map((packet) => packet.phase)).toEqual(["down", "down", "up"])
+    expect(touches[1].gesture).toBe(touches[2].gesture)
+    expect(touches[0].gesture).not.toBe(touches[1].gesture)
+    await expect(phone.editor).toHaveText(draft)
+    expect(phone.prompts).toEqual([])
+  } finally {
+    verdict.resolve()
     phone.close()
   }
 })

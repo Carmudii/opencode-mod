@@ -429,6 +429,7 @@ export async function openInteractScreen(
     pointer?: boolean
     confirm?: Promise<void>
     onAction?: (action: typeof IosSimulator.Action.Type) => Promise<void>
+    onPointer?: (packet: IosSimulatorPointer.Input) => Promise<IosSimulatorPointer.Output>
   } = {},
 ) {
   const udid = "4400aaaa-2222-4333-8444-555555555555"
@@ -585,12 +586,12 @@ export async function openInteractScreen(
       },
     })
   })
-  await page.route("**/ios-simulator/pointer", (r) => {
+  await page.route("**/ios-simulator/pointer", async (r) => {
     const packet = Schema.decodeUnknownSync(IosSimulatorPointer.Input)(r.request().postDataJSON())
     expect(packet.udid).toBe(udid)
     pointers.push(packet)
 
-    return r.fulfill({ json: { status: "accepted" } })
+    return r.fulfill({ json: (await options.onPointer?.(packet)) ?? { status: "accepted" } })
   })
   await page.route("**/ios-simulator/action", async (r) => {
     const packet = Schema.decodeUnknownSync(IosSimulator.ActionInput)(r.request().postDataJSON())
