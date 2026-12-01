@@ -3,6 +3,7 @@
 #import <dlfcn.h>
 #import <poll.h>
 #import <signal.h>
+#import <xpc/xpc.h>
 
 @protocol DeviceAPI <NSObject>
 + (id)sharedServiceContextForDeveloperDir:(NSString *)directory error:(NSError **)error;
@@ -11,6 +12,8 @@
 - (NSUInteger)state;
 - (id)runtime;
 - (NSString *)identifier;
+- (NSString *)versionString;
+- (mach_port_t)lookup:(NSString *)name error:(NSError **)error;
 - (id)io;
 - (NSArray *)ioPorts;
 - (id)descriptor;
@@ -30,6 +33,52 @@ static MakeTouch makeTouch;
 typedef void *(*MakeKey)(uint32_t, uint32_t);
 static MakeKey makeKey;
 
+static const char *const digitizerService = "com.apple.coredevice.feature.remote.hid.digitizer";
+typedef xpc_object_t (*KeyboardEndpoint)(mach_port_t, uint64_t, uint64_t) NS_RETURNS_RETAINED;
+typedef void (*EnableSimulatorXPC)(xpc_connection_t);
+
+static xpc_connection_t openKeyboard(id<DeviceAPI> device) {
+    KeyboardEndpoint endpoint = (KeyboardEndpoint)dlsym(RTLD_DEFAULT, "xpc_endpoint_create_mach_port_4sim");
+    EnableSimulatorXPC enable = (EnableSimulatorXPC)dlsym(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim");
+    if (!endpoint || !enable || ![device respondsToSelector:@selector(lookup:error:)]) return nil;
+    NSError *error = nil;
+    mach_port_t port = [device lookup:@(digitizerService) error:&error];
+    if (port == MACH_PORT_NULL) return nil;
+    // The simulator endpoint takes ownership of the looked-up send right.
+    xpc_object_t peer = endpoint(port, 0, 0);
+    if (!peer) return nil;
+    xpc_connection_t connection = xpc_connection_create_from_endpoint(peer);
+    if (!connection) return nil;
+    enable(connection);
+    xpc_connection_set_event_handler(connection, ^(xpc_object_t event) { (void)event; });
+    xpc_connection_resume(connection);
+    return connection;
+}
+
+static xpc_object_t keyboardPacket(uint64_t usage, uint64_t state, bool barrier) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usageCode", usage);
+    xpc_dictionary_set_uint64(payload, "state", state);
+    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(message, "messageType", "IndigoKeyboardButtonEvent");
+    xpc_dictionary_set_string(message, "featureIdentifier", digitizerService);
+    xpc_dictionary_set_bool(message, "isBarrier", barrier);
+    xpc_dictionary_set_value(message, "payload", payload);
+    return message;
+}
+
+static BOOL keyboardBarrier(xpc_connection_t connection, int64_t timeout) {
+    // Usage zero is the HID no-event value. The guest daemon must answer the barrier.
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL ok = NO;
+    xpc_connection_send_message_with_reply(connection, keyboardPacket(0, 2, true),
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t reply) {
+            ok = xpc_get_type(reply) == XPC_TYPE_DICTIONARY;
+            dispatch_semaphore_signal(done);
+        });
+    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, timeout)) == 0 && ok;
+}
+
 static double now(void) {
     return NSProcessInfo.processInfo.systemUptime;
 }
@@ -37,6 +86,9 @@ static double now(void) {
 @interface Finger : NSObject
 @property(nonatomic, strong) id<DeviceAPI> client;
 @property(nonatomic, strong) id<DeviceAPI> screen;
+@property(nonatomic, strong) id<DeviceAPI> device;
+@property(nonatomic) BOOL modernKeys;
+@property(nonatomic, strong) xpc_connection_t keyboard;
 @property(nonatomic, copy) NSString *gesture;
 @property(nonatomic, copy) NSString *geometry;
 @property(nonatomic, strong) NSMutableArray<NSString *> *finished;
@@ -67,13 +119,43 @@ static double now(void) {
     return [self sendMessage:makeTouch(&point, NULL, 0x32, event, CGSizeMake(1, 1), 0)];
 }
 
-- (NSString *)key:(NSString *)name {
+- (void)closeKeyboard {
+    if (self.keyboard) xpc_connection_cancel(self.keyboard);
+    self.keyboard = nil;
+}
+
+- (BOOL)prepareKeyboard {
+    BOOL opened = self.keyboard == nil;
+    if (opened) self.keyboard = openKeyboard(self.device);
+    if (!self.keyboard) return NO;
+    if (!keyboardBarrier(self.keyboard, 4 * NSEC_PER_SEC)) {
+        [self closeKeyboard];
+        return NO;
+    }
+    // A freshly launched dtuhidd opens its guest HID device after activating the channel.
+    if (opened) [NSThread sleepForTimeInterval:0.2];
+    return YES;
+}
+
+- (NSString *)key:(NSString *)name prepare:(BOOL)prepare {
     // Keyboard/keypad page usages. Prepare both packets before the first write.
     NSDictionary *usages = @{@"Enter": @0x28, @"Backspace": @0x2a, @"Delete": @0x4c,
         @"ArrowRight": @0x4f, @"ArrowLeft": @0x50, @"ArrowDown": @0x51, @"ArrowUp": @0x52};
     NSNumber *usage = usages[name];
-    if (!usage || !makeKey) return @"unavailable";
+    if (!usage) return @"unavailable";
     if (self.gesture) return @"rejected";
+    if (self.modernKeys) {
+        if (prepare) return [self prepareKeyboard] ? @"accepted" : @"unavailable";
+        if (!self.keyboard) return @"unavailable";
+        xpc_object_t down = keyboardPacket(usage.unsignedLongLongValue, 1, false);
+        xpc_object_t up = keyboardPacket(usage.unsignedLongLongValue, 2, false);
+        xpc_connection_send_message(self.keyboard, down);
+        xpc_connection_send_message(self.keyboard, up);
+        // Once DOWN is handed to XPC, an unconfirmed reply must never trigger a fallback.
+        return keyboardBarrier(self.keyboard, 2 * NSEC_PER_SEC) ? @"accepted" : nil;
+    }
+    if (!makeKey) return @"unavailable";
+    if (prepare) return @"accepted";
     void *down = makeKey(usage.unsignedIntValue, 1), *up = makeKey(usage.unsignedIntValue, 2);
     if (!down || !up) {
         free(down);
@@ -122,7 +204,8 @@ static double now(void) {
     BOOL down = [phase isEqual:@"down"], move = [phase isEqual:@"move"], up = [phase isEqual:@"up"];
     NSInteger sequence = [op[@"sequence"] integerValue];
     if (self.gesture && now() >= self.expires && ![self releaseContact]) return nil;
-    if ([phase isEqual:@"key"]) return [self key:op[@"key"]];
+    if ([phase isEqual:@"prepareKey"] || [phase isEqual:@"key"])
+        return [self key:op[@"key"] prepare:[phase isEqual:@"prepareKey"]];
     if (down) {
         if (self.gesture || sequence != 0 || [self.finished containsObject:gesture]) return @"rejected";
     } else {
@@ -184,6 +267,7 @@ static int serve(Finger *finger, NSUUID *udid) {
         }
     } @finally {
         [finger releaseContact];
+        [finger closeKeyboard];
     }
     return 0;
 }
@@ -216,6 +300,15 @@ int main(int argc, const char **argv) {
             id<DeviceAPI> device = [set devicesByUDID][udid];
             if (!device || device.state != 3 || ![[[device runtime] identifier] hasPrefix:@"com.apple.CoreSimulator.SimRuntime.iOS-"]) return 1;
             Finger *finger = [Finger new];
+            finger.device = device;
+            // Older guests use the legacy HID keyboard. Newer toolchains ship the guest
+            // digitizer service, which delivers USB key usages with the software keyboard open.
+            id<DeviceAPI> runtime = device.runtime;
+            NSBundle *core = [NSBundle bundleForClass:context];
+            NSString *daemon = [core pathForResource:@"com.apple.coredevice.dtuhidd" ofType:@"plist"
+                                         inDirectory:@"Platforms/iphoneos/Library/LaunchDaemons"];
+            NSInteger major = runtime.versionString.integerValue;
+            finger.modernKeys = major >= 27 || (major == 26 && daemon != nil);
             for (id<DeviceAPI> port in [[device io] ioPorts]) {
                 id<DeviceAPI> descriptor = [port descriptor];
                 if (![descriptor respondsToSelector:@selector(screenProperties)]) continue;

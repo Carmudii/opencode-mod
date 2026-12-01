@@ -118,3 +118,36 @@ test.skipIf(!device || !log)(
   },
   15000,
 )
+
+// The disposable UIKit recorder writes its focused field's text and caret atomically.
+const keyDevice = process.env.IOS_SIMULATOR_KEY_TEST_UDID
+const keyState = process.env.IOS_SIMULATOR_KEY_TEST_STATE
+test.skipIf(!keyDevice || !keyState)(
+  "forward Delete removes the character after the caret and Backspace removes the one before it",
+  async () => {
+    const state = async () =>
+      JSON.parse(await readFile(keyState!, "utf8")) as { first: string; field: string; fieldCaret: number }
+    const signal = new AbortController().signal
+    try {
+      expect(await state()).toMatchObject({ first: "field", field: "ABCD", fieldCaret: 2 })
+      for (const [key, field, fieldCaret] of [
+        ["Delete", "ABD", 2],
+        ["Backspace", "AD", 1],
+        ["ArrowLeft", "AD", 0],
+        ["ArrowRight", "AD", 1],
+      ] as const) {
+        expect(await nativeHardwareKey(keyDevice!, key, signal)).toBe(true)
+        const deadline = performance.now() + 3000
+        let actual = await state()
+        while ((actual.field !== field || actual.fieldCaret !== fieldCaret) && performance.now() < deadline) {
+          await Bun.sleep(15)
+          actual = await state()
+        }
+        expect(actual).toMatchObject({ first: "field", field, fieldCaret })
+      }
+    } finally {
+      await invalidateNativePointer(keyDevice!)
+    }
+  },
+  20000,
+)

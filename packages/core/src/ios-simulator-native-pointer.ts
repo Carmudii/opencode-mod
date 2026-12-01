@@ -133,10 +133,10 @@ class PointerProcess {
     return this.closed
   }
 
-  async exchange(packet: object): Promise<IosSimulatorPointer.Output> {
+  async exchange(packet: object, timeout = 3000): Promise<IosSimulatorPointer.Output> {
     if (this.stopping) throw new Error("Native simulator pointer is stopping")
     this.child.stdin.write(JSON.stringify(packet) + "\n")
-    const reply = await this.read(3000)
+    const reply = await this.read(timeout)
     if (reply === "accepted" || reply === "rejected" || reply === "unavailable") return { status: reply }
     this.stop()
     throw new Error("Unexpected native simulator pointer response")
@@ -160,6 +160,11 @@ class PointerProcess {
     if (this.pending >= 16) throw new Error("Simulator input queue is full")
     return this.enqueue(async () => {
       signal.throwIfAborted()
+      // The guest keyboard can take time to start. No key is dispatched during preparation.
+      const ready = await this.exchange({ phase: "prepareKey", key }, 6000)
+      signal.throwIfAborted()
+      if (ready.status === "rejected") throw new Error("Release the simulator contact before sending a key")
+      if (ready.status === "unavailable") return false
       const reply = await this.exchange({ phase: "key", key })
       signal.throwIfAborted()
       if (reply.status === "rejected") throw new Error("Release the simulator contact before sending a key")
