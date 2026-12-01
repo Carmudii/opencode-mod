@@ -4,8 +4,9 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode, type SessionMessageInfo } from "@opencode/client"
+import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
 import { Session } from "@opencode/schema/session"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ContentHeaders } from "../src/content-headers"
@@ -59,19 +60,22 @@ const assistant: SessionMessageInfo = {
   time: { created: 110, completed: 120 },
 }
 
-const serve = (database: string, mediaBlob: boolean) =>
-  ServerFetch.make({
-    app: { version: "test" },
-    database: { path: database },
-    // Its own global config directory, so the developer's global config can't add remote MCP servers.
-    config: {
-      directory: path.dirname(database),
-      project: false,
-      content: JSON.stringify(mediaBlob ? { experimental: { media_blob: true } } : {}),
+const serve = (database: string, mediaBlob: boolean, boot?: ServerFetch.BootOptions) =>
+  ServerFetch.make(
+    {
+      app: { version: "test" },
+      database: { path: database },
+      // Its own global config directory, so the developer's global config can't add remote MCP servers.
+      config: {
+        directory: path.dirname(database),
+        project: false,
+        content: JSON.stringify({ experimental: { media_blob: mediaBlob } }),
+      },
+      models: { fetch: false },
+      fs: { filewatcher: false },
     },
-    models: { fetch: false },
-    fs: { filewatcher: false },
-  })
+    boot,
+  )
 
 const client = (handler: (request: Request) => Promise<Response>, capabilities?: string) =>
   OpenCode.make({
@@ -84,6 +88,133 @@ const client = (handler: (request: Request) => Promise<Response>, capabilities?:
 
 const media = (base64: string) => `media:${hash(base64)}`
 const route = (base64: string) => `http://opencode.local/api/experimental/media/${hash(base64)}`
+
+it.live("reads stored conversations while their project is starting", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-media-history-")).path
+    const database = path.join(dir, "opencode.db")
+    const location = { directory: dir }
+    const textID = Session.ID.create()
+    const mediaID = Session.ID.create()
+    const question: SessionMessageInfo = {
+      id: "msg_question",
+      type: "user",
+      text: "Where is the book?",
+      time: { created: 1 },
+    }
+    const answer: SessionMessageInfo = {
+      ...assistant,
+      id: "msg_answer",
+      content: [{ type: "text", text: "On the shelf." }],
+    }
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const api = client(yield* serve(database, true))
+        yield* Effect.promise(async () => {
+          const template = await api.session.create({ location })
+          await api.experimental.session.import({
+            info: { ...template, id: textID },
+            location,
+            messages: [question, answer],
+          })
+          await api.experimental.session.import({ info: { ...template, id: mediaID }, location, messages: [user] })
+          await api.session.prompt({ sessionID: textID, text: "Queued text", resume: false })
+          await api.session.prompt({
+            sessionID: mediaID,
+            text: "Queued image",
+            files: [{ uri: media(png), name: "again.png" }],
+            resume: false,
+          })
+          // Keep the stored bytes and message, but remove the readme's only ownership record.
+          using db = new Sqlite(database)
+          const detached = db.run("DELETE FROM blob_ref WHERE session_id = ? AND message_id = ? AND hash = ?", [
+            mediaID,
+            user.id,
+            hash(text),
+          ])
+          expect(detached.changes).toBe(1)
+        })
+      }),
+    )
+
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const handler = yield* serve(database, true, {
+      overrides: [
+        LocationWatcher.node.replace(
+          LocationWatcher.node.mapLayer((layer) =>
+            layer.pipe(
+              Layer.tap(() =>
+                Effect.promise(() => {
+                  entered.resolve()
+                  return release.promise
+                }),
+              ),
+            ),
+          ),
+        ),
+      ],
+    })
+    const api = client(handler, "experimental-media-uri")
+    const read = (sessionID: string, messageID: string) => {
+      const options = { signal: AbortSignal.timeout(5_000) }
+      return Promise.all([
+        api.message.list({ sessionID, order: "desc", limit: 20 }, options),
+        api.session.message.get({ sessionID, messageID }, options),
+        api.session.inbox.list({ sessionID }, options),
+      ])
+    }
+    yield* Effect.promise(async () => {
+      try {
+        const cold = read(textID, question.id)
+        expect(await Promise.race([cold.then(() => "history"), entered.promise.then(() => "project")])).toBe("history")
+        const [page, single, inbox] = await cold
+        expect(page.data).toEqual([answer, question])
+        expect(single).toEqual(question)
+        expect(inbox).toMatchObject([{ payload: { text: "Queued text" } }])
+
+        const abort = new AbortController()
+        const cancelled = api.session.message.get({ sessionID: mediaID, messageID: user.id }, { signal: abort.signal })
+        await entered.promise
+        const boot = api.location.get({ location })
+        const parallel = read(mediaID, user.id)
+        abort.abort()
+        await expect(cancelled).rejects.toThrow()
+        const [files, image, queued] = await parallel
+        const unavailable = Buffer.from("[media unavailable: readme.txt (text/plain)]").toString("base64")
+        const inline = {
+          ...user,
+          files: user.files?.map((file) => (file.name === "readme.txt" ? { ...file, data: unavailable } : file)),
+        }
+        expect(files.data).toEqual([inline])
+        expect(image).toEqual(inline)
+        expect(queued).toMatchObject([{ payload: { files: [{ data: png, name: "again.png" }] } }])
+        expect(await client(handler).session.message.get({ sessionID: mediaID, messageID: user.id })).toEqual(user)
+        const wrongOwner = await handler(
+          new Request(`http://opencode.local/api/session/${textID}/message/${user.id}`, {
+            headers: { "X-OpenCode-Capabilities": "experimental-media-uri" },
+          }),
+        )
+        expect(wrongOwner.status).toBe(404)
+        release.resolve()
+        await boot
+        const [ready, readyImage, readyInbox] = await read(mediaID, user.id)
+        const readyFiles = [{ uri: media(png) }, { data: unavailable }, { uri: media(svg) }, { uri: media(html) }]
+        expect(ready.data).toMatchObject([{ files: readyFiles }])
+        expect(readyImage).toMatchObject({ files: readyFiles })
+        expect(readyInbox).toMatchObject([{ payload: { files: [{ uri: media(png) }] } }])
+      } finally {
+        release.resolve()
+      }
+    })
+    const disabled = client(yield* serve(database, false), "experimental-media-uri")
+    const disabledMessage = yield* Effect.promise(() =>
+      disabled.session.message.get({ sessionID: mediaID, messageID: user.id }),
+    )
+    expect(disabledMessage).toEqual(user)
+  }),
+)
 
 it.live("serves stored media as refs only to clients that opt in while experimental.media_blob is on", () =>
   Effect.gen(function* () {

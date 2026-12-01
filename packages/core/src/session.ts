@@ -296,6 +296,11 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
+    // Inline bytes are available from the database while a cold workspace is still starting.
+    const allowReadRefs = (session: SessionSchema.Info) =>
+      Effect.suspend(() => SessionBlob.flagFor(instances, session)).pipe(
+        Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.undefined }),
+      )
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
@@ -464,14 +469,12 @@ const layer = Layer.effect(
       message: (input) => sessions.forSession(input.sessionID).message(input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID)
-        if (!(yield* mediaBlob(session))) return yield* store.messages(input)
-        return yield* store.messagesWithRefs(input)
+        return yield* store.messagesWithRefs(input, allowReadRefs(session))
       }),
       messageWithRefs: Effect.fn("Session.messageWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID).pipe(Effect.option)
         if (Option.isNone(session)) return undefined
-        if (!(yield* mediaBlob(session.value))) return yield* result.message(input)
-        const stored = yield* store.messageWithRefs(input.messageID)
+        const stored = yield* store.messageWithRefs(input.messageID, allowReadRefs(session.value))
         return stored?.sessionID === input.sessionID ? stored.message : undefined
       }),
       context: Effect.fn("Session.context")(function* (sessionID) {
@@ -492,8 +495,7 @@ const layer = Layer.effect(
       inbox: (sessionID) => sessions.forSession(sessionID).inbox(),
       inboxWithRefs: Effect.fn("Session.inboxWithRefs")(function* (sessionID) {
         const session = yield* result.get(sessionID)
-        if (!(yield* mediaBlob(session))) return yield* result.inbox(sessionID)
-        return yield* SessionInbox.listWithRefs(db, sessionID)
+        return yield* SessionInbox.listWithRefs(db, sessionID, allowReadRefs(session))
       }),
       cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),
       steerInbox: (input) => sessions.forSession(input.sessionID).steerInbox(input.inboxID),

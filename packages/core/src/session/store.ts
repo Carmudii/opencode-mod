@@ -8,6 +8,7 @@ import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema
 import { Database } from "../database/database.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
+import type { SessionBlob } from "./blob.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
@@ -70,10 +71,14 @@ export interface Interface {
     messageID: SessionMessage.ID,
   ) => Effect.Effect<{ readonly sessionID: Session.ID; readonly message: SessionMessage.Info } | undefined>
   /** {@link Interface.messages} for clients that fetch media themselves: files stored in `blob` stay `media:` refs. */
-  readonly messagesWithRefs: (input: MessagesInput) => Effect.Effect<SessionMessage.MediaInfo[], MessageDecodeError>
+  readonly messagesWithRefs: (
+    input: MessagesInput,
+    allowRefs?: SessionBlob.ReadFlag,
+  ) => Effect.Effect<SessionMessage.MediaInfo[], MessageDecodeError>
   /** {@link Interface.message} for clients that fetch media themselves. */
   readonly messageWithRefs: (
     messageID: SessionMessage.ID,
+    allowRefs?: SessionBlob.ReadFlag,
   ) => Effect.Effect<{ readonly sessionID: Session.ID; readonly message: SessionMessage.MediaInfo } | undefined>
   /**
    * Sessions holding an execution claim, including directly driven children.
@@ -198,8 +203,8 @@ const layer = Layer.effect(
           LiveToolMetadata.overlay(message),
         )
       }),
-      messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input) {
-        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map(
+      messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input, allowRefs) {
+        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input), allowRefs)).map(
           LiveToolMetadata.overlay,
         )
       }),
@@ -236,10 +241,10 @@ const layer = Layer.effect(
         const [message] = yield* SessionHistory.decodeMessageRows(db, [row]).pipe(Effect.orDie)
         return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
       }),
-      messageWithRefs: Effect.fn("SessionStore.messageWithRefs")(function* (messageID) {
+      messageWithRefs: Effect.fn("SessionStore.messageWithRefs")(function* (messageID, allowRefs) {
         const row = yield* messageRow(messageID)
         if (!row) return undefined
-        const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(Effect.orDie)
+        const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row], allowRefs).pipe(Effect.orDie)
         return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
       }),
       listSuspended: Effect.fn("SessionStore.listSuspended")(function* () {

@@ -173,8 +173,9 @@ export const loadMessageRow = Effect.fnUntraced(function* (
 export const decodeMessageRowsWithRefs = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+  allowRefs?: SessionBlob.ReadFlag,
 ) {
-  const kept = yield* SessionBlob.keepRefs(db, yield* withParts(db, rows))
+  const kept = yield* SessionBlob.keepRefs(db, yield* withParts(db, rows), allowRefs)
   return yield* Effect.forEach(
     kept.rows,
     (row) =>

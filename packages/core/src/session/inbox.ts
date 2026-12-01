@@ -461,8 +461,9 @@ export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseServic
 export const listWithRefs = Effect.fn("SessionInbox.listWithRefs")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
+  allowRefs?: SessionBlob.ReadFlag,
 ) {
-  const kept = yield* SessionBlob.keepInboxRefs(db, yield* listRows(db, sessionID))
+  const kept = yield* SessionBlob.keepInboxRefs(db, yield* listRows(db, sessionID), allowRefs)
   return kept.rows.map((row): MediaInfo => {
     if (row.type !== "user") return fromRow(row)
     const payload = decodeMediaUser(row.payload)

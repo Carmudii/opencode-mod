@@ -103,13 +103,21 @@ function rewriteInbox(row: InboxRow, file: (file: SessionStored.File) => Session
   return { ...row, payload: { ...payload, files: payload.files.map(file) } }
 }
 
-const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>) {
+const isReferenced = (db: DatabaseService) =>
+  exists(
+    db
+      .select({ one: sql`1` })
+      .from(BlobRefTable)
+      .where(eq(BlobRefTable.hash, BlobTable.hash)),
+  )
+
+const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>, condition?: SQL) {
   const blobs = new Map<string, string>()
   for (const batch of DatabaseBatch.batches([...hashes], 1)) {
     const found = yield* db
       .select({ hash: BlobTable.hash, data: BlobTable.data })
       .from(BlobTable)
-      .where(inArray(BlobTable.hash, batch))
+      .where(and(inArray(BlobTable.hash, batch), condition))
       .all()
       .pipe(Effect.orDie)
     for (const blob of found) blobs.set(blob.hash, view(blob.data).toString("base64"))
@@ -151,23 +159,55 @@ export interface Meta {
   readonly height: number | null
 }
 
+/** A history read can proceed before its workspace flag is known. */
+export type ReadFlag = Effect.Effect<boolean | undefined>
+
 /**
- * For clients that fetch media themselves: refs stay in `rows`, except those whose blob is gone or not referenced (the media route only serves referenced blobs), which become the
- * same unavailable placeholder {@link hydrate} gives. Returns the size and dimensions of every blob still named.
+ * Keeps readable refs when allowed and returns their size and dimensions. Missing media gets the same
+ * placeholder as {@link hydrate}. The location policy is needed only for rows carrying stored refs.
  */
-export const keepRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<MessageRow>) {
+export const keepRefs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  rows: ReadonlyArray<MessageRow>,
+  allowRefs?: ReadFlag,
+) {
   const hashes = new Set<string>()
   for (const row of rows) collect(row.data, hashes)
-  const meta = yield* loadMeta(db, hashes)
-  return { rows: rows.map((row) => rewriteMessage(row, keepFile(meta), keepToolItem(meta))), meta }
+  if (hashes.size === 0) return { rows, meta: new Map<string, Meta>() }
+  const { meta, file, item } = yield* mediaForRead(db, hashes, allowRefs)
+  return { rows: rows.map((row) => rewriteMessage(row, file, item)), meta }
 })
 
 /** {@link keepRefs} for inbox rows. */
-export const keepInboxRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<InboxRow>) {
+export const keepInboxRefs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  rows: ReadonlyArray<InboxRow>,
+  allowRefs?: ReadFlag,
+) {
   const hashes = new Set<string>()
   for (const row of rows) collect(row.payload, hashes)
+  if (hashes.size === 0) return { rows, meta: new Map<string, Meta>() }
+  const { meta, file } = yield* mediaForRead(db, hashes, allowRefs)
+  return { rows: rows.map((row) => rewriteInbox(row, file)), meta }
+})
+
+const mediaForRead = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  hashes: ReadonlySet<string>,
+  allowRefs?: ReadFlag,
+) {
+  const enabled = allowRefs ? yield* allowRefs : true
+  if (enabled !== true) {
+    // An unresolved flag may inline only bytes the media route could serve.
+    const blobs = yield* load(db, hashes, enabled === undefined ? isReferenced(db) : undefined)
+    return {
+      meta: new Map<string, Meta>(),
+      file: (file: SessionStored.File) => inlineFile(file, blobs),
+      item: (item: Tool.Content) => inlineToolItem(item, blobs),
+    }
+  }
   const meta = yield* loadMeta(db, hashes)
-  return { rows: rows.map((row) => rewriteInbox(row, keepFile(meta))), meta }
+  return { meta, file: keepFile(meta), item: keepToolItem(meta) }
 })
 
 const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<string>) {
@@ -176,17 +216,7 @@ const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: Reado
     const found = yield* db
       .select({ hash: BlobTable.hash, bytes: BlobTable.bytes, width: BlobTable.width, height: BlobTable.height })
       .from(BlobTable)
-      .where(
-        and(
-          inArray(BlobTable.hash, batch),
-          exists(
-            db
-              .select({ one: sql`1` })
-              .from(BlobRefTable)
-              .where(eq(BlobRefTable.hash, BlobTable.hash)),
-          ),
-        ),
-      )
+      .where(and(inArray(BlobTable.hash, batch), isReferenced(db)))
       .all()
       .pipe(Effect.orDie)
     for (const { hash, ...rest } of found) meta.set(hash, rest)
@@ -227,17 +257,7 @@ export const read = Effect.fnUntraced(function* (db: DatabaseService, hash: stri
   const blob = yield* db
     .select({ mime: BlobTable.mime, data: BlobTable.data })
     .from(BlobTable)
-    .where(
-      and(
-        eq(BlobTable.hash, hash),
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(BlobRefTable)
-            .where(eq(BlobRefTable.hash, BlobTable.hash)),
-        ),
-      ),
-    )
+    .where(and(eq(BlobTable.hash, hash), isReferenced(db)))
     .get()
     .pipe(Effect.orDie)
   return blob && { mime: blob.mime, data: view(blob.data) }
@@ -264,21 +284,22 @@ export const enabled = Effect.gen(function* () {
   return yield* flag.value.enabled("media_blob")
 })
 
-/**
- * {@link Flag.enabled} for `media_blob` as `session`'s location configures it, where its media is written. Off when
- * that location can't boot or load its config, which surfaces as defects too, so a broken location never fails the caller.
- */
-export const enabledFor = (instances: Instance.Interface, session: SessionSchema.Info): Effect.Effect<boolean> =>
+/** Reads the location's flag. A failed boot or config load leaves it unknown. */
+export const flagFor = (instances: Instance.Interface, session: SessionSchema.Info): ReadFlag =>
   Flag.enabled("media_blob").pipe(
     instances.provide(session),
     Effect.catchCause((cause) =>
       Cause.hasInterrupts(cause)
         ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
         : Effect.logWarning("could not resolve experimental.media_blob; keeping media inline", { cause }).pipe(
-            Effect.as(false),
+            Effect.as(undefined),
           ),
     ),
   )
+
+/** Media writes and forks use inline storage when the flag cannot be resolved. */
+export const enabledFor = (instances: Instance.Interface, session: SessionSchema.Info): Effect.Effect<boolean> =>
+  flagFor(instances, session).pipe(Effect.map((enabled) => enabled ?? false))
 
 /**
  * Whether a fork's projection stores the child's copied media as blobs. `Session.fork` sets it from the parent's
