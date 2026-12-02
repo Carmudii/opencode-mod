@@ -8,6 +8,8 @@ type Strip = { y: number; enter: boolean; left: Edge; right: Edge }
 
 type Bounds = { x1: number; y1: number; x2: number; y2: number }
 
+const screenContainer = /^(?:XCUIElementType|AX)?(?:Application|Window|Other|Group|LayoutArea|LayoutItem)$/
+
 const encloses = (a: Bounds, b: Bounds) => a.x1 <= b.x1 && a.y1 <= b.y1 && a.x2 >= b.x2 && a.y2 >= b.y2
 
 /** Parts of outer outside its contained foreground rectangle. */
@@ -54,6 +56,12 @@ export function screenRegions(rows: readonly ViewDebuggerRow[], width: number, h
     const y2 = Math.min(height, Math.max(...ys))
 
     if (x1 >= x2 || y1 >= y2) continue
+
+    // An AX window or layout wrapper can span the display while only its picker or sheet draws.
+    // Leave the unclaimed background on the reference plane and keep the wrapper as a wireframe.
+    if (x1 === 0 && y1 === 0 && x2 === width && y2 === height && screenContainer.test(row.accessibilityRole ?? "")) {
+      continue
+    }
 
     const box = { x1, y1, x2, y2, rank: i + 1 }
     const front = boxes.at(-1)

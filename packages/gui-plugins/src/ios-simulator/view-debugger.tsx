@@ -361,6 +361,24 @@ export default function ViewDebugger(props: Props) {
     const list = planes()
     const selected = cycle ? list.find((p) => p.index === props.selected && contains(p.quad, point)) : undefined
 
+    const regions = crops()?.regions
+    if (!cycle && regions && mode() !== "wire") {
+      // A transparent AX wrapper in front of a visible face must not steal its click.
+      for (let i = list.length - 1; i >= 0; i--) {
+        const plane = list[i]
+        const pieces = regions.get(plane.index)
+        if (!pieces?.length || !contains(plane.quad, point)) continue
+        const screen = unproject(project(), point, plane.z)
+        if (
+          screen &&
+          pieces.some(
+            (r) => screen.x >= r.x && screen.x < r.x + r.width && screen.y >= r.y && screen.y < r.y + r.height,
+          )
+        )
+          return plane
+      }
+    }
+
     return pickPlane(list, point, selected)
   }
 

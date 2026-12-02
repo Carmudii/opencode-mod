@@ -92,6 +92,7 @@ export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
       parent: visibleParent(el.path),
       depth: el.path && el.path.length - (layer ? 1 : 0),
       label: el.label || el.identifier || el.role,
+      accessibilityRole: layer ? undefined : el.role,
       frame: measured && { x: measured.x, y: measured.y, width: measured.width, height: measured.height },
       quad: layer && (layer.quad ?? []),
       hidden: layer && (layer.effectivelyHidden ?? (layer.hidden || layer.alpha === 0)),

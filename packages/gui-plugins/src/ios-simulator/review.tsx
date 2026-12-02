@@ -12,6 +12,7 @@ import { Button } from "@opencode/ui/button"
 import { Badge } from "@opencode/ui/badge"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { TextInput } from "@opencode/ui/text-input"
+import { LineComment, LineCommentMenu } from "@opencode/ui/line-comment"
 import { uuid } from "@opencode/util/uuid"
 import { FileSource } from "../file/contract"
 import { AnnotationEditor } from "./annotation"
@@ -224,6 +225,10 @@ export function ReviewTarget(
       renderPreview?: (selection: ReviewPreviewProps) => JSX.Element
       pending: readonly IosReview.Draft[]
       commentAt?: CommentAnchor
+      commentPreview?: string
+      commentPending?: boolean
+      commentError?: string
+      foregroundBundleId?: string
       onCommentClose?: () => void
       onCommentOpenChange?: (open: boolean) => void
       initialBundleId?: string
@@ -250,6 +255,12 @@ export function ReviewTarget(
   const [manual, lookup] = createSignal<{ bundleId: string; capture?: "fresh" }>()
 
   const query = () => {
+    if (
+      props.commentPending ||
+      props.commentError ||
+      (props.foregroundBundleId && bundle() !== props.foregroundBundleId)
+    )
+      return
     const view = native()
 
     if (view) return { bundleId: view.bundleId, ...IosReview.nativeSelector(view), capture: "fresh" as const }
@@ -559,7 +570,7 @@ export function ReviewTarget(
   const ambiguous = () => matches().length > 1 && !match()
 
   const add = (sendNow: boolean) => {
-    if (saving() || !note().trim()) return
+    if (saving() || props.commentPending || props.commentError || !note().trim()) return
 
     if (!props.screen.composer.quotable()) {
       fail(ctx.t("chatDraftUnavailable"))
@@ -700,7 +711,7 @@ export function ReviewTarget(
         screen: sdkScreen ?? { width: props.shot.width, height: props.shot.height },
         target: !view && !props.identifier && element?.role === "Region" && focus === "element" ? "region" : focus,
         ...(comparison && { peer: comparison }),
-        bundleId: view?.bundleId ?? (props.identifier ? bundle().trim() : ""),
+        bundleId: view?.bundleId ?? (props.identifier ? (props.foregroundBundleId ?? bundle().trim()) : ""),
         ...(spatial && { viewHierarchy: spatial }),
         ...(view
           ? {
@@ -728,7 +739,12 @@ export function ReviewTarget(
       } satisfies LocalReviewComment
 
       if (ctx.sessions.current()?.visit !== session.visit) return
-      const picture = !view && element ? thumbnail(props.shot, element) : Promise.resolve(opened?.texture)
+
+      const picture = props.commentPreview
+        ? Promise.resolve(props.commentPreview)
+        : !view && element
+          ? thumbnail(props.shot, element)
+          : Promise.resolve(opened?.texture)
       props.screen.composer.attach(reviewNote(ctx.id, record))
 
       if (sendNow) props.screen.composer.send(record.id)
@@ -906,7 +922,35 @@ export function ReviewTarget(
         modifiers={modifiers()}
         constraints={fieldTargets()}
         review={startComment}
-        comments={props.pending.filter((row) => sameElement(row)).map((row) => row.note)}
+        comments={
+          <For each={props.pending.filter((row) => sameElement(row))}>
+            {(row) => {
+              const edit = () => ctx.links.open({ origin: ctx.id, href: row.id, session: props.session })
+
+              return (
+                <LineComment
+                  comment={row.note}
+                  onOpen={edit}
+                  actions={
+                    <LineCommentMenu
+                      labels={{
+                        moreLabel: ctx.t("common.moreOptions"),
+                        editLabel: ctx.t("common.edit"),
+                        deleteLabel: ctx.t("common.delete"),
+                      }}
+                      onEdit={edit}
+                      onDelete={() => {
+                        const card = props.screen.composer.notes(ctx.id).find((item) => item.href === row.id)
+
+                        if (card) props.screen.composer.detach(card.commentID)
+                      }}
+                    />
+                  }
+                />
+              )
+            }}
+          </For>
+        }
         source={
           <>
             <For each={references()}>
@@ -934,8 +978,11 @@ export function ReviewTarget(
           <ReviewPopup
             at={point}
             selection={props.title + " · " + reviewTargetLabel(target())}
+            preview={props.commentPreview}
+            pending={props.commentPending}
+            blocked={!!props.commentPending || !!props.commentError}
             value={note()}
-            error={error()}
+            error={props.commentError || error()}
             saving={saving()}
             onInput={write}
             onSave={() => add(false)}
@@ -1099,8 +1146,8 @@ export function ReviewTarget(
                       value={goal() || "false"}
                       onChange={(e) => setGoal(e.currentTarget.value)}
                     >
-                      <option>false</option>
-                      <option>true</option>
+                      <option value="false">{ctx.t("valueNo")}</option>
+                      <option value="true">{ctx.t("valueYes")}</option>
                     </select>
                   }
                 >
@@ -1238,6 +1285,21 @@ function ReviewEvidence(props: PanelProps & { includes: (row: IosReview.Draft) =
   )
 }
 
+const statusLabel = {
+  DRAFT: "sentComment",
+  OPEN: "sentComment",
+  REOPENED: "sentComment",
+  IN_PROGRESS: "reviewInProgress",
+  FIX_PROPOSED: "reviewFixProposed",
+  BUILDING: "reviewBuilding",
+  VERIFYING: "reviewVerifying",
+  AWAITING_REVIEW: "reviewAwaiting",
+  RESOLVED: "reviewResolved",
+  FAILED: "reviewFailed",
+  OUTDATED: "reviewOutdated",
+  CANNOT_VERIFY: "reviewCannotVerify",
+} as const satisfies Record<IosReview.Comment["status"], string>
+
 function SentCommentEvidence(
   props: PanelProps & {
     record: () => IosReview.Comment
@@ -1252,6 +1314,9 @@ function SentCommentEvidence(
   const [busy, setBusy] = createSignal(false)
   const [error, fail] = createSignal("")
   const row = props.record
+
+  const displayValue = (value: string | number | boolean | undefined) =>
+    Predicate.isBoolean(value) ? ctx.t(value ? "valueYes" : "valueNo") : value
 
   const source = createMemo(
     () =>
@@ -1380,16 +1445,14 @@ function SentCommentEvidence(
         <Show when={row().peer}>{(p) => <>· {p().title || p().identifier} </>}</Show>· r{row().revision}
       </span>
       <Badge class="justify-self-start" variant="accent">
-        {["OPEN", "DRAFT", "REOPENED"].includes(row().status)
-          ? ctx.t("sentComment")
-          : row().status.replaceAll("_", " ")}
+        {ctx.t(statusLabel[row().status])}
       </Badge>
       <p class="whitespace-pre-wrap">{row().note}</p>
       <Show when={source()}>{(source) => <SourceRange {...props} suggestion source={source()} />}</Show>
       <Show when={row().expected}>
         {(expected) => (
           <p>
-            {ctx.t("expectedValue")}: {String(expected().value)}
+            {ctx.t("expectedValue")}: {displayValue(expected().value)}
             {expected().tolerance !== undefined && " ± " + expected().tolerance}
           </p>
         )}
@@ -1494,7 +1557,7 @@ function SentCommentEvidence(
             <strong>{verification().outcome}</strong> · {verification().reason}
             <Show when={verification().actual !== undefined}>
               <p>
-                {ctx.t("observed")}: {String(verification().actual)}
+                {ctx.t("observed")}: {displayValue(verification().actual)}
               </p>
             </Show>
             <time>{verification().capturedAt ?? verification().at}</time>

@@ -1,0 +1,108 @@
+.sim-inspection-overlay,
+.sim-measurements,
+.sim-measurements > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sim-inspection-overlay > .sim-hit,
+.sim-inspection-overlay [data-review-marker],
+.sim-inspection-overlay > .sim-region {
+  pointer-events: auto;
+}
+.sim-stage[data-pan="true"] .sim-inspection-overlay > .sim-hit,
+.sim-stage[data-pan="true"] .sim-inspection-overlay [data-review-marker] {
+  pointer-events: none;
+}
+.sim-inspection-overlay > .sim-layout-overlay {
+  z-index: 4;
+}
+.sim-measurements {
+  --measure-blue: var(--v2-blue-700, #1464c6);
+  --measure-pink: var(--v2-pink-700, #bd3675);
+  --measure-red: var(--v2-red-700, #c92f3b);
+  z-index: 3;
+  overflow: hidden;
+  color: white;
+  user-select: none;
+  font: 550 10px/14px var(--font-family-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+.sim-measurements > svg {
+  overflow: visible;
+}
+.sim-hatch-inset {
+  color: var(--measure-blue);
+}
+.sim-hatch-gap {
+  color: var(--measure-pink);
+}
+.sim-child-frames,
+.sim-peer-frame,
+.sim-measure-line {
+  fill: none;
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+.sim-child-frames {
+  stroke: var(--measure-blue);
+  stroke-opacity: 0.8;
+}
+.sim-peer-frame,
+.sim-measure-line {
+  stroke: var(--measure-red);
+}
+.sim-peer-frame,
+.sim-measure-parent {
+  stroke-dasharray: 3 2;
+}
+.sim-measure-parent {
+  stroke: var(--measure-blue);
+}
+.sim-measure-title,
+.sim-measure-value {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 3px;
+  white-space: nowrap;
+  box-shadow:
+    0 0 0 1px #ffffffb3,
+    0 1px 3px #0005;
+}
+.sim-measure-title {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 1px 4px;
+  max-width: calc(100% - 2px);
+  background: var(--measure-blue);
+}
+.sim-measure-title > span {
+  overflow: hidden;
+  max-width: 11ch;
+  text-overflow: ellipsis;
+}
+.sim-measure-title > b {
+  font: inherit;
+}
+.sim-measure-value {
+  text-align: center;
+  padding-inline: 3px;
+  background: var(--measure-red);
+}
+.sim-measure-value.sim-measure-inset {
+  background: var(--measure-blue);
+}
+.sim-measure-value.sim-measure-gap {
+  background: var(--measure-pink);
+}
+.sim-measure-touch-tool {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .sim-measure-touch-tool {
+    display: inline-flex;
+  }
+}

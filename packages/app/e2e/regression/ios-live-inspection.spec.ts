@@ -52,13 +52,13 @@ async function openStation(page: Page) {
   await mockReviewPhones(page)
   const reviews = await mockIosReview(page, sessionID)
 
-  const pictures = await page.evaluate((gates) => {
+  const pictures = await page.evaluate(async (gates) => {
     const canvas = document.createElement("canvas")
     canvas.width = 100
     canvas.height = 200
     const ctx = canvas.getContext("2d")!
 
-    return gates.map(({ label, color, frame }) => {
+    const rendered = gates.map(({ label, color, frame }) => {
       const badge = document.createElement("canvas")
       badge.width = frame.width
       badge.height = frame.height
@@ -74,6 +74,21 @@ async function openStation(page: Page) {
 
       return { png: canvas.toDataURL(), jpeg: canvas.toDataURL("image/jpeg"), badge: badge.toDataURL() }
     })
+
+    return Promise.all(
+      rendered.map(async (item, index) => {
+        const jpeg = new Image()
+        jpeg.src = item.jpeg
+        await jpeg.decode()
+        const { x, y, width, height } = gates[index].frame
+        const crop = document.createElement("canvas")
+        crop.width = width
+        crop.height = height
+        crop.getContext("2d")!.drawImage(jpeg, x, y, width, height, 0, 0, width, height)
+
+        return { ...item, liveBadge: crop.toDataURL() }
+      }),
+    )
   }, gates)
 
   const devices = { a: station(0), b: station(3) }
@@ -263,7 +278,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await page.clock.fastForward(10_000)
     const viewport = simulator.panel.getByRole("region", { name: "Simulator image viewport" })
     await expect(viewport.getByRole("region", { name: "Control simulator screen" })).toHaveCount(0)
-    await simulator.photo.click({ button: "right" })
+    await simulator.photo.click({ button: "right", position: { x: 2, y: 2 } })
     await expect(page.getByRole("dialog", { name: "Review comment" })).toHaveCount(0)
     expect(simulator.snapshots).toEqual(["a/full"])
     expect(simulator.prompts).toEqual([])
@@ -345,6 +360,177 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(saved).toHaveAttribute("src", simulator.pictures[1].badge)
     const png = (await saved.getAttribute("src"))!.split(",")[1]
     await writeFile(test.info().outputPath("captured-gate.png"), Buffer.from(png, "base64"))
+  } finally {
+    simulator.stop()
+  }
+})
+
+test("live inspection keeps measuring the moving screen while its review stays on the selected target", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const viewport = simulator.panel.getByRole("region", { name: "Simulator image viewport" })
+  const zoom = simulator.panel.getByRole("group", { name: "Image zoom and pan" })
+  const popup = page.getByRole("dialog", { name: "Review comment" })
+  const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    const gate = viewport.getByRole("button", { name: "Gate 1", exact: true })
+    await gate.click()
+    await expect(viewport.getByRole("group", { name: "Element measurements" })).toContainText("56 × 30 pt")
+    await zoom.getByRole("button", { name: "Zoom in" }).click()
+    await expect(zoom.getByRole("button", { name: "Reset image zoom" })).toHaveText("150%")
+    const pan = zoom.getByRole("button", { name: "Pan", exact: true })
+    await pan.click()
+    await expect(pan).toHaveAttribute("aria-pressed", "true")
+    await pan.click()
+    // The frame and hierarchy cursors remain parked while the user verifies one target.
+    const fresh = await holdRoute(page, "**/ios-simulator/snapshot?*")
+    const text = popup.getByRole("textbox", { name: "Review comment" })
+    const preview = popup.getByRole("img", { name: /Gate 1/ })
+    const save = popup.getByRole("button", { name: "Comment", exact: true })
+
+    try {
+      await gate.click({ button: "right" })
+      await fresh.arrived
+      await expect(preview).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+      await text.fill("Move this gate")
+      await expect(save).toBeDisabled()
+    } finally {
+      fresh.release()
+    }
+
+    await expect(save).toBeEnabled()
+    simulator.publish("a", 1)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await simulator.photo.evaluate((image: HTMLImageElement) => image.decode())
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(text).toHaveValue("Move this gate")
+    await expect(preview).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+    await text.press("End")
+    await text.pressSequentially(" left.")
+    const instruction = "Move this gate left."
+    await popup.getByRole("button", { name: "Comment", exact: true }).click()
+    await expect(composer.getByText(instruction, { exact: true })).toBeVisible()
+    await expect(popup).toHaveCount(0)
+    await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
+    await viewport.getByRole("button", { name: "Gate 2", exact: true }).click()
+    await expect(viewport.getByRole("group", { name: "Element measurements" })).toContainText("72 × 32 pt")
+    await composer.getByText(instruction, { exact: true }).click()
+    const editing = page.getByRole("dialog", { name: "Edit review comment" })
+    const revised = "Align the original gate left."
+    await editing.getByRole("textbox", { name: "Edit review comment" }).fill(revised)
+    await editing.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(composer.getByText(revised, { exact: true })).toBeVisible()
+    const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
+    await composer.getByRole("button", { name: "Send", exact: true }).click()
+    const { metadata } = (await sent).postDataJSON()
+    expect(metadata.comments).toEqual([expect.objectContaining({ origin: "ios-simulator", comment: revised })])
+    const record = IosReview.composerDraft(metadata.comments[0])
+    expect(record).toMatchObject({
+      udid: "a",
+      identifier: "station.gate",
+      accessibilityPath: { kind: "full", path: [0, 1, 3] },
+    })
+    expect(JSON.parse(record?.properties ?? "{}").ax).toMatchObject({ label: "Gate 1", frame: gates[0].frame })
+    expect(simulator.snapshots).toEqual(["a/full", "a/full"])
+    expect(simulator.input).toEqual([])
+  } finally {
+    simulator.stop()
+  }
+})
+
+test("live review checks the measured app, device and orientation before saving a matching control", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const popup = page.getByRole("dialog", { name: "Review comment" })
+  const text = popup.getByRole("textbox", { name: "Review comment" })
+  const save = popup.getByRole("button", { name: "Comment", exact: true })
+  const thumb = popup.getByRole("img", { name: /Gate 1/ })
+
+  const app = (bundleIdentifier: string, interfaceOrientation = "portrait") => ({
+    ...gateRow(0),
+    role: "Application",
+    label: "Station",
+    identifier: "",
+    path: [],
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 200,
+    attributes: { bundleIdentifier, interfaceOrientation },
+  })
+
+  const source = "org.opencode.station"
+  const other = "org.opencode.departures"
+  let measured = app(source)
+  let udid = "a"
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    simulator.publishHierarchy("a", [app(source), gateRow(0)])
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
+    await page.route("**/ios-simulator/snapshot?*", (route) =>
+      route.fulfill({
+        json: {
+          udid,
+          width: 100,
+          height: 200,
+          hierarchyKind: "full",
+          image: simulator.pictures[0].png,
+          elements: [measured, { ...gateRow(0), path: [0, 1, 3] }],
+        },
+      }),
+    )
+    const comment = simulator.properties.getByRole("button", { name: "Add review comment" })
+
+    for (const mismatch of ["app", "orientation", "device"]) {
+      measured =
+        mismatch === "app" ? app(other) : app(source, mismatch === "orientation" ? "portraitUpsideDown" : "portrait")
+      udid = mismatch === "device" ? "b" : "a"
+      await comment.click()
+      await text.fill("Keep this draft")
+      await expect(popup.getByRole("alert")).toHaveText("The live target changed. Select it again to comment.")
+      await expect(save).toBeDisabled()
+      await expect(text).toHaveValue("Keep this draft")
+      await text.press("Escape")
+      await expect(popup).toHaveCount(0)
+    }
+
+    udid = "a"
+    measured = app(source)
+    await comment.click()
+    await text.fill("Pinned to Station")
+    await expect(save).toBeEnabled()
+    simulator.publish("a", 1)
+    simulator.publishHierarchy("a", [app(other), gateRow(1)])
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await expect(thumb).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+    await expect(text).toHaveValue("Pinned to Station")
+    await save.click()
+    const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
+    const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
+    await composer.getByRole("button", { name: "Send", exact: true }).click()
+    const comments = (await sent).postDataJSON().metadata.comments
+    expect(comments).toHaveLength(1)
+    const record = IosReview.composerDraft(comments[0])
+    expect(record?.bundleId).toBe(source)
+    expect(JSON.parse(record?.properties ?? "{}").ax).toMatchObject({
+      label: "Gate 1",
+      application: { bundleIdentifier: source },
+      frame: gates[0].frame,
+    })
+    expect(simulator.input).toEqual([])
+    expect(simulator.snapshots).toEqual(Array(5).fill("a/full"))
   } finally {
     simulator.stop()
   }
@@ -478,7 +664,7 @@ test("a live tree follows accessibility changes with stationary pixels and clear
     await chosen.click()
     await expect(chosen).toHaveAttribute("aria-selected", "true")
     await expect(heading).toBeVisible()
-    await expect(simulator.properties.getByRole("button", { name: "Add review comment" })).toHaveCount(0)
+    await expect(simulator.properties.getByRole("button", { name: "Add review comment" })).toBeEnabled()
     const next = page.waitForRequest(cursor)
     simulator.heartbeat("a")
     await next
@@ -492,6 +678,8 @@ test("a live tree follows accessibility changes with stationary pixels and clear
     simulator.publishHierarchy("a", undefined)
     await expect(simulator.tree.getByRole("status")).toHaveText("Reconnecting. Showing the last measured hierarchy.")
     await expect(chosen).toHaveAttribute("aria-selected", "true")
+    await expect(simulator.properties.getByRole("button", { name: "Add review comment" })).toBeDisabled()
+    await expect(simulator.panel.locator(".sim-inspection-overlay")).toHaveCount(0)
 
     // The surviving identical sibling inherits the departed sibling's path.
     simulator.publishHierarchy("a", [

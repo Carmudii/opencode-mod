@@ -16,6 +16,10 @@ The JSON object contains `schemaVersion` (1), `bundleId`, `capturedAt` (ISO 8601
 
 Choose a booted device in the iOS Simulator panel and open **Inspect**. In 2D, Inspect shows the screenshot and XCTest accessibility tree first. If the foreground app provides a compatible native view capture, Inspect automatically switches the tree to UIKit classes and keeps the screenshot visible. The hierarchy source identifies which tree you are viewing. Live mode uses the accessibility tree. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
 
+In **Capture** or **Live**, select an element to see its width and height in iOS points. Select a container to see the measured insets and gaps between its visible children. Hover another element to compare their edges. On a touchscreen, use **Compare distances** and tap the second element. Zoom in and drag to pan. Zoom changes the display scale while the measurements stay in points.
+
+To comment in **Live**, select the element and open **Add review comment**. The editor keeps a preview of that selection while the simulator continues updating behind it. You can type immediately. Once Inspect verifies the target, you can save or send the comment. The comment refers to the selected element even if another screen appears while you type.
+
 Open your app's workspace in OpenCode. In the iOS Simulator panel, open **Tools → Project and build** and choose **Discover projects and simulators**. Select your Xcode project or workspace, app scheme and simulator. Build and install the app, select **Enable inspector on relaunch**, then relaunch it.
 
 OpenCode passes `--export-inspector` to your app on that relaunch. In your guarded Debug simulator code, check `ProcessInfo.processInfo.arguments.contains("--export-inspector")` after presenting the window and start the refresh listener described below.
@@ -47,6 +51,8 @@ The capture walks UIKit views in the foreground key window's scene, including fu
 Isolated PNGs use the view's own Core Animation backing. A supported leaf includes its drawing sublayers. A plain container with separable child-view layers can contribute its own backing pixels, background and border. Complex compositions, secure fields, GPU-backed surfaces and hidden views can have geometry with a texture-unavailable reason. The capture reads the live views without removing, hiding or reparenting them. SwiftUI content follows the UIKit hosting hierarchy the app exposes.
 
 The SDK walks the view tree once on the main actor. Hidden, zero-size and fully covered views retain their instance ID, parent, sibling position and measured geometry. Current hosts assemble the complete capture from immutable pages sealed by SHA-256 digests in the ticket receipt. Each page holds up to 128 views and 2 MiB. A capture can contain 65,536 views, paths of 4,096 components, 1,024 pages and 64 MiB of encoded page data. A capture that exceeds a resource limit or loses its foreground scene returns an error. Older inline hosts and SDKs retain their 512-view and 64-level protocol and report skipped branches through `truncated` and `omittedSubtrees`.
+
+Opening **3D** from a UIKit hierarchy requests isolated textures for the app you are inspecting. For an accessibility hierarchy, 3D distributes the visible screenshot across the measured elements. A foreground picker keeps the pixels it covers. Fully obscured content has no screenshot pixels to display when you rotate the scene.
 
 At most 64 texture attempts use 256 pixels per axis and 1 MiB of aggregate PNG data. After that budget is exhausted, the SDK continues collecting views and marks their textures unavailable. Metadata-only requests skip rasterization.
 

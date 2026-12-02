@@ -19,6 +19,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Keybind } from "@opencode/ui/keybind"
+import { Menu } from "@opencode/ui/menu"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { Loader } from "@opencode/ui/loader"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -51,6 +52,33 @@ export function LineCommentOverflowIcon(props: ComponentProps<"svg">) {
       <path d="M7.5 7.5H8.5V8.5H7.5V7.5Z" stroke="currentColor" />
       <path d="M12.5 7.5H13.5V8.5H12.5V7.5Z" stroke="currentColor" />
     </svg>
+  )
+}
+
+export function LineCommentMenu(props: {
+  labels: { moreLabel: string; editLabel: string; deleteLabel: string }
+  onEdit: VoidFunction
+  onDelete: VoidFunction
+}) {
+  return (
+    <div onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+      <Menu gutter={4}>
+        <Menu.Trigger
+          as="button"
+          type="button"
+          data-slot="line-comment-v2-overflow"
+          aria-label={props.labels.moreLabel}
+        >
+          <LineCommentOverflowIcon />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content>
+            <Menu.Item onSelect={props.onEdit}>{props.labels.editLabel}</Menu.Item>
+            <Menu.Item onSelect={props.onDelete}>{props.labels.deleteLabel}</Menu.Item>
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu>
+    </div>
   )
 }
 
@@ -123,6 +151,8 @@ export interface LineCommentEditorProps extends Omit<ComponentProps<"div">, "chi
   }
   /** Keep the draft read-only and prevent duplicate actions while its submission settles. */
   submitting?: boolean
+  /** Block submission while leaving the draft editable and cancellable. */
+  submitDisabled?: boolean
 }
 
 function pathFilename(path: string) {
@@ -160,6 +190,7 @@ export function LineCommentEditor(props: LineCommentEditorProps) {
     "mention",
     "alternateSubmit",
     "submitting",
+    "submitDisabled",
     "class",
     "classList",
   ])
@@ -170,6 +201,7 @@ export function LineCommentEditor(props: LineCommentEditorProps) {
     variant: local.variant ?? "default",
     alternateSubmit: local.alternateSubmit ? { disabled: !!local.alternateSubmit.disabled } : null,
     submitting: !!local.submitting,
+    submitDisabled: !!local.submitDisabled,
   })
 
   const view = createMemo(() => viewLineCommentEditor(editorState(), readConfig()))

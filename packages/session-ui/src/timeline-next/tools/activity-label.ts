@@ -147,6 +147,7 @@ function toolTitle(name: string, i18n: UiI18n) {
   const key = {
     read: "ui.tool.read",
     list: "ui.tool.list",
+    ios_review_list: "ui.tool.simulatorReview",
     glob: "ui.tool.glob",
     grep: "ui.tool.grep",
     browser: "ui.tool.browser",

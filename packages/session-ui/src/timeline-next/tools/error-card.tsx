@@ -22,6 +22,7 @@ export interface ErrorCardProps extends Omit<ComponentProps<typeof Card>, "child
 const titles = new Map([
   ["read", "ui.tool.read"],
   ["list", "ui.tool.list"],
+  ["ios_review_list", "ui.tool.simulatorReview"],
   ["glob", "ui.tool.glob"],
   ["grep", "ui.tool.grep"],
   ["browser", "ui.tool.browser"],

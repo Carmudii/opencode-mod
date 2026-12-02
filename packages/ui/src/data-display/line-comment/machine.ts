@@ -17,6 +17,7 @@ export type LineCommentEditorConfig = {
   readonly variant: "default" | "compact"
   readonly alternateSubmit: { readonly disabled: boolean } | null
   readonly submitting: boolean
+  readonly submitDisabled?: boolean
 }
 
 /**
@@ -200,13 +201,17 @@ export function viewLineCommentEditor(state: LineCommentEditorState, config: Lin
 
   return {
     submitting,
-    canSubmit: submittable,
+    canSubmit: submittable && !config.submitDisabled,
     compactCancel: !submittable,
     alternateActive,
     trackModifiers: state.status !== "disposed" && allowsAlternate(config),
     compactVariant: alternateActive || submitting ? "submit" : config.value.trim() ? "neutral" : "ghost-muted",
-    compactDisabled: submitting || (alternateActive && !!config.alternateSubmit?.disabled),
-    defaultDisabled: submitting || !submittable || (alternateActive && !!config.alternateSubmit?.disabled),
+    compactDisabled:
+      submitting ||
+      (!!config.submitDisabled && (submittable || alternateActive)) ||
+      (alternateActive && !!config.alternateSubmit?.disabled),
+    defaultDisabled:
+      submitting || !submittable || !!config.submitDisabled || (alternateActive && !!config.alternateSubmit?.disabled),
     mentionItems,
     activeMentionPath:
       state.status === "mention-open" || state.status === "mention-loading"
@@ -226,8 +231,7 @@ function textareaKey(state: Live, key: LineCommentEditorKey, config: LineComment
   }
 
   if (key.key === "Enter" && !key.shift) {
-    if (modifiedKey(key) && alternateKeyReady(config))
-      return key.repeat ? handled(state) : submit(state, config, true)
+    if (modifiedKey(key) && alternateKeyReady(config)) return key.repeat ? handled(state) : submit(state, config, true)
 
     if (state.status === "mention-open") return insert(state, state.activeIndex)
 
@@ -318,7 +322,8 @@ function syncToken(state: Live, token: MentionToken | null): LineCommentEditorTr
 function submit(state: Live, config: LineCommentEditorConfig, alternate: boolean): LineCommentEditorTransition {
   const mode = alternate && config.alternateSubmit ? "alternate" : "primary"
 
-  if (!canSubmit(config) || (mode === "alternate" && config.alternateSubmit?.disabled)) return handled(state)
+  if (config.submitDisabled || !canSubmit(config) || (mode === "alternate" && config.alternateSubmit?.disabled))
+    return handled(state)
 
   return {
     state: editing(state, null),

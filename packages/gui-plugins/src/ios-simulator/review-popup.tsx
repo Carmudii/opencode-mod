@@ -11,6 +11,9 @@ const sendLabels = { send: "sendComment", steer: "steerComment", queue: "queueCo
 export function ReviewPopup(props: {
   at: CommentAnchor
   selection: string
+  preview?: string
+  pending?: boolean
+  blocked?: boolean
   value: string
   error: string
   saving: boolean
@@ -73,6 +76,9 @@ export function ReviewPopup(props: {
           props.onClose()
         }}
       >
+        <Show when={props.preview}>
+          {(image) => <img class="mx-3 mt-2 max-h-16 max-w-[90%] object-contain" src={image()} alt={props.selection} />}
+        </Show>
         <LineCommentEditor
           label={ctx.t("note")}
           rows={3}
@@ -80,13 +86,14 @@ export function ReviewPopup(props: {
           value={props.value}
           selection={props.selection}
           submitting={props.saving}
+          submitDisabled={props.blocked}
           onInput={props.onInput}
           onCancel={props.onClose}
           onSubmit={props.onSave}
           alternateSubmit={{
             label: ctx.t(sendLabels[props.delivery ?? "send"]),
             keys: [/(Mac|iPhone|iPad)/.test(navigator.platform) ? "⌘" : "Ctrl", "⏎"],
-            disabled: !props.delivery,
+            disabled: !props.delivery || props.blocked,
             onSubmit: props.onSend,
           }}
         />
@@ -96,6 +103,11 @@ export function ReviewPopup(props: {
             <div class="grid gap-2 py-2">{props.children}</div>
           </Show>
         </details>
+        <Show when={props.pending}>
+          <p role="status" class="px-3 pb-2 text-12-regular">
+            {ctx.t("liveReviewChecking")}
+          </p>
+        </Show>
         <Show when={props.error}>
           <p role="alert" class="px-3 pb-2">
             {props.error}

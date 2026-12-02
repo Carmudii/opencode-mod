@@ -21,6 +21,8 @@ function toolTitle(tool: Summary["toolNames"][number], i18n: UiI18n) {
       return i18n.t("ui.tool.read")
     case "list":
       return i18n.t("ui.tool.list")
+    case "ios_review_list":
+      return i18n.t("ui.tool.simulatorReview")
     case "glob":
       return i18n.t("ui.tool.glob")
     case "grep":

@@ -68,6 +68,18 @@ test("2D Inspect shows the foreground UIKit hierarchy on the captured screenshot
   expect(layers.requests).toHaveLength(1)
 })
 
+test("opening 3D from a measured UIKit tree captures textures for that app", async ({ page }) => {
+  const { panel, launcher, captures, sessionID, udid, bundleId } = await foregroundFixture(page)
+  await launcher.click()
+  await expect(panel.getByText("UIKit view hierarchy", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "3D View Hierarchy", exact: true }).click()
+  await expect(panel.locator('.sim-vd-plane[data-texture="true"]')).toHaveCount(3)
+  expect(captures).toEqual([
+    { sessionID, udid, bundleId, includeTextures: false },
+    { sessionID, udid, bundleId },
+  ])
+})
+
 test("2D Inspect keeps the accessibility screenshot and selection when foreground UIKit is unavailable", async ({
   page,
 }) => {

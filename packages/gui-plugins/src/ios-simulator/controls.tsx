@@ -1,5 +1,5 @@
 import { Predicate } from "effect"
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
@@ -19,6 +19,11 @@ type DisplayFrame = { image: string; width: number; height: number }
 export default function Controls(
   props: FrameProps & {
     fallback?: DisplayFrame
+    watching?: boolean
+    drawing?: boolean
+    overlay?: JSX.Element
+    tools?: JSX.Element
+    onObserved?: (read: (() => Picture | undefined) | undefined) => void
     onLoading: (read: (() => boolean) | undefined) => void
     onLastFrame?: (udid: string, frame: DisplayFrame) => void
   },
@@ -70,6 +75,31 @@ export default function Controls(
       props.onLastFrame?.(decoded.udid, { image, width: imageWidth, height: imageHeight })
     }
   })
+
+  props.onObserved?.(() => {
+    const shown = loaded()
+    const current = live.photo()
+
+    if (
+      !props.watching ||
+      !live.active() ||
+      !live.ready() ||
+      live.error() ||
+      !current?.live ||
+      !shown ||
+      shown.udid !== props.udid ||
+      shown.api !== props.api ||
+      shown.frame.imageWidth !== current.imageWidth ||
+      shown.frame.imageHeight !== current.imageHeight
+    )
+      return
+
+    // The browser reuses an already-decoded fallback if the first native JPEG has identical bytes.
+    if (!shown.frame.live) return shown.frame.image === current.image ? current : undefined
+
+    return shown.frame
+  })
+  onCleanup(() => props.onObserved?.(undefined))
 
   const [pinned, pin] = createSignal<Picture>()
   const interactive = () => props.interactive !== false
@@ -606,7 +636,13 @@ export default function Controls(
 
   return (
     <>
-      <Viewport aspect={layout()?.aspect} imageWidth={layout()?.imageWidth} passive={!interactive()}>
+      <Viewport
+        aspect={layout()?.aspect}
+        imageWidth={layout()?.imageWidth}
+        passive={!interactive() && !props.watching}
+        dragToPan={props.watching ? !props.drawing : undefined}
+        tools={props.tools}
+      >
         <div class="sim-screen">
           <Show when={picture()}>
             {(photo) => (
@@ -644,6 +680,7 @@ export default function Controls(
                   }}
                   alt={ctx.t("screenshot")}
                 />
+                {props.overlay}
                 <Show when={interactive() && !live.staleRevision()}>
                   <div
                     class="absolute inset-0 touch-none select-none"

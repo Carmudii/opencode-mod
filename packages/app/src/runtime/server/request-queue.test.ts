@@ -197,6 +197,37 @@ describe("createRequestQueue", () => {
     }
   })
 
+  test("one requested review capture shares Watch while ordinary captures and competing reviews stay bounded", async () => {
+    const prefix = "/temporary/work"
+    const { queue, pending } = setup({ limit: 4, prefix })
+    const api = "http://server" + prefix + "/api/experimental/ios-simulator/"
+    const user = { headers: { Priority: "u=1" } }
+    const shots = ["live-frame?udid=a", "live-hierarchy?udid=a", "snapshot?udid=a"]
+
+    const results = Promise.allSettled([
+      ...shots.map((path) => queue.fetch(api + path)),
+      queue.fetch(api + "snapshot?udid=a&detail=full", user),
+      queue.fetch(api + "snapshot?udid=b&detail=quick", user),
+    ])
+
+    try {
+      expect(pending.map(({ url }) => url)).toEqual([
+        api + shots[0],
+        api + shots[1],
+        api + "snapshot?udid=a&detail=full",
+      ])
+      const info = queue.fetch("http://server" + prefix + "/api/info")
+      expect(queue.inflight()).toBe(4)
+      expect(pending.at(-1)?.url).toBe("http://server" + prefix + "/api/info")
+      pending.at(-1)!.resolve()
+      await info
+      expect(queue.queued()).toBe(2)
+    } finally {
+      queue.dispose()
+      await results
+    }
+  })
+
   test("an unrelated stalled read cannot take the terminal's last slot during workspace startup", async () => {
     const { queue, pending } = setup({ limit: 4 })
     const api = "http://server/api"

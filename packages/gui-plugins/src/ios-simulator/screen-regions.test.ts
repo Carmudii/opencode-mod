@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { screenRegions, type ScreenRect } from "./screen-regions"
 import type { ViewDebuggerRow } from "./view-debugger-model"
 
-function row(index: number, x: number, y: number, width: number, height: number): ViewDebuggerRow {
+function row(index: number, x: number, y: number, width: number, height: number): ViewDebuggerRow & { frame: ScreenRect } {
   return { index, label: String(index), frame: { x, y, width, height } }
 }
 
@@ -25,6 +25,27 @@ test("screenshot samples belong once to the foremost measured row, including fra
   const underneath = [...base, ...byRow.get(20)!, ...byRow.get(70)!]
   expect(underneath.some((r) => covers(r, 5, 2))).toBe(false)
   expect(byRow.get(5)!.some((r) => covers(r, 5, 2))).toBe(true)
+})
+
+test("full-screen AX wrappers leave form controls and the foreground picker on their own planes", () => {
+  const rows = [
+    { ...row(0, 0, 0, 240, 400), accessibilityRole: "XCUIElementTypeApplication" },
+    { ...row(1, 0, 0, 240, 400), accessibilityRole: "XCUIElementTypeWindow" },
+    { ...row(2, 32, 164, 176, 42), accessibilityRole: "XCUIElementTypeButton" },
+    { ...row(3, 20, 264, 200, 30), accessibilityRole: "XCUIElementTypeTextField" },
+    { ...row(4, 0, 0, 240, 400), accessibilityRole: "XCUIElementTypeWindow" },
+    { ...row(5, -1, -1, 242, 402), accessibilityRole: "XCUIElementTypeOther" },
+    { ...row(6, 0, 276, 240, 124), accessibilityRole: "XCUIElementTypePicker" },
+  ] as const
+  const { byRow, base } = screenRegions(rows, 240, 400)
+  expect([...byRow.keys()].sort()).toEqual([2, 3, 6])
+  expect(byRow.get(2)).toEqual([rows[2].frame])
+  expect(byRow.get(3)).toEqual([{ x: 20, y: 264, width: 200, height: 12 }])
+  expect(byRow.get(6)).toEqual([rows[6].frame])
+  expect(area(base) + [...byRow.values()].reduce((sum, rects) => sum + area(rects), 0)).toBe(240 * 400)
+  // A real full-screen image still covers earlier controls.
+  const foreground = { ...rows[4], accessibilityRole: "XCUIElementTypeImage" }
+  expect([...screenRegions([...rows, foreground], 240, 400).byRow.keys()]).toEqual([4])
 })
 
 test("only visible, projected, axis-aligned areas can claim pixels inside the screen", () => {

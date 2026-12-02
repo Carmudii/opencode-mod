@@ -4,8 +4,57 @@ import { createHash } from "node:crypto"
 import { expect, test } from "@playwright/test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { IosReview } from "@opencode/schema/ios-review"
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { mockIosReview, mockReviewPhones } from "../utils/ios-review"
+import { assistantMessage, setupTimeline, toolPart, userMessage } from "../utils/timeline"
 import { fileNode, openSession } from "../utils/workspace"
+
+for (const newTimeline of [false, true]) {
+  test(`shows readable simulator review filters in the ${newTimeline ? "new" : "current"} timeline`, async ({
+    page,
+  }) => {
+    const output = JSON.stringify({
+      comments: [{ id: "badge", revision: 2, status: "OPEN", title: "Badge", target: "property:width" }],
+    })
+    const error = "This session's review comments could not be read."
+
+    await setupTimeline(page, {
+      settings: { newTimeline, timelineDetail: { ...timelinePresets[2].value, tools: { placement: "separate" } } },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_unresolved", "ios_review_list", "completed", { unresolved: true }, { output }),
+          toolPart("prt_all", "ios_review_list", "completed", { unresolved: false }),
+          toolPart("prt_default", "ios_review_list", "completed", {}),
+          toolPart("prt_error", "ios_review_list", "error", { unresolved: false }, { error }),
+        ]),
+      ],
+    })
+
+    for (const [id, filter] of [
+      ["prt_unresolved", "Unresolved comments"],
+      ["prt_all", "All comments"],
+      ["prt_default", "All comments"],
+    ]) {
+      const row = page.locator(`[data-timeline-part-id="${id}"]`)
+      await expect(row).toContainText("Simulator review")
+      await expect(row.getByText(filter, { exact: true })).toBeVisible()
+      await expect(row).not.toContainText(/unresolved\s*=/)
+    }
+
+    const result = page.locator('[data-timeline-part-id="prt_unresolved"]')
+    await expect(result.getByText(output, { exact: true })).toBeHidden()
+    await result.getByRole("button").click()
+    await expect(result.getByText(output, { exact: true })).toBeVisible()
+    await result.getByRole("button").click()
+    await expect(result.getByText(output, { exact: true })).toBeHidden()
+
+    const failure = page.locator('[data-timeline-part-id="prt_error"]')
+    await expect(failure).toContainText("Simulator review")
+    await failure.locator('[data-slot="collapsible-trigger"]').click()
+    await expect(failure.locator('[data-slot="collapsible-content"]')).toContainText(error)
+  })
+}
 
 test("revalidates mapped declarations and sends measured property, constraint and modifier targets in chat", async ({
   page,
@@ -448,6 +497,15 @@ test("opens delivered evidence for the selected component and verifies it withou
     attempts: [],
   }
   server.records.set(saved.id, saved)
+  server.records.set("resolved-note", {
+    ...saved,
+    id: "resolved-note",
+    status: "RESOLVED",
+    target: "property:enabled",
+    note: "Keep the button enabled.",
+    expected: { value: true },
+    verification: { at: saved.createdAt, outcome: "passed", reason: "Matched the capture.", actual: true },
+  })
   server.records.set("other-device", { ...saved, id: "other-device", udid: "b", note: "Another phone." })
   server.records.set("wrong-instance", {
     ...saved,
@@ -480,7 +538,12 @@ test("opens delivered evidence for the selected component and verifies it withou
   await expect(viewport.getByRole("button", { name: /^Review comments for / })).toHaveCount(0)
   await expect(properties.getByRole("article")).toHaveCount(0)
   await properties.getByText("Review evidence", { exact: true }).click()
-  await expect(properties.getByRole("article")).toHaveCount(2)
+  await expect(properties.getByRole("article")).toHaveCount(3)
+  const resolved = properties.getByRole("article").filter({ hasText: "Keep the button enabled." })
+  await expect(resolved.getByText("Resolved", { exact: true })).toBeVisible()
+  await expect(resolved.getByText("Expected value: Yes", { exact: true })).toBeVisible()
+  await expect(resolved.getByText("Measured value: Yes", { exact: true })).toBeVisible()
+  await expect(resolved.getByRole("button", { name: /Reopen|Resolve|Approve/ })).toHaveCount(0)
   const first = properties.getByRole("article").filter({ hasText: saved.note })
   const untrusted = properties.getByRole("article").filter({ hasText: "Review source suggestion." })
   await expect(first).toBeVisible()
@@ -587,7 +650,7 @@ test("opens delivered evidence for the selected component and verifies it withou
   await expect(savedAnnotation.getByRole("img")).toHaveAttribute("src", annotated!)
 
   await first.getByRole("button", { name: "Verify expected value" }).click()
-  await expect(first.getByText("AWAITING REVIEW", { exact: true })).toBeVisible()
+  await expect(first.getByText("Awaiting review", { exact: true })).toBeVisible()
   await expect(first.getByRole("status")).toContainText("Runtime width measured")
   await expect(first.getByRole("status")).toContainText("64")
   await expect(first.getByRole("button", { name: /Reopen|Resolve|Approve|Edit review comment|Send/i })).toHaveCount(0)
@@ -840,6 +903,12 @@ test("saves simulator review comments into the current chat draft and sends both
   await expect(editing).toBeHidden()
   await expect(cards.filter({ hasText: widthNote })).toBeVisible()
   await expect(editor).toHaveText(typed)
+  const properties = page.getByRole("region", { name: "Properties", exact: true })
+  const widthCard = properties.locator('[data-component="line-comment-v2"]').filter({ hasText: widthNote })
+  await widthCard.getByRole("button", { name: "More options" }).click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
+  await expect(editNote).toHaveValue(widthNote)
+  await editing.getByRole("button", { name: "Cancel", exact: true }).click()
   await viewport.getByRole("button", { name: "Title", exact: true }).click({ button: "right" })
   await note.fill(titleNote)
   await save.click()
@@ -861,6 +930,15 @@ test("saves simulator review comments into the current chat draft and sends both
     .click()
   await expect(discardedCard).toHaveCount(0)
   await expect(cards).toHaveCount(2)
+  await viewport.getByRole("button", { name: "Badge", exact: true }).press("Shift+F10")
+  await note.fill(dropped)
+  await save.click()
+  const temporary = properties.locator('[data-component="line-comment-v2"]').filter({ hasText: dropped })
+  await temporary.getByRole("button", { name: "More options" }).click()
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click()
+  await expect(temporary).toHaveCount(0)
+  await expect(discardedCard).toHaveCount(0)
+  await expect(widthCard).toBeVisible()
   await page.reload()
   await expect(cards).toHaveCount(2)
   await expect(cards.filter({ hasText: widthNote })).toContainText("Badge")

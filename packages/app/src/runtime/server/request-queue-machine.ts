@@ -27,7 +27,14 @@ const terminalPath = /^\/api\/experimental\/(?:persistent-pty\/|session\/[^/]+\/
 
 const sessionRequestList = /^\/api\/session\/[^/]+\/(?:permission|form)$/
 
-type RequestGroup = "general" | "repository" | "workspace" | "simulator" | "simulatorInput" | "control"
+type RequestGroup =
+  | "general"
+  | "repository"
+  | "workspace"
+  | "simulator"
+  | "simulatorInput"
+  | "simulatorReview"
+  | "control"
 
 export type RequestQueueConfig = {
   readonly limit: number
@@ -351,6 +358,11 @@ function canStart(inflight: readonly RequestEntry[], { group }: RequestEntry, co
   if (inflight.length >= config.limit) return false
 
   if (group === "control") return true
+
+  // A user may verify one review target while both Watch cursors are waiting. Leave the last
+  // connection available for a terminal or guest input, even if more reviews are requested.
+  if (group === "simulatorReview")
+    return inflight.length < Math.max(1, config.limit - 1) && !inflight.some((entry) => entry.group === group)
 
   // One actual pointer or keyboard/action request may share the interactive slot.
   // A long-polling frame can then coexist with its input, in either arrival order.

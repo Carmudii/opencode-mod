@@ -1,17 +1,42 @@
 import type { IosReview } from "@opencode/schema/ios-review"
-import { createMemo, For, Show } from "solid-js"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createMemo, createSelector, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
+import { createKeyed, Style, usePlugin } from "@opencode/plugin/gui"
+import { Button } from "@opencode/ui/button"
 import type Simulator from "./index"
 import { RegionPicker } from "./region"
 import { ReviewMarkers } from "./review"
 import LayoutOverlay, { type LayoutState } from "./layout-overlay"
-import type { Component } from "./review-evidence"
-import { screenTargets, type SceneCapture } from "./debugger-scene"
+import { elementLocator, matchingElement, type Component } from "./review-evidence"
+import { relocateLayer, screenTargets, selectedLayer, type SceneCapture } from "./debugger-scene"
 import Viewport from "./viewport"
+import MeasurementOverlay from "./measurement-overlay"
+import type { Target } from "./measurements"
+import measurementCss from "./measurement-overlay.css?inline"
 
 export type CommentAnchor = { x: number; y: number; trigger: HTMLElement }
 
-export default function InspectorCanvas(props: {
+type HitList = { capture: SceneCapture; ordered: Target[]; byIndex: Map<number, Target> }
+
+function sameHit(a: Target, b: Target) {
+  const before = a.element
+  const after = b.element
+
+  return (
+    a.clip === b.clip &&
+    before.x === after.x &&
+    before.y === after.y &&
+    before.width === after.width &&
+    before.height === after.height &&
+    before.role === after.role &&
+    before.label === after.label &&
+    before.identifier === after.identifier &&
+    !!before.path &&
+    before.path.length === after.path?.length &&
+    before.path.every((v, i) => v === after.path?.[i])
+  )
+}
+
+export type InspectorOverlayProps = {
   capture: SceneCapture
   selected?: number
   hover?: number
@@ -24,8 +49,12 @@ export default function InspectorCanvas(props: {
   onMarker: (index: number, id: string) => void
   onRegion: (element: Component, trigger: HTMLElement) => void
   onHover: (index: number | undefined) => void
-}) {
+  onTools?: (tools: JSX.Element | undefined) => void
+}
+
+export function InspectorOverlay(props: InspectorOverlayProps) {
   const ctx = usePlugin<typeof Simulator>()
+  ctx.add(Style, measurementCss)
   const shot = () => props.capture.shot
   let screen!: HTMLDivElement
 
@@ -50,25 +79,158 @@ export default function InspectorCanvas(props: {
       )
   })
 
-  const tabStop = createMemo(() => {
-    const index = props.selected
+  // New Live trees often change just one label. Preserve the focusable buttons for every unchanged hit.
+  const hits = createMemo((previous: HitList | undefined): HitList => {
+    const capture = props.capture
+    const before = previous?.capture
 
-    return items().some((item) => item.index === index) ? index : items()[0]?.index
+    const reuse =
+      before &&
+      before.udid === capture.udid &&
+      before.scene === capture.scene &&
+      !!before.native === !!capture.native &&
+      before.shot.width === capture.shot.width &&
+      before.shot.height === capture.shot.height
+
+    const byIndex = new Map<number, Target>()
+
+    const ordered = items().map((item) => {
+      const prior = reuse && previous?.byIndex.get(item.index)
+
+      const sameInstance =
+        before?.native?.layers[item.index]?.instanceId === capture.native?.layers[item.index]?.instanceId
+
+      const target = prior && sameInstance && sameHit(prior, item) ? prior : item
+      byIndex.set(item.index, target)
+
+      return target
+    })
+
+    return { capture, ordered, byIndex }
   })
 
-  const byPath = createMemo(() => {
-    const nodes = new Map<string, Component | undefined>()
+  const hoverTarget = createMemo(() => {
+    const index = props.hover
 
-    for (const element of shot().elements) {
-      if (!element.path) continue
-      const path = element.path.join("/")
-      nodes.set(path, nodes.has(path) ? undefined : element)
+    return index === undefined ? undefined : hits().byIndex.get(index)
+  })
+
+  const [paintedHover, paintHover] = createSignal<Target>()
+  // Pointer leave/enter and keyboard blur/focus can all occur within the same frame.
+  createKeyed(hoverTarget, (target) => {
+    const frame = requestAnimationFrame(() => paintHover(target))
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
+
+  const hoveredIndex = createMemo(() => {
+    const item = paintedHover()
+
+    if (item && hits().byIndex.get(item.index) === item) return item.index
+  })
+
+  const [comparing, setComparing] = createSignal<{ capture: SceneCapture; selected: number; peer?: number }>()
+
+  function relocate(before: SceneCapture, index: number | undefined) {
+    const now = props.capture
+
+    if (index === undefined || now.udid !== before.udid || now.scene !== before.scene) return
+
+    if (before === now) return index
+
+    if (before.native || now.native) {
+      const layer = selectedLayer(before, index)
+
+      return layer && relocateLayer(layer, now)
     }
 
-    return nodes
+    const element = before.shot.elements[index]
+
+    if (element) return matchingElement(now.shot, elementLocator(before.shot, element))
+  }
+
+  const comparison = createMemo(() => {
+    const state = comparing()
+
+    if (
+      state &&
+      !props.drawing &&
+      props.selected !== undefined &&
+      relocate(state.capture, state.selected) === props.selected
+    )
+      return state
   })
 
-  const hovered = () => props.hover !== undefined && shot().elements[props.hover]
+  const peer = createMemo(() => {
+    const state = comparison()
+
+    return state ? relocate(state.capture, state.peer) : hoveredIndex()
+  })
+
+  const tools = (
+    <Show when={props.selected !== undefined && !props.drawing}>
+      <Button
+        size="small"
+        class="sim-measure-touch-tool"
+        aria-pressed={!!comparison()}
+        onClick={() => {
+          const selected = props.selected
+          setComparing(!comparison() && selected !== undefined ? { capture: props.capture, selected } : undefined)
+        }}
+      >
+        {ctx.t("measureCompare")}
+      </Button>
+    </Show>
+  )
+
+  props.onTools?.(tools)
+  onCleanup(() => props.onTools?.(undefined))
+
+  function pick(index: number) {
+    const selected = props.selected
+
+    if (comparison() && selected !== undefined && selected !== index) {
+      setComparing({ capture: props.capture, selected, peer: index })
+
+      return
+    }
+
+    setComparing(undefined)
+    props.onSelect(index)
+  }
+
+  const selectedHit = createSelector(() => props.selected)
+  const hoveredHit = createSelector(hoveredIndex)
+
+  const tabStop = createSelector(() => {
+    const index = props.selected
+
+    return index !== undefined && hits().byIndex.has(index) ? index : hits().ordered[0]?.index
+  })
+
+  const ancestorAt = createMemo(() => {
+    const elements = shot().elements
+    let nodes: Map<string, Component | undefined> | undefined
+
+    return (key: string) => {
+      if (!nodes) {
+        nodes = new Map()
+
+        for (const element of elements) {
+          if (!element.path) continue
+          const path = element.path.join("/")
+          nodes.set(path, nodes.has(path) ? undefined : element)
+        }
+      }
+
+      return nodes.get(key)
+    }
+  })
+
+  const hovered = () => {
+    const index = hoveredIndex()
+
+    return index === undefined ? undefined : shot().elements[index]
+  }
 
   const parent = createMemo(() => {
     const node = hovered()
@@ -76,7 +238,7 @@ export default function InspectorCanvas(props: {
     if (!node || !node.path) return
 
     for (let depth = node.path.length - 1; depth >= 0; depth--) {
-      const ancestor = byPath().get(node.path.slice(0, depth).join("/"))
+      const ancestor = ancestorAt()(node.path.slice(0, depth).join("/"))
 
       if (ancestor && ancestor.width > 0 && ancestor.height > 0) return ancestor
     }
@@ -90,25 +252,26 @@ export default function InspectorCanvas(props: {
   })
 
   return (
-    <Viewport aspect={shot().width / shot().height} imageWidth={shot().width}>
-      <div class="sim-screen" ref={screen} tabindex={-1} dir="ltr">
-        <img src={shot().image} draggable={false} alt={ctx.t("screenshot")} />
-        <For each={items()}>
-          {({ element, index, clip }) => (
+    <div class="sim-inspection-overlay" ref={screen} tabindex={-1} dir="ltr">
+      <For each={hits().ordered}>
+        {({ element, index, clip }) => {
+          const style = { ...bounds(element), "clip-path": clip }
+
+          return (
             <button
               type="button"
               class="sim-hit"
-              style={{ ...bounds(element), "clip-path": clip }}
+              style={style}
               aria-label={element.label || element.identifier || element.role || ctx.t("simTreeContainer")}
-              aria-pressed={props.selected === index}
+              aria-pressed={selectedHit(index)}
               aria-haspopup="dialog"
-              tabindex={tabStop() === index ? 0 : -1}
-              data-inspected={props.hover === index}
+              tabindex={tabStop(index) ? 0 : -1}
+              data-inspected={hoveredHit(index)}
               onPointerEnter={() => props.onHover(index)}
               onPointerLeave={() => props.onHover(undefined)}
               onFocus={() => props.onHover(index)}
               onBlur={() => props.onHover(undefined)}
-              onClick={() => props.onSelect(index)}
+              onClick={() => pick(index)}
               onContextMenu={(event) => {
                 event.preventDefault()
                 props.onComment(index, { x: event.clientX, y: event.clientY, trigger: event.currentTarget })
@@ -125,24 +288,45 @@ export default function InspectorCanvas(props: {
                 })
               }}
             />
-          )}
-        </For>
-        <Show when={parent()}>
-          {(el) => <span class="sim-parent-outline" aria-hidden="true" style={bounds(el())} />}
-        </Show>
-        <LayoutOverlay width={shot().width} height={shot().height} state={props.layout} />
-        <ReviewMarkers
-          pending={props.pending}
-          capture={props.capture}
-          visible={(index) => items().some((item) => item.index === index)}
-          onPick={props.onMarker}
-        />
-        <Show when={props.drawing}>
-          <RegionPicker width={shot().width} height={shot().height} select={(el) => props.onRegion(el, screen)} />
-        </Show>
-        <Show when={props.region}>
-          {(el) => <span class="sim-region-box" aria-hidden="true" style={bounds(el())} />}
-        </Show>
+          )
+        }}
+      </For>
+      <Show when={parent()}>{(el) => <span class="sim-parent-outline" aria-hidden="true" style={bounds(el())} />}</Show>
+      <Show when={!props.drawing && props.selected !== undefined ? { index: props.selected } : undefined}>
+        {(active) => (
+          <MeasurementOverlay capture={props.capture} targets={items()} selected={active().index} peer={peer()} />
+        )}
+      </Show>
+      <LayoutOverlay width={shot().width} height={shot().height} state={props.layout} />
+      <ReviewMarkers
+        pending={props.pending}
+        capture={props.capture}
+        visible={(index) => items().some((item) => item.index === index)}
+        onPick={props.onMarker}
+      />
+      <Show when={props.drawing}>
+        <RegionPicker width={shot().width} height={shot().height} select={(el) => props.onRegion(el, screen)} />
+      </Show>
+      <Show when={props.region}>{(el) => <span class="sim-region-box" aria-hidden="true" style={bounds(el())} />}</Show>
+    </div>
+  )
+}
+
+export default function InspectorCanvas(props: InspectorOverlayProps) {
+  const ctx = usePlugin<typeof Simulator>()
+  const [tools, setTools] = createSignal<JSX.Element>()
+  const shot = () => props.capture.shot
+
+  return (
+    <Viewport
+      aspect={shot().width / shot().height}
+      imageWidth={shot().width}
+      dragToPan={!props.drawing}
+      tools={tools()}
+    >
+      <div class="sim-screen" tabindex={-1} dir="ltr">
+        <img src={shot().image} draggable={false} alt={ctx.t("screenshot")} />
+        <InspectorOverlay {...props} onTools={(value) => setTools(() => value)} />
       </div>
     </Viewport>
   )

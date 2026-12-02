@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, REMOTE_SERVER, seed, SERVER, session, sessionHref, tabKey } from "../utils/app"
-import { mockIosReview, mockReviewPhones, openInteractScreen } from "../utils/ios-review"
+import { mockIosReview, mockReviewPhones, mockViewHierarchy, openInteractScreen } from "../utils/ios-review"
 import { mockRemoteServer, openSession } from "../utils/workspace"
 
 test.use({ hasTouch: true })
@@ -915,3 +915,40 @@ for (const scenario of ["default device replaced", "manual discovery failed"] as
     expect(discoveries).toBe(failed ? 3 : 2)
   })
 }
+
+test("dragging a zoomed inspection pans without selecting and a tap still inspects", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 850 })
+  await openSession(page, { name: "Pan", seed: { panes: { ses_pan: { review: true } } } })
+  await mockIosReview(page, "ses_pan")
+  await mockViewHierarchy(page, "ses_pan")
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
+  const selected = viewport.getByRole("button", { name: "Review", exact: true })
+  const photos = viewport.getByRole("button", { name: "Photos", exact: true })
+  await selected.click()
+  const zoomIn = panel.getByRole("button", { name: "Zoom in", exact: true })
+
+  for (let i = 0; i < 6; i++) await zoomIn.click()
+  const reset = panel.getByRole("button", { name: "Reset image zoom" })
+  await expect(reset).toHaveText("400%")
+  await photos.hover()
+  const rect = await photos.boundingBox()
+
+  if (!rect) throw new Error("Missing Photos target")
+  const x = rect.x + rect.width / 2
+  const y = rect.y + rect.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - 32, y - 34, { steps: 4 })
+  await page.mouse.up()
+  await expect(viewport).toHaveJSProperty("scrollLeft", 32)
+  await expect(viewport).toHaveJSProperty("scrollTop", 34)
+  await expect(selected).toHaveAttribute("aria-pressed", "true")
+  await photos.tap()
+  await expect(photos).toHaveAttribute("aria-pressed", "true")
+  await reset.press("Enter")
+  await expect(reset).toHaveText("100%")
+  await expect(viewport).toHaveJSProperty("scrollLeft", 0)
+  await expect(viewport).toHaveJSProperty("scrollTop", 0)
+})

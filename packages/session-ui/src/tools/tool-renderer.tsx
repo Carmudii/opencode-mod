@@ -1708,6 +1708,38 @@ function ReadImage(props: { path: string; onContentRendered?: () => void }) {
 }
 
 ToolRegistry.register({
+  name: "ios_review_list",
+  render(props) {
+    const i18n = useI18n()
+
+    return (
+      <BasicTool
+        {...props}
+        icon="comment"
+        hasContent={!!props.output}
+        defer
+        trigger={{
+          title: i18n.t("ui.tool.simulatorReview"),
+          subtitle: i18n.t(
+            props.input.unresolved === true ? "ui.tool.simulatorReview.unresolved" : "ui.tool.simulatorReview.all",
+          ),
+        }}
+      >
+        <div
+          data-component="tool-output"
+          data-scrollable
+          tabIndex={-1}
+          role="region"
+          aria-label={i18n.t("ui.scrollView.ariaLabel")}
+        >
+          <pre>{props.output}</pre>
+        </div>
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
   name: "list",
   render(props) {
     const i18n = useI18n()

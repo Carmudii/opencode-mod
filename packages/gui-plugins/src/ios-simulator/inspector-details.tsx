@@ -1,5 +1,5 @@
 import { Predicate } from "effect"
-import { For, Show, type JSX } from "solid-js"
+import { children, For, Show, type JSX } from "solid-js"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import type { ExperimentalIosSimulatorSourceMapOutput as Mapping } from "@opencode/client/promise"
@@ -68,9 +68,11 @@ export function InspectorDetails(props: {
   modifiers: readonly string[]
   constraints: readonly { key: string; label: string; identifier?: string; edgeId?: string }[]
   source?: JSX.Element
-  comments: readonly string[]
+  comments: JSX.Element
   review?: (target: string, trigger?: HTMLElement) => void
 }) {
+  const comments = children(() => props.comments)
+
   function Section(section: { title: string; origin?: string; rows?: Row[]; children?: JSX.Element }) {
     return (
       <section class="sim-property-section">
@@ -418,10 +420,8 @@ export function InspectorDetails(props: {
           </For>
         </Section>
       </Show>
-      <Show when={props.comments.length}>
-        <Section title="Comments">
-          <For each={props.comments}>{(comment) => <p>{comment}</p>}</For>
-        </Section>
+      <Show when={comments.toArray().length}>
+        <Section title="Comments">{comments()}</Section>
       </Show>
     </div>
   )

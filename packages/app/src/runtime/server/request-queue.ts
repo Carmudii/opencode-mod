@@ -138,6 +138,9 @@ export function createRequestQueue(input: {
       // The decoder accepts strings and leaves opaque request bodies untouched.
       const simulator = prefix + "/api/experimental/ios-simulator/"
 
+      const reviewCapture =
+        request.method === "GET" && url.pathname === simulator + "snapshot" && request.headers.get("Priority") === "u=1"
+
       const simulatorRunner =
         (request.method === "GET" &&
           (url.pathname === simulator + "snapshot" || url.pathname === simulator + "live-hierarchy")) ||
@@ -150,8 +153,8 @@ export function createRequestQueue(input: {
         type: "request.arrived",
         method: request.method,
         url: request.url,
-        group: kind.group,
-        priority: kind.priority,
+        group: reviewCapture ? "simulatorReview" : kind.group,
+        priority: reviewCapture ? 1 : kind.priority,
         now: now(),
       })
 

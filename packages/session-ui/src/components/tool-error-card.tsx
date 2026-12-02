@@ -70,6 +70,7 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     const map = new Map([
       ["read", "ui.tool.read"],
       ["list", "ui.tool.list"],
+      ["ios_review_list", "ui.tool.simulatorReview"],
       ["glob", "ui.tool.glob"],
       ["grep", "ui.tool.grep"],
       ["subagent", "ui.tool.agent.default"],

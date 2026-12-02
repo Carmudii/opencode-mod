@@ -5,6 +5,7 @@ export type ViewDebuggerRow = {
   parent?: number
   depth?: number
   label: string
+  accessibilityRole?: string
   frame?: { x: number; y: number; width: number; height: number }
   quad?: readonly Point[]
   contentsReason?: string

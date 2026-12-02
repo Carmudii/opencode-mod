@@ -3,15 +3,21 @@ import { Button } from "@opencode/ui/button"
 
 export default function Viewport(props: {
   passive?: boolean
+  dragToPan?: boolean
   aspect?: number
   imageWidth?: number
+  tools?: JSX.Element
   children: JSX.Element
 }) {
   const [zoom, setZoom] = createSignal(1)
   const [pan, setPan] = createSignal(false)
+  const locked = () => !props.passive && props.dragToPan !== false && pan()
   let viewport: HTMLDivElement | undefined
+  let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
 
-  let drag: { x: number; y: number; left: number; top: number } | undefined
+  function release(event: PointerEvent) {
+    if (event.pointerId === drag?.id) drag = undefined
+  }
 
   function resize(value: number) {
     setZoom(value)
@@ -26,23 +32,38 @@ export default function Viewport(props: {
     <div class="sim-camera">
       <div
         class="sim-stage"
+        classList={{ "cursor-grab active:cursor-grabbing": props.dragToPan && zoom() > 1 }}
         ref={viewport}
         role="region"
         aria-label="Simulator image viewport"
         tabindex={0}
-        data-pan={!props.passive && pan()}
+        data-pan={locked()}
         onPointerDown={(event) => {
-          if (props.passive || !pan() || event.pointerType !== "mouse" || event.button !== 0) return
+          if (props.passive || zoom() === 1 || (!props.dragToPan && !locked())) return
+
+          if (event.pointerType !== "mouse" || event.button !== 0) return
           const view = event.currentTarget
-          view.setPointerCapture(event.pointerId)
-          drag = { x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop }
+          // Keep ordinary clicks on their original control until the pointer starts a drag.
+          event.target.setPointerCapture(event.pointerId)
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop }
         }}
         onPointerMove={(event) => {
-          if (drag && event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.scrollTo(drag.left + drag.x - event.clientX, drag.top + drag.y - event.clientY)
+          if (!drag || drag.id !== event.pointerId) return
+          const view = event.currentTarget
+          const dx = event.clientX - drag.x
+          const dy = event.clientY - drag.y
+
+          if (!view.hasPointerCapture(event.pointerId)) {
+            if (Math.hypot(dx, dy) < 4) return
+            view.setPointerCapture(event.pointerId)
+          }
+
+          view.scrollTo(drag.left - dx, drag.top - dy)
         }}
-        onLostPointerCapture={() => {
-          drag = undefined
+        onPointerUp={release}
+        onPointerCancel={release}
+        onLostPointerCapture={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) release(event)
         }}
         style={{
           "--sim-zoom": zoom(),
@@ -63,9 +84,15 @@ export default function Viewport(props: {
           <Button size="small" aria-label="Zoom in" disabled={zoom() >= 4} onClick={() => resize(zoom() + 0.5)}>
             +
           </Button>
-          <Button size="small" aria-pressed={pan()} disabled={zoom() === 1} onClick={() => setPan(!pan())}>
+          <Button
+            size="small"
+            aria-pressed={locked()}
+            disabled={zoom() === 1 || props.dragToPan === false}
+            onClick={() => setPan(!pan())}
+          >
             Pan
           </Button>
+          {props.tools}
         </div>
       </Show>
     </div>

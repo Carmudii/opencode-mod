@@ -1,4 +1,4 @@
-import { batch, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { batch, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { createKeyed, createLatest, Style, usePanel, usePlugin, type PanelProps } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
@@ -15,11 +15,12 @@ import Hierarchy from "./hierarchy"
 import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
-import InspectorCanvas, { type CommentAnchor } from "./inspector-canvas"
+import InspectorCanvas, { InspectorOverlay, type CommentAnchor } from "./inspector-canvas"
 import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
 import { liveHierarchy } from "./live-hierarchy"
+import type { Picture } from "./live-frame"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import { ReviewTarget } from "./review"
@@ -27,6 +28,7 @@ import {
   elementLocator,
   matchingElement,
   measuredForeground,
+  thumbnail,
   type Component,
   type ElementLocator,
 } from "./review-evidence"
@@ -136,6 +138,173 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (live.unavailable()) return ctx.t(live.tree() ? "liveTreeStale" : "liveTreeUnavailable")
     if (live.checking()) return ctx.t("liveTreeUpdating")
   })
+
+  const [observed, setObserved] = createSignal<() => Picture | undefined>()
+  const [liveTools, setLiveTools] = createSignal<JSX.Element>()
+  const [liveReview, setLiveReview] = createSignal<Selection & { point: CommentAnchor }>()
+  const [liveEvidence, setLiveEvidence] = createSignal<Selection>()
+  const [livePreview, setLivePreview] = createSignal<string>()
+  const [liveReviewLoading, setLiveReviewLoading] = createSignal(false)
+  const [liveReviewError, setLiveReviewError] = createSignal("")
+  let liveRequest: AbortController | undefined
+
+  const aligned = createMemo(() => {
+    const tree = live.tree()
+
+    if (!tree?.cursor || live.unavailable() || live.checking() || tree.width <= 0 || tree.height <= 0) return false
+    const picture = observed()?.()
+
+    if (!picture || Math.sign(picture.imageWidth - picture.imageHeight) !== Math.sign(tree.width - tree.height))
+      return false
+    // sim-video rounds its two scaled pixel axes independently.
+
+    return (
+      Math.abs(picture.imageWidth * tree.height - picture.imageHeight * tree.width) <= Math.max(tree.width, tree.height)
+    )
+  })
+
+  const liveScreen = createMemo<SceneCapture | undefined>(() => {
+    const tree = live.tree()
+
+    if (!aligned() || !tree) return
+
+    return {
+      udid: tree.udid,
+      scene: scene(),
+      revision: revision(),
+      detail: "quick",
+      at: tree.capturedAt,
+      shot: {
+        udid: tree.udid,
+        width: tree.width,
+        height: tree.height,
+        hierarchyKind: tree.hierarchyKind,
+        elements: tree.elements,
+        get image() {
+          return observed()?.()?.image ?? ""
+        },
+      },
+    }
+  })
+
+  function closeLiveReview() {
+    liveRequest?.abort()
+    liveRequest = undefined
+    setLiveReview(undefined)
+    setLiveEvidence(undefined)
+    setLivePreview(undefined)
+    setLiveReviewLoading(false)
+    setLiveReviewError("")
+  }
+
+  createKeyed(
+    () =>
+      watching() &&
+      panel.visible() &&
+      visible() &&
+      !!deviceId() && {
+        api: api(),
+        session: props.session.id,
+        device: deviceId(),
+        scene: scene(),
+        revision: revision(),
+      },
+    () => onCleanup(closeLiveReview),
+    {
+      equals: (a, b) =>
+        a.api === b.api &&
+        a.session === b.session &&
+        a.device === b.device &&
+        a.scene === b.scene &&
+        a.revision === b.revision,
+    },
+  )
+
+  async function reviewLive(original: Component, point: CommentAnchor, selected?: number) {
+    const origin = liveScreen()
+    const displayed = observed()?.()
+
+    if (!origin || !displayed || liveReviewLoading()) return
+
+    if (selected !== undefined && origin.shot.elements[selected] !== original) return
+    closeLiveReview()
+    const controller = new AbortController()
+    liveRequest = controller
+
+    const pressed = {
+      ...origin,
+      at: new Date(displayed.capturedAt ?? Date.now()).toISOString(),
+      shot: {
+        ...origin.shot,
+        image: displayed.image,
+        elements: selected === undefined ? [] : origin.shot.elements,
+      },
+    }
+
+    batch(() => {
+      setLiveReviewLoading(true)
+      setLiveReview({
+        capture: pressed,
+        element: original,
+        index: selected,
+        point,
+      })
+    })
+
+    try {
+      const preview = thumbnail(pressed.shot, original).then((image) => {
+        if (!controller.signal.aborted) setLivePreview(image)
+      })
+      // Identified elements can match across projections. Anonymous elements require the original AX path.
+
+      const detail = original.identifier ? "full" : "quick"
+
+      const [, shot] = await Promise.all([
+        preview,
+        selected === undefined ? undefined : capture(api(), origin.udid, controller.signal, detail, "review"),
+      ])
+
+      if (controller.signal.aborted) return
+
+      if (!shot) return
+      const index = matchingElement(shot, elementLocator(pressed.shot, original))
+      const element = index === undefined ? undefined : shot.elements[index]
+      const orientation = pressed.shot.elements[0]?.attributes?.interfaceOrientation
+      const nextOrientation = shot.elements[0]?.attributes?.interfaceOrientation
+      const now = liveScreen()
+
+      if (
+        !element ||
+        element.label !== original.label ||
+        element.role !== original.role ||
+        element.x !== original.x ||
+        element.y !== original.y ||
+        element.width !== original.width ||
+        element.height !== original.height ||
+        ("udid" in shot && shot.udid !== origin.udid) ||
+        !now ||
+        now.udid !== origin.udid ||
+        pressed.shot.width !== shot.width ||
+        pressed.shot.height !== shot.height ||
+        now.shot.width !== pressed.shot.width ||
+        now.shot.height !== pressed.shot.height ||
+        (orientation && nextOrientation && orientation !== nextOrientation)
+      )
+        throw new Error(ctx.t("liveReviewChanged"))
+      setLiveEvidence({ capture: { ...pressed, detail, shot }, element, index })
+    } catch (cause) {
+      if (!controller.signal.aborted) setLiveReviewError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (!controller.signal.aborted) setLiveReviewLoading(false)
+    }
+  }
+
+  function pickLive(index: number) {
+    live.select(index)
+
+    if (side() === "hierarchy") closeSide()
+  }
+
   let captureSelection: { udid: string; scene: number; locator: ElementLocator } | undefined
 
   const bundleId = createMemo(() => {
@@ -390,6 +559,29 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         identifier: metadata.layer.identifier ?? "",
         target: { viewHierarchy: metadata.view },
       }
+
+    if (watching()) {
+      const pin = liveReview()
+
+      if (!pin) return
+      // Keep the editor mounted while the on-demand capture verifies its target and full path.
+
+      return {
+        get capture() {
+          return liveEvidence()?.capture ?? pin.capture
+        },
+        get index() {
+          return liveEvidence()?.index ?? pin.index
+        },
+        title: title(pin),
+        identifier: pin.element.identifier,
+        target: {
+          get element() {
+            return liveEvidence()?.element ?? pin.element
+          },
+        },
+      }
+    }
     const row = selection()
     if (!row) return
     return {
@@ -434,6 +626,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   )
 
   function clearSelection() {
+    closeLiveReview()
     captureSelection = undefined
     resume.selection = undefined
     resume.layerSelection = undefined
@@ -448,8 +641,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
 
   function toggle3D() {
+    const displayed = current()
     batch(() => {
-      if (current()?.native) clearSelection()
+      if (!view3D() && displayed?.native) {
+        requestApp({ udid: displayed.udid, value: displayed.native.scene.bundleId })
+        editApp(undefined)
+      }
+      if (displayed?.native) clearSelection()
       else closeComment()
       setLayout(undefined)
       draw(false)
@@ -749,7 +947,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             }
           >
             <div class="sim-tools-content">
-              <Show when={inspect() && !view3D() && current()}>
+              <Show when={inspect() && !view3D() && (current() || liveScreen())}>
                 <Button
                   size="small"
                   variant="ghost"
@@ -901,11 +1099,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 selected={watching() ? live.selected() : selectedIndex()}
                 onSelect={(index) => {
                   if (!watching()) return pick(index)
-                  live.select(index)
-                  if (side() === "hierarchy") closeSide()
+                  pickLive(index)
                 }}
-                onHover={watching() ? undefined : setHover}
-                onFocusElement={watching() ? undefined : setHover}
+                onHover={setHover}
+                onFocusElement={setHover}
               />
             )}
           </Show>
@@ -1002,6 +1199,46 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     api={api()}
                     revision={revision()}
                     interactive={!inspect()}
+                    watching={watching()}
+                    drawing={drawing()}
+                    tools={watching() ? liveTools() : undefined}
+                    onObserved={(read) => setObserved(() => read)}
+                    overlay={
+                      <Show when={liveScreen()}>
+                        {(screen) => (
+                          <InspectorOverlay
+                            capture={screen()}
+                            selected={live.selected()}
+                            hover={hover()}
+                            drawing={drawing()}
+                            onTools={(tools) => setLiveTools(() => tools)}
+                            onSelect={pickLive}
+                            onHover={setHover}
+                            onComment={(index, point) => {
+                              pickLive(index)
+                              const element = screen().shot.elements[index]
+
+                              if (element) void reviewLive(element, point, index)
+                            }}
+                            pending={pendingNotes()}
+                            onMarker={(index, id) => {
+                              pickLive(index)
+                              ctx.links.open({ origin: ctx.id, href: id, session: props.session })
+                            }}
+                            onRegion={(element, trigger) => {
+                              const box = trigger.getBoundingClientRect()
+                              const { width, height } = screen().shot
+                              draw(false)
+                              void reviewLive(element, {
+                                trigger,
+                                x: box.left + ((element.x + element.width / 2) / width) * box.width,
+                                y: box.top + ((element.y + element.height / 2) / height) * box.height,
+                              })
+                            }}
+                          />
+                        )}
+                      </Show>
+                    }
                     onLoading={(read) => setScreenLoading(() => read)}
                     fallback={
                       (!inspect() || watching()) && resume.lastFrame?.udid === udid
@@ -1090,7 +1327,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             )}
           </Show>
           <Show
-            when={watching()}
+            when={watching() && !liveReview()}
             fallback={
               <Show
                 keyed
@@ -1122,6 +1359,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                           onClick={(event) => {
                             const trigger = event.currentTarget
                             const box = trigger.getBoundingClientRect()
+
+                            if (watching()) return
                             freeze(row.capture)
                             setAnchor({ trigger, x: box.left, y: box.bottom })
                           }}
@@ -1143,9 +1382,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         title={row.title}
                         onLayout={setLayout}
                         pending={pendingNotes()}
-                        commentAt={anchor()}
-                        onCommentClose={closeComment}
-                        onCommentOpenChange={(open) => freeze(open ? row.capture : undefined)}
+                        commentAt={liveReview()?.point ?? anchor()}
+                        commentPreview={livePreview()}
+                        foregroundBundleId={liveReview() && measuredForeground(row.capture.shot)?.bundleId}
+                        commentPending={!!liveReview() && liveReviewLoading()}
+                        commentError={liveReviewError()}
+                        onCommentClose={() => (watching() ? closeLiveReview() : closeComment())}
+                        onCommentOpenChange={(open) => {
+                          if (!watching()) freeze(open ? row.capture : undefined)
+                        }}
                       />
                     </>
                   )
@@ -1158,6 +1403,21 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 <>
                   <div class="sim-selection">
                     <h3 dir="auto">{element().label || element().identifier || element().role || ctx.t("element")}</h3>
+                    <IconButton
+                      variant="ghost"
+                      aria-label={ctx.t("commentElement")}
+                      title={ctx.t("commentElement")}
+                      icon={<ctx.ui.Icon name="comment" />}
+                      disabled={!liveScreen() || liveReviewLoading()}
+                      onClick={(event) => {
+                        const index = live.selected()
+
+                        if (index === undefined) return
+                        const trigger = event.currentTarget
+                        const box = trigger.getBoundingClientRect()
+                        void reviewLive(element(), { trigger, x: box.left, y: box.bottom }, index)
+                      }}
+                    />
                   </div>
                   <InspectorDetails
                     element={element()}

@@ -206,6 +206,32 @@ describe("line comment editor machine", () => {
     expect(footer.effects).toEqual([{ type: "submit", mode: "primary", value: "@src/a" }])
   })
 
+  test("verification can block both submissions while a draft remains editable and cancellable", () => {
+    const state = createLineCommentEditorState()
+    const settings = config({ value: "Review this", alternateSubmit: { disabled: false }, submitDisabled: true })
+    expect(viewLineCommentEditor(state, settings)).toMatchObject({
+      canSubmit: false,
+      defaultDisabled: true,
+      compactDisabled: true,
+      compactCancel: false,
+      submitting: false,
+    })
+
+    for (const event of [
+      key("Enter", settings),
+      key("Enter", settings, { meta: true }),
+      { type: "action.clicked", modified: false, config: settings } as const,
+      { type: "submit.requested", config: settings } as const,
+    ])
+      expect(transitionLineCommentEditor(state, event).effects).toEqual([])
+    expect(transitionLineCommentEditor(state, key("Escape", settings)).effects).toEqual([
+      { type: "cancel", blur: true },
+    ])
+    expect(transitionLineCommentEditor(state, key("Enter", { ...settings, submitDisabled: false })).effects).toEqual([
+      { type: "submit", mode: "primary", value: "Review this" },
+    ])
+  })
+
   test("a submitting editor swallows Enter and Escape without acting", () => {
     const settings = config({ value: "Done", submitting: true })
 
