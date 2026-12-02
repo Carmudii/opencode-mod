@@ -1384,7 +1384,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         pending={pendingNotes()}
                         commentAt={liveReview()?.point ?? anchor()}
                         commentPreview={livePreview()}
-                        foregroundBundleId={liveReview() && measuredForeground(row.capture.shot)?.bundleId}
+                        foregroundBundleId={liveReview() ? measuredForeground(row.capture.shot)?.bundleId : undefined}
                         commentPending={!!liveReview() && liveReviewLoading()}
                         commentError={liveReviewError()}
                         onCommentClose={() => (watching() ? closeLiveReview() : closeComment())}
