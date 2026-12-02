@@ -117,10 +117,13 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
 
   const [paintedHover, paintHover] = createSignal<Target>()
   // Pointer leave/enter and keyboard blur/focus can all occur within the same frame.
-  createKeyed(hoverTarget, (target) => {
+
+  function scheduleHover(target?: Target) {
     const frame = requestAnimationFrame(() => paintHover(target))
     onCleanup(() => cancelAnimationFrame(frame))
-  })
+  }
+
+  createKeyed(hoverTarget, scheduleHover, { otherwise: () => scheduleHover() })
 
   const hoveredIndex = createMemo(() => {
     const item = paintedHover()
