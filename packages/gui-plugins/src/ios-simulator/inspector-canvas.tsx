@@ -325,6 +325,7 @@ export default function InspectorCanvas(props: InspectorOverlayProps) {
       aspect={shot().width / shot().height}
       imageWidth={shot().width}
       dragToPan={!props.drawing}
+      trackpadZoom
       tools={tools()}
     >
       <div class="sim-screen" tabindex={-1} dir="ltr">

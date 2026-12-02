@@ -1,9 +1,12 @@
-import { createSignal, Show, type JSX } from "solid-js"
+import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
+import { createKeyed } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import { bindTrackpadZoom } from "./trackpad-zoom"
 
 export default function Viewport(props: {
   passive?: boolean
   dragToPan?: boolean
+  trackpadZoom?: boolean
   aspect?: number
   imageWidth?: number
   tools?: JSX.Element
@@ -14,19 +17,54 @@ export default function Viewport(props: {
   const locked = () => !props.passive && props.dragToPan !== false && pan()
   let viewport: HTMLDivElement | undefined
   let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
+  let source: { gesture: number; x: number; y: number } | undefined
 
   function release(event: PointerEvent) {
     if (event.pointerId === drag?.id) drag = undefined
   }
 
-  function resize(value: number) {
-    setZoom(value)
+  function resize(value: number, anchor?: { x: number; y: number; gesture: number }) {
+    const next = Math.max(1, Math.min(4, value))
 
-    if (value === 1) {
+    if (next === zoom() && anchor) return
+    const screen = anchor && viewport?.querySelector(".sim-screen")
+
+    if (!anchor) source = undefined
+    else if (screen && source?.gesture !== anchor.gesture) {
+      const rect = screen.getBoundingClientRect()
+
+      if (!rect.width || !rect.height) return
+      // Keep the original point even while the centered image is still too small to scroll.
+      source = {
+        gesture: anchor.gesture,
+        x: (anchor.x - rect.left) / rect.width,
+        y: (anchor.y - rect.top) / rect.height,
+      }
+    }
+
+    setZoom(next)
+
+    if (next === 1) {
       setPan(false)
       viewport?.scrollTo(0, 0)
+    } else if (anchor && screen && source) {
+      const after = screen.getBoundingClientRect()
+      viewport?.scrollBy(after.left + source.x * after.width - anchor.x, after.top + source.y * after.height - anchor.y)
     }
   }
+
+  onMount(() => {
+    const view = viewport
+
+    if (!view) return
+    createKeyed(
+      () => props.trackpadZoom && !props.passive,
+      () => {
+        source = undefined
+        onCleanup(bindTrackpadZoom(view, (factor, x, y, gesture) => resize(zoom() * factor, { x, y, gesture })))
+      },
+    )
+  })
 
   return (
     <div class="sim-camera">
@@ -79,7 +117,7 @@ export default function Viewport(props: {
             −
           </Button>
           <Button size="small" aria-label="Reset image zoom" title="Reset image zoom" onClick={() => resize(1)}>
-            {zoom() * 100}%
+            {Math.round(zoom() * 100)}%
           </Button>
           <Button size="small" aria-label="Zoom in" disabled={zoom() >= 4} onClick={() => resize(zoom() + 0.5)}>
             +

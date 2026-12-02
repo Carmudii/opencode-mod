@@ -3,6 +3,7 @@ import { expect, test, type Page, type Request } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { holdRoute, sessionHref } from "../utils/app"
 import { mockIosReview, mockReviewPhones } from "../utils/ios-review"
+import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
 const gates = [
@@ -238,6 +239,82 @@ async function openStation(page: Page) {
     photo: panel.getByRole("img", { name: "Simulator screenshot" }),
   }
 }
+
+test("trackpad pinch zooms Capture and Live without zooming the dashboard", async ({ page }) => {
+  const simulator = await openStation(page)
+  const reset = simulator.panel.getByRole("button", { name: "Reset image zoom" })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
+    for (const mode of ["Capture", "Live"] as const) {
+      if (mode === "Live") await simulator.watch.click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0][mode === "Live" ? "jpeg" : "png"])
+      await expect(reset).toHaveText("100%")
+      const fit = await simulator.photo.boundingBox()
+
+      if (!fit) throw new Error("Missing simulator image")
+      const point = { x: Math.round(fit.x + fit.width * 0.6), y: Math.round(fit.y + fit.height * 0.45) }
+
+      expect(await pinchTrackpad(page, point, 1.65)).toBe(true)
+      const percent = parseInt(await reset.innerText())
+      expect(percent).toBeGreaterThan(150)
+      expect(percent).toBeLessThan(180)
+      expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1)
+      await expect.poll(async () => (await simulator.photo.boundingBox())?.width ?? 0).toBeGreaterThan(fit.width * 1.5)
+
+      if (mode === "Live") {
+        simulator.publish("a", 1)
+        await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+        await expect(reset).toHaveText(percent + "%")
+      }
+
+      expect(await pinchTrackpad(page, point, 0.8)).toBe(true)
+      const smaller = parseInt(await reset.innerText())
+      expect(smaller).toBeGreaterThan(100)
+      expect(smaller).toBeLessThan(percent)
+      expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1)
+      await reset.click()
+      expect(await webkitPinch(page, point, [1.12, 1.27, 1.4])).toEqual([true, true, true, true, true])
+      await expect(reset).toHaveText("140%")
+      await simulator.panel.getByRole("button", { name: "Zoom in", exact: true }).click()
+      await expect(reset).toHaveText("190%")
+      await simulator.panel.getByRole("button", { name: "Zoom out", exact: true }).click()
+      await expect(reset).toHaveText("140%")
+      await webkitPinch(page, point, [4])
+      await expect(reset).toHaveText("400%")
+      await expect(simulator.panel.getByRole("button", { name: "Zoom in", exact: true })).toBeDisabled()
+      await webkitPinch(page, point, [0.2])
+      await expect(reset).toHaveText("100%")
+      await expect(simulator.panel.getByRole("button", { name: "Zoom out", exact: true })).toBeDisabled()
+    }
+
+    // Live and Interact share the manual camera for this device.
+    const plus = simulator.panel.getByRole("button", { name: "Zoom in", exact: true })
+    const pan = simulator.panel.getByRole("button", { name: "Pan", exact: true })
+    await plus.click()
+    await plus.click()
+    await expect(reset).toHaveText("200%")
+    await pan.click()
+    await expect(pan).toHaveAttribute("aria-pressed", "true")
+    const interact = simulator.panel.getByRole("button", { name: "Interact", exact: true })
+    await interact.click()
+    await expect(interact).toHaveAttribute("aria-pressed", "true")
+    await expect(reset).toHaveText("200%")
+    await expect(pan).toHaveAttribute("aria-pressed", "true")
+    await plus.click()
+    await expect(reset).toHaveText("250%")
+    await simulator.panel.getByRole("button", { name: "Inspect", exact: true }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await expect(reset).toHaveText("250%")
+    await expect(pan).toHaveAttribute("aria-pressed", "true")
+
+    expect(simulator.snapshots).toEqual(["a/full"])
+    expect(simulator.input).toEqual([])
+  } finally {
+    simulator.stop()
+  }
+})
 
 test("watching a moving screen is passive and a review keeps the frame measured by Capture to inspect", async ({
   page,

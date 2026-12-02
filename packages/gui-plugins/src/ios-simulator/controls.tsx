@@ -640,6 +640,7 @@ export default function Controls(
         aspect={layout()?.aspect}
         imageWidth={layout()?.imageWidth}
         passive={!interactive() && !props.watching}
+        trackpadZoom={props.watching}
         dragToPan={props.watching ? !props.drawing : undefined}
         tools={props.tools}
       >

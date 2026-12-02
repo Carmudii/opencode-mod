@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, REMOTE_SERVER, seed, SERVER, session, sessionHref, tabKey } from "../utils/app"
 import { mockIosReview, mockReviewPhones, mockViewHierarchy, openInteractScreen } from "../utils/ios-review"
+import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { mockRemoteServer, openSession } from "../utils/workspace"
 
 test.use({ hasTouch: true })
@@ -196,6 +197,38 @@ for (const scheme of ["dark", "light"] as const) {
     await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     await page.screenshot({ path: info.outputPath("inspect-narrow.png") })
 
+    const inspection = panel.getByRole("img", { name: "Simulator screenshot" })
+    const reset = panel.getByRole("button", { name: "Reset image zoom" })
+    await expect(reset).toHaveText("100%")
+    const before = await inspection.boundingBox()
+    const area = await viewport.boundingBox()
+
+    if (!before || !area) throw new Error("Missing fitted inspection")
+    const point = { x: Math.round(before.x + before.width * 0.62), y: Math.round(before.y + before.height * 0.4) }
+    const u = (point.x - before.x) / before.width
+    const v = (point.y - before.y) / before.height
+
+    const anchorDrift = async () => {
+      const after = await inspection.boundingBox()
+
+      if (!after) throw new Error("Missing pinched inspection")
+
+      return Math.max(Math.abs(after.x + u * after.width - point.x), Math.abs(after.y + v * after.height - point.y))
+    }
+
+    const steps = [1.1, 1.4, 1.9, 2.4, 3]
+    expect(await webkitPinch(page, point, steps)).toEqual(Array(steps.length + 2).fill(true))
+    await expect(reset).toHaveText("300%")
+    expect(before.width * 3).toBeGreaterThan(area.width)
+    expect(before.height * 3).toBeGreaterThan(area.height)
+    await expect.poll(anchorDrift).toBeLessThanOrEqual(2)
+    expect(await pinchTrackpad(page, point, 1.15)).toBe(true)
+    await expect(reset).not.toHaveText("300%")
+    await expect.poll(anchorDrift).toBeLessThanOrEqual(2)
+    const pan = panel.getByRole("button", { name: "Pan", exact: true })
+    await pan.click()
+    await expect(pan).toHaveAttribute("aria-pressed", "true")
+
     const inFlight = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const frames: (string | null)[] = []
@@ -235,7 +268,9 @@ for (const scheme of ["dark", "light"] as const) {
     expect(body.action.type).toBe("tap")
     expect(Math.abs(body.action.x - 393 / 2)).toBeLessThan(2)
     expect(Math.abs(body.action.y - 852 / 2)).toBeLessThan(2)
+    await expect(reset).toHaveText("100%")
     const zoom = panel.getByRole("button", { name: "Zoom in" })
+    await expect(pan).toHaveAttribute("aria-pressed", "false")
     await zoom.click()
     await zoom.click()
     await zoom.click()
@@ -259,8 +294,8 @@ for (const scheme of ["dark", "light"] as const) {
     const clip = await viewport.boundingBox()
 
     if (!rect || !clip) throw new Error("Missing zoomed simulator bounds")
-    const x = clip.x + clip.width / 2
-    const y = clip.y + clip.height / 2
+    const x = clip.x + clip.width * 0.37
+    const y = clip.y + clip.height * 0.62
     const hit = page.waitForRequest("**/ios-simulator/action")
     await page.touchscreen.tap(x, y)
     const result = (await hit).postDataJSON()
@@ -275,6 +310,7 @@ for (const scheme of ["dark", "light"] as const) {
     await panel.getByRole("button", { name: "Inspect", exact: true }).tap()
     release.resolve()
     await expect(panel.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", /^data:image\/png/)
+    await expect(reset).toHaveText("100%")
     const framesAtCapture = frames.length
     await panel.getByRole("button", { name: "Tools", exact: true }).click()
     const tools = page.getByRole("dialog", { name: "Tools" })

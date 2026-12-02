@@ -4,6 +4,7 @@ import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import type Simulator from "./index"
 import type { CommentAnchor } from "./inspector-canvas"
 import { screenRegions, type ScreenRect } from "./screen-regions"
+import { bindTrackpadZoom } from "./trackpad-zoom"
 import type words from "./view-debugger-i18n"
 import {
   corners,
@@ -447,6 +448,13 @@ export default function ViewDebugger(props: Props) {
   }
 
   onMount(() => {
+    onCleanup(
+      bindTrackpadZoom(
+        stage,
+        (factor, x, y) => zoom(factor, local(x, y)),
+        () => touches.size === 0,
+      ),
+    )
     window.addEventListener("blur", cancelDrag)
     window.addEventListener("pagehide", cancelDrag)
     onCleanup(() => window.removeEventListener("pagehide", cancelDrag))
@@ -531,10 +539,11 @@ export default function ViewDebugger(props: Props) {
         data-pan={pan()}
         onKeyDown={key}
         on:wheel={(e) => {
+          if (e.ctrlKey) return
           e.preventDefault()
           const units = [1, 16, size().y][e.deltaMode] ?? 1
 
-          if (!e.ctrlKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+          if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
             change((c) => ({
               ...c,
               pan: { x: c.pan.x - (e.deltaX || e.deltaY) * units, y: c.pan.y - (e.shiftKey ? 0 : e.deltaY) * units },

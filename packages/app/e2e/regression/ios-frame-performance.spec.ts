@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { mockIosReview, openInteractScreen } from "../utils/ios-review"
+import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
 for (const scenario of ["recover", "input", "pause", "dispatch wake", "reordered", "switch session"] as const) {
@@ -516,6 +517,7 @@ test("a current host reference avoids repeat capture after idle, while stale and
   const zoom = panel.getByRole("button", { name: "Zoom in" })
 
   for (let i = 0; i < 6; i++) await zoom.click()
+  await expect(panel.getByRole("button", { name: "Reset image zoom" })).toHaveText("400%")
   const measuredBoxes = []
   let scaledBox: { width: number; height: number } | undefined
 
@@ -827,6 +829,46 @@ test("a held simulator drag moves before release, coalesces pending motion, and 
   await surface.click()
   await expect.poll(() => phases.at(-1)?.phase).toBe("cancel")
   expect(actions).toHaveLength(1)
+})
+
+test("Interact keeps its manual zoom and routes ordinary wheel and touch to the guest", async ({ page }) => {
+  const phone = await openInteractScreen(page)
+
+  try {
+    await phone.play()
+    const toolbar = phone.panel.getByRole("group", { name: "Image zoom and pan" })
+    const reset = toolbar.getByRole("button", { name: "Reset image zoom" })
+    const imageSize = () => phone.image.evaluate((image) => [image.clientWidth, image.clientHeight])
+    await expect(reset).toHaveText("100%")
+    const fit = await imageSize()
+
+    await page.mouse.move(phone.target.x, phone.target.y)
+    await page.mouse.wheel(0, 40)
+    await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
+    const scroll = phone.pointers.filter((p) => p.phase !== "keepalive")
+    expect(scroll.map((p) => p.phase)).toEqual(["down", "move", "up"])
+    expect(scroll[2].y).toBeLessThan(scroll[0].y)
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await expect.poll(() => phone.pointers.filter((p) => p.phase === "up").length).toBe(2)
+    const tap = phone.pointers.at(-1)!
+    expect(Math.abs(tap.x - 224)).toBeLessThanOrEqual(2)
+    expect(Math.abs(tap.y - 530)).toBeLessThanOrEqual(2)
+
+    const sent = phone.pointers.length
+    await toolbar.getByRole("button", { name: "Zoom in", exact: true }).click()
+    await expect(reset).toHaveText("150%")
+    const enlarged = await imageSize()
+    expect(enlarged[1]).toBeGreaterThan(fit[1])
+    expect(await webkitPinch(page, phone.target, [1.2, 1.4])).toEqual([false, false, false, false])
+    await expect(reset).toHaveText("150%")
+    expect(await pinchTrackpad(page, phone.target, 1.4)).toBe(false)
+    await expect(reset).toHaveText("150%")
+    expect(await imageSize()).toEqual(enlarged)
+    expect(phone.pointers).toHaveLength(sent)
+    expect(phone.actions).toEqual([])
+  } finally {
+    phone.close()
+  }
 })
 
 test("a native drag follows screen coordinates when the button moves between frames", async ({ page }) => {

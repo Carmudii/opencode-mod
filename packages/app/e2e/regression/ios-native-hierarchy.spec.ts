@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { holdRoute } from "../utils/app"
 import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
+import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
 async function openLayers(page: Page, bundleId: string) {
@@ -78,6 +79,49 @@ test("opening 3D from a measured UIKit tree captures textures for that app", asy
     { sessionID, udid, bundleId, includeTextures: false },
     { sessionID, udid, bundleId },
   ])
+})
+
+test("3D trackpad pinch keeps a layer under the cursor and preserves ordinary wheel navigation", async ({ page }) => {
+  const { panel, launcher, images } = await foregroundFixture(page)
+  await launcher.click()
+  await expect(panel.getByText("UIKit view hierarchy", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "3D View Hierarchy", exact: true }).click()
+
+  const stage = panel.getByRole("region", { name: "3D view hierarchy", exact: true })
+  const layer = stage.locator(`img[src="${images.front}"]`)
+  await expect(layer).toBeVisible()
+
+  const bounds = () =>
+    layer.evaluate((image) => {
+      const { x, y, width } = image.getBoundingClientRect()
+
+      return { x, y, width }
+    })
+
+  const before = await bounds()
+  const anchor = { x: Math.round(before.x + before.width / 5), y: Math.round(before.y + 12) }
+
+  async function expectScaleAtCursor(factor: number) {
+    await expect.poll(async () => (await bounds()).width / before.width).toBeCloseTo(factor, 1)
+    const after = await bounds()
+    const scale = after.width / before.width
+    expect(after.x + (anchor.x - before.x) * scale).toBeCloseTo(anchor.x, 0)
+    expect(after.y + (anchor.y - before.y) * scale).toBeCloseTo(anchor.y, 0)
+  }
+
+  expect(await webkitPinch(page, anchor, [1.2, 1.5])).toEqual([true, true, true, true])
+  await expectScaleAtCursor(1.5)
+  expect(await pinchTrackpad(page, anchor, 1 / 1.5)).toBe(true)
+  await expectScaleAtCursor(1)
+  expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1)
+
+  await page.mouse.move(anchor.x, anchor.y)
+  await page.mouse.wheel(0, -100)
+  await expectScaleAtCursor(Math.exp(0.2))
+  const zoomed = await bounds()
+  await page.mouse.wheel(36, 4)
+  await expect.poll(async () => (await bounds()).x - zoomed.x).toBeCloseTo(-36, 0)
+  expect((await bounds()).y - zoomed.y).toBeCloseTo(-4, 0)
 })
 
 test("2D Inspect keeps the accessibility screenshot and selection when foreground UIKit is unavailable", async ({
