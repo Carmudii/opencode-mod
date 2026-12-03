@@ -36,7 +36,6 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Image } from "@opencode/core/image"
 import { makeReview } from "@opencode/core/ios-review"
-import { Workspace } from "@opencode/schema/workspace"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Snapshot } from "@opencode/core/snapshot"
@@ -377,121 +376,45 @@ describe("Session.prompt", () => {
     }),
   )
 
-  it.effect("delivers simulator review notes with the user message and preserves later edits and deletions", () =>
+  it.effect("delivers a queued simulator note verbatim without creating or changing review threads", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
       const bus = yield* Bus.Service
       const { db } = yield* Database.Service
       const reviews = makeReview(db)
-      const first = simulatorNote(crypto.randomUUID(), "Increase the Save width.")
-      const second = simulatorNote(crypto.randomUUID(), "Keep this label visible.")
-      const unrelated = simulatorNote(crypto.randomUUID(), "An ordinary note")
-      const metadata = {
-        displayText: "Please keep my draft.",
-        comments: [
-          { ...unrelated.card, origin: "review" },
-          { ...unrelated.card, href: first.card.href },
-          { ...unrelated.card, subject: "the selected iOS Simulator component\n{" },
-          { ...unrelated.card, comment: " " },
-          first.card,
-          second.card,
-          first.card,
-        ],
-      }
-      const input = { sessionID, id: messageID, text: "Please keep my draft.", metadata }
-      wakeCalls.length = 0
-      yield* session.prompt(input)
-      expect((yield* reviews.list(sessionID)).comments).toEqual([])
-      yield* SessionInbox.promote(db, bus, sessionID, "steer")
-      expect((yield* reviews.list(sessionID)).comments).toHaveLength(2)
-      for (const { context, card } of [first, second]) {
-        expect(yield* reviews.get(sessionID, card.href)).toMatchObject({
-          ...context,
-          note: card.comment,
-          revision: 1,
-          status: "OPEN",
-        })
-      }
-      expect(wakeCalls).toEqual([sessionID])
-      expect(yield* session.messages({ sessionID })).toMatchObject([{ id: messageID, text: input.text, metadata }])
-      yield* reviews.mutate(
+      const saved = simulatorNote("prior-selection", "A previously submitted note.")
+      yield* reviews.submit(sessionID, [{ ...saved.context, note: saved.card.comment }])
+      const history = yield* reviews.mutate(
         sessionID,
         "/project",
-        {
-          id: first.card.href,
-          revision: 1,
-          action: { type: "edit", note: "Edited on the board" },
-        },
+        { id: saved.card.href, revision: 1, action: { type: "reply", text: "Existing reply" } },
         "developer",
       )
-      const third = simulatorNote(crypto.randomUUID(), "Another selected target")
-      yield* session.prompt({
-        sessionID,
-        text: "Follow up",
-        metadata: { comments: [first.card, third.card] },
-        resume: false,
-      })
-      yield* SessionInbox.promote(db, bus, sessionID, "steer")
-      expect(yield* reviews.get(sessionID, first.card.href)).toMatchObject({ note: "Edited on the board", revision: 2 })
-      expect((yield* reviews.get(sessionID, third.card.href)).note).toBe(third.card.comment)
-      yield* reviews.mutate(
-        sessionID,
-        "/project",
-        { id: second.card.href, revision: 1, action: { type: "delete" } },
-        "developer",
-      )
-      yield* session.prompt({ ...input, resume: false })
-      yield* session.messages({ sessionID })
-      yield* session.log({ sessionID }).pipe(Stream.runDrain)
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(0)
-      expect((yield* reviews.list(sessionID)).comments.map((row) => row.id).sort()).toEqual(
-        [first.card.href, third.card.href].sort(),
-      )
-    }),
-  )
 
-  it.effect("registers only the delivered local replacement of a queued simulator note", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      const bus = yield* Bus.Service
-      const { db } = yield* Database.Service
-      const reviews = makeReview(db)
-      const { card } = simulatorNote(crypto.randomUUID(), "Original")
+      const { card } = simulatorNote("queued-selection", "Widen the Save button.")
       const input = {
         sessionID,
-        text: "Queued",
+        id: messageID,
         delivery: "queue" as const,
         resume: false,
-        metadata: { comments: [card] },
+        text: `iOS review of Save: ${card.comment}\nObserved 34 pt\nReview ID: ${card.href}`,
+        metadata: { displayText: "", comments: [card] },
       }
-      const original = yield* session.prompt(input)
-      const edited = { ...card, comment: "Edited before delivery" }
-      yield* session.prompt({ ...input, metadata: { comments: [edited] } })
-      yield* session.cancelInbox({ sessionID, inboxID: original.id })
+      yield* session.prompt(input)
       expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(0)
-      expect((yield* reviews.list(sessionID)).comments).toEqual([])
-      yield* SessionInbox.promote(db, bus, sessionID, "input")
-      expect((yield* reviews.get(sessionID, card.href)).note).toBe(edited.comment)
-
-      const other = simulatorNote(crypto.randomUUID(), "Another selection")
-      const moved = yield* session.prompt({ ...input, metadata: { comments: [other.card] } })
-      yield* db
-        .update(SessionTable)
-        .set({ workspace_id: Workspace.ID.create() })
-        .where(eq(SessionTable.id, sessionID))
-        .run()
-      yield* SessionInbox.promote(db, bus, sessionID, "input")
-      expect((yield* session.messages({ sessionID })).find((message) => message.id === moved.id)).toMatchObject({
-        text: input.text,
-        metadata: { comments: [other.card] },
-      })
-      expect((yield* reviews.list(sessionID)).comments.map((row) => row.id)).toEqual([card.href])
+      expect(yield* session.messages({ sessionID })).toEqual([])
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(1)
+      yield* session.prompt(input)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(0)
+      expect(yield* session.messages({ sessionID })).toMatchObject([
+        { id: messageID, text: input.text, metadata: input.metadata },
+      ])
+      expect(yield* reviews.list(sessionID)).toEqual(history)
     }),
   )
 
-  it.effect("delivers chat verbatim at the simulator review limit and ignores synthetic or text-only notes", () =>
+  it.effect("delivers all attached simulator notes as message metadata regardless of the legacy review limit", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
@@ -514,9 +437,7 @@ describe("Session.prompt", () => {
         resume: false,
       })
       expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(2)
-      expect(new Set((yield* reviews.list(sessionID)).comments.map((review) => review.id))).toEqual(
-        new Set(selected.slice(0, 128).map((review) => review.href)),
-      )
+      expect((yield* reviews.list(sessionID)).comments).toEqual([])
       const history = yield* session.messages({ sessionID })
       expect(history.find((item) => item.id === sent.id)).toMatchObject({ text: sent.payload.text, metadata })
       expect(history.find((item) => item.id === overflow.id)).toMatchObject({

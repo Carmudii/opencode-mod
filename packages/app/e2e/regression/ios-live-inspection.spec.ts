@@ -1,8 +1,7 @@
-import { writeFile } from "node:fs/promises"
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { holdRoute, sessionHref } from "../utils/app"
-import { mockIosReview, mockReviewPhones } from "../utils/ios-review"
+import { mockReviewPhones } from "../utils/ios-review"
 import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
@@ -51,7 +50,6 @@ async function openStation(page: Page) {
   })
 
   await mockReviewPhones(page)
-  const reviews = await mockIosReview(page, sessionID)
 
   const pictures = await page.evaluate(async (gates) => {
     const canvas = document.createElement("canvas")
@@ -220,7 +218,6 @@ async function openStation(page: Page) {
 
   return {
     editor,
-    reviews,
     sessionID,
     prompts,
     input,
@@ -388,6 +385,8 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     await expect(x).toHaveText("17 pt")
     await viewport.getByRole("button", { name: "Gate 2", exact: true }).click({ button: "right" })
     const comment = page.getByRole("dialog", { name: "Review comment" })
+    const preview = comment.getByRole("img", { name: /Gate 2/ })
+    await expect(preview).toHaveAttribute("src", simulator.pictures[1].badge)
     const instruction = "Center the current gate label."
     await comment.getByRole("textbox", { name: "Review comment" }).fill(instruction)
     simulator.publish("a", 2)
@@ -419,24 +418,11 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     })
     await expect.poll(() => simulator.prompts).toEqual([simulator.sessionID])
 
-    // The server lists the sent record. Its before image is available only from this browser's capture.
-    simulator.reviews.records.set(record.id, {
-      ...record,
-      status: "OPEN",
-      revision: 1,
-      createdAt: new Date().toISOString(),
-      replies: [],
-      attempts: [],
-    })
     await simulator.capture.click()
     await simulator.tree.getByRole("treeitem", { name: /Gate 3/ }).click()
-    await simulator.properties.getByText("Review evidence", { exact: true }).click()
-    const evidence = simulator.properties.getByRole("article").filter({ hasText: instruction })
-    await evidence.getByText("Compare target", { exact: true }).click()
-    const saved = evidence.getByRole("img", { name: "Saved capture" })
-    await expect(saved).toHaveAttribute("src", simulator.pictures[1].badge)
-    const png = (await saved.getAttribute("src"))!.split(",")[1]
-    await writeFile(test.info().outputPath("captured-gate.png"), Buffer.from(png, "base64"))
+    await expect(simulator.properties.getByRole("heading", { name: "Gate 3" })).toBeVisible()
+    await expect(simulator.properties.getByText(instruction)).toHaveCount(0)
+    await expect(composer.getByText(instruction)).toHaveCount(0)
   } finally {
     simulator.stop()
   }

@@ -1,6 +1,6 @@
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import type { IosReview } from "@opencode/schema/ios-review"
-import { Option, Predicate, Schema } from "effect"
+import { Option, Schema } from "effect"
 import type { capture } from "./api"
 
 export type Snapshot = Awaited<ReturnType<typeof capture>>
@@ -220,40 +220,6 @@ export function matchingReviewElement(
   )
 
   return matches.length === 1 ? inApplication(shot, matches[0], ax?.application) : undefined
-}
-
-export async function referenceThumbnail(file: File) {
-  const image = await createImageBitmap(file)
-
-  try {
-    const canvas = document.createElement("canvas")
-    const scale = Math.min(1, 320 / Math.max(image.width, image.height))
-    canvas.width = Math.max(1, Math.round(image.width * scale))
-    canvas.height = Math.max(1, Math.round(image.height * scale))
-    const context = canvas.getContext("2d")
-
-    if (!context) throw new Error("Unable to resize the reference image.")
-    context.drawImage(image, 0, 0, canvas.width, canvas.height)
-
-    return canvas.toDataURL("image/png")
-  } finally {
-    image.close()
-  }
-}
-
-export async function optionalEvidence<T>(request: Promise<T>) {
-  try {
-    return await request
-  } catch (error) {
-    if (error instanceof Error) {
-      if (["InvalidRequestError", "SessionNotFoundError"].includes(error.name)) return
-      const cause = error.cause
-
-      if (Predicate.hasProperty(cause, "status") && (cause.status === 400 || cause.status === 404)) return
-    }
-
-    throw error
-  }
 }
 
 type Frame = Pick<Component, "x" | "y" | "width" | "height">

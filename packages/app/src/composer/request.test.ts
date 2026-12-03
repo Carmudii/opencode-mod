@@ -360,13 +360,14 @@ describe("buildPromptRequest", () => {
   })
 })
 
-test("sends readable iOS review text once while preserving delivered review metadata", () => {
+test("sends the hierarchy comment and measured target as ordinary text while keeping its card metadata", () => {
   const draft = {
     id: "review-1",
     udid: "simulator",
     title: "Badge",
     identifier: "demo.badge",
     target: "property:width",
+    accessibilityPath: { kind: "full" as const, path: [0, 2] },
     before: "34",
     expected: { value: 54, tolerance: 0.5 },
     properties: JSON.stringify({
@@ -406,7 +407,19 @@ test("sends readable iOS review text once while preserving delivered review meta
   expect(result.text).not.toContain('{"')
   expect(result.text).not.toContain("data:image")
 
-  for (const s of ["demo.badge", "width", "34 pt", "54 pt", "±0.5 pt", "Demo/Demo.swift:13", "fingerprint", draft.id])
+  expect(result.text).not.toContain(draft.id)
+  expect(result.text).not.toContain("Review ID")
+
+  for (const s of [
+    "demo.badge",
+    "width",
+    "34 pt",
+    "54 pt",
+    "±0.5 pt",
+    "Demo/Demo.swift:13",
+    "fingerprint",
+    "Accessibility snapshot (full) path 0/2",
+  ])
     expect(result.text).toContain(s)
   expect(result.text.split(card.comment)).toHaveLength(2)
   expect(result.comments).toEqual([card])

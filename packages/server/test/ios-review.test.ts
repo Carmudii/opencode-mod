@@ -1,4 +1,6 @@
 import { expect } from "bun:test"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { Effect, Layer } from "effect"
 import { OpenCode } from "@opencode/client/promise"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
@@ -82,147 +84,99 @@ it.live(
   30000,
 )
 
-// The review tools are registered only on a local macOS host.
-if (process.platform === "darwin")
-  it.live(
-    "reads and verifies a native chat review in the execution started by one authenticated Send",
-    Effect.gen(function* () {
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
-      const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "review-test", provider: "test", route: OpenAIChat.route }),
-        {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 8192 },
-        },
-      )
-      const { client } = yield* server({
-        overrides: [
-          llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-          SessionRunnerModel.node.replace(
-            Layer.succeed(SessionRunnerModel.Service, {
-              select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
-              resolve: () => Effect.succeed(model),
-            }),
-          ),
-        ],
-      })
-      const folder = yield* tmpdirScoped()
-      const session = yield* Effect.promise(() =>
-        client.session.create({
-          title: "Local review",
-          location: { directory: folder.path },
-          model: model.ref,
-          permissions: ["ios_review_get", "ios_visual_verify_comment"].map((action) => ({
-            action,
-            resource: "*",
-            effect: "allow",
-          })),
-        }),
-      )
-      const sessionID = session.id
-      const target = { id: crypto.randomUUID(), udid: "fixture", identifier: "", title: "Top bar", target: "region" }
-      const card = {
-        type: "note",
-        origin: "ios-simulator",
-        href: target.id,
-        subject: IosReview.composerSubject(target),
-        comment: "Add help here.",
-      }
-      const view = {
+it.live(
+  "sends measured hierarchy comments to the model with ordinary tools and no review workflow",
+  Effect.gen(function* () {
+    const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({ id: "review-test", provider: "test", route: OpenAIChat.route }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        cost: [],
+        limit: { context: 200_000, output: 8192 },
+      },
+    )
+    const { client } = yield* server({
+      overrides: [
+        llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+        SessionRunnerModel.node.replace(
+          Layer.succeed(SessionRunnerModel.Service, {
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: () => Effect.succeed(model),
+          }),
+        ),
+      ],
+    })
+    const folder = yield* tmpdirScoped()
+    const file = path.join(folder.path, "Gate.swift")
+    yield* Effect.promise(() => fs.writeFile(file, "let gateWidth = 50"))
+    const { id: sessionID } = yield* Effect.promise(() =>
+      client.session.create({
+        title: "Measured hierarchy comment",
+        location: { directory: folder.path },
+        model: model.ref,
+        permissions: [{ action: "read", resource: "*", effect: "allow" }],
+      }),
+    )
+    const target = {
+      id: "gate-note",
+      udid: "fixture",
+      identifier: "gate.width",
+      title: "Gate",
+      target: "element",
+      viewHierarchy: {
         kind: "sdk" as const,
         bundleId: "dev.example.app",
         buildId: "build-a",
         runtimeSessionId: "launch-a",
-        instanceId: "view-b",
-        parentInstanceId: "window",
+        instanceId: "gate-view",
         className: "UIView",
         path: [0, 1],
-        parentPath: [0],
-        siblingIndex: 1,
-        siblingCount: 3,
         depth: 1,
+        siblingIndex: 1,
+        capturedAt: "2026-01-10T10:00:00Z",
         coordinateSpace: "screen-points" as const,
         frame: { x: 2, y: 3, width: 50, height: 25 },
-        zPosition: 2,
-        hidden: false,
-        capturedAt: "2026-01-10T10:00:00Z",
-      }
-      const spatial = {
-        ...target,
-        id: crypto.randomUUID(),
-        title: "Anonymous view",
-        target: "element",
-        viewHierarchy: view,
-      }
-      const inspector = {
-        ...spatial,
-        viewHierarchy: { ...view, texture: { image: "private-layer-texture" }, nodes: ["unselected-sibling"] },
-      }
-      const layerCard = {
-        ...card,
-        href: spatial.id,
-        subject: IosReview.composerSubject(inspector),
-        comment: "Inspect this selected view.",
-      }
-      yield* llm.push(
-        TestLLM.toolCall("read-review", "ios_review_get", { id: target.id }),
-        TestLLM.toolCall("read-layer", "ios_review_get", { id: spatial.id }),
-        TestLLM.toolCall("verify-review", "ios_visual_verify_comment", { id: target.id, revision: 1 }),
-        TestLLM.text("Reviewed.", "done"),
-      )
-      yield* Effect.promise(() =>
-        client.session.prompt({
-          sessionID,
-          text: "Review this region and view.",
-          metadata: { comments: [card, layerCard] },
-        }),
-      )
-      yield* llm.wait(1).pipe(Effect.timeout("5 seconds"))
-      yield* Effect.promise(() => client.experimental.session.wait({ sessionID }))
-      const requests = yield* llm.requests()
-      expect(requests).toHaveLength(4)
-      const delivered = requests[2]?.messages
-        .flatMap((m) => (m.role === "tool" ? m.content : []))
-        .find((part) => part.type === "tool-result" && part.id === "read-layer")
-      expect(delivered).toBeDefined()
-      const payload = JSON.stringify(delivered)
-      for (const field of ["view-b", "launch-a", "build-a", "screen-points"]) expect(payload).toContain(field)
-      for (const omitted of ["private-layer-texture", "unselected-sibling"]) expect(payload).not.toContain(omitted)
-      const { data: messages } = yield* Effect.promise(() => client.message.list({ sessionID, order: "asc" }))
-      expect(messages.filter((m) => m.type === "user")).toHaveLength(1)
-      const calls = messages.flatMap((m) =>
-        m.type === "assistant" ? m.content.filter((part) => part.type === "tool") : [],
-      )
-      expect(calls.map((call) => [call.name, call.state.status])).toEqual([
-        ["ios_review_get", "completed"],
-        ["ios_review_get", "completed"],
-        ["ios_visual_verify_comment", "completed"],
-      ])
-      expect(JSON.stringify(calls[0]?.state)).toContain(card.comment)
-      const layerCall = calls[1]?.state
-      if (layerCall?.status !== "completed") throw new Error("The model did not receive the selected UIKit layer.")
-      const part = layerCall.content[0]
-      if (part.type !== "text") throw new Error("Expected measured UIKit context as text.")
-      expect(layerCall.content).toHaveLength(1)
-      expect(JSON.parse(part.text)).toMatchObject({ ...spatial, note: layerCard.comment, revision: 1 })
-      const result = yield* Effect.promise(() => client.experimental.iosReview.list({ sessionID }))
-      expect(result.comments).toHaveLength(2)
-      expect(result.comments.find((c) => c.id === spatial.id)).toMatchObject({
-        ...spatial,
-        note: layerCard.comment,
-        status: "OPEN",
-        revision: 1,
-      })
-      expect(result.comments.find((c) => c.id === target.id)).toMatchObject({
-        ...target,
-        note: card.comment,
-        revision: 2,
-        status: "CANNOT_VERIFY",
-        verification: { outcome: "unavailable" },
-      })
-    }),
-  )
+      },
+    }
+    const card = {
+      type: "note",
+      origin: "ios-simulator",
+      href: target.id,
+      subject: IosReview.composerSubject(target),
+      comment: "Widen the Gate view.",
+    }
+    const text = [
+      card.comment,
+      "UIKit runtime path 0/1, instance gate-view",
+      "Screen frame (2, 3), 50 × 25 pt",
+      "Suggested source: Gate.swift:1",
+    ].join("\n")
+    const metadata = { displayText: "", comments: [card] }
+
+    yield* llm.push(TestLLM.toolCall("read-source", "read", { path: file }), TestLLM.text("Reviewed.", "done"))
+    yield* Effect.promise(() => client.session.prompt({ sessionID, text, metadata }))
+    yield* llm.wait(1).pipe(Effect.timeout("5 seconds"))
+    yield* Effect.promise(() => client.experimental.session.wait({ sessionID }))
+    const requests = yield* llm.requests()
+    expect(requests).toHaveLength(2)
+    const first = requests[0]!
+    expect(first.messages.filter((message) => message.role === "user")).toMatchObject([
+      { content: [{ type: "text", text }] },
+    ])
+    const names = first.tools.map((tool) => tool.name)
+    expect(names).toContain("read")
+    expect(names.filter((name) => name.startsWith("ios_review_") || name === "ios_visual_verify_comment")).toEqual([])
+    const messages = yield* Effect.promise(() => client.message.list({ sessionID, order: "asc" }))
+    expect(messages.data.filter((message) => message.type === "user")).toMatchObject([{ text, metadata }])
+    const calls = messages.data.flatMap((message) =>
+      message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
+    )
+    expect(calls).toMatchObject([{ name: "read", state: { status: "completed" } }])
+    expect(JSON.stringify(calls[0]?.state)).toContain("let gateWidth = 50")
+    expect(yield* Effect.promise(() => client.experimental.iosReview.list({ sessionID }))).toEqual({ comments: [] })
+  }),
+)
 
 const udid = process.env.INSPECTOR_REVIEW_TEST_DEVICE
 const bundleId = process.env.INSPECTOR_REVIEW_TEST_BUNDLE

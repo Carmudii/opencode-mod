@@ -1,5 +1,3 @@
-import { IosReview } from "@opencode/schema/ios-review"
-import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Schema } from "effect"
 import { Plugin, Store } from "@opencode/plugin/gui"
 import en from "./i18n/en"
@@ -31,55 +29,12 @@ export const ReviewSource = Schema.Struct({
   buildId: Schema.optionalKey(revisionId),
 })
 
-const comment = Schema.Struct({
-  id: Schema.String,
-  udid: Schema.String,
-  identifier: Schema.String,
-  title: Schema.String,
-  properties: Schema.String,
-  note: Schema.String,
-  target: Schema.optionalKey(Schema.String),
-  bundleId: Schema.optionalKey(Schema.String),
-  buildId: IosReview.Draft.fields.buildId,
-  runtimeSessionId: IosReview.Draft.fields.runtimeSessionId,
-  viewHierarchy: IosReview.Draft.fields.viewHierarchy,
-  targetPath: Schema.optionalKey(Schema.Array(Schema.Int)),
-  hierarchyKind: Schema.optionalKey(IosSimulator.HierarchyKind),
-  matchPath: Schema.optionalKey(Schema.Array(Schema.Int)),
-  capturedAt: Schema.optionalKey(Schema.String),
-  screen: IosReview.Draft.fields.screen,
-  peer: IosReview.Draft.fields.peer,
-  expected: Schema.optionalKey(
-    Schema.Struct({
-      value: Schema.Union([Schema.Number, Schema.String, Schema.Boolean]),
-      tolerance: Schema.optionalKey(Schema.Number),
-    }),
-  ),
-  includeSource: Schema.optionalKey(Schema.Boolean),
-  synced: Schema.optionalKey(Schema.Boolean),
-  before: Schema.optionalKey(Schema.String),
-  beforeImage: Schema.optionalKey(Schema.String),
-  after: Schema.optionalKey(Schema.String),
-  afterImage: Schema.optionalKey(Schema.String),
-  verifiedAt: Schema.optionalKey(Schema.String),
-  source: Schema.optionalKey(ReviewSource),
-  mapping: Schema.String,
-  requirements: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String, met: Schema.Boolean })),
-  ),
-  replies: Schema.Array(Schema.String),
-  status: Schema.Literals(["open", "submitted", "resolved"]),
-})
-
-export type LocalReviewComment = typeof comment.Type
-
 export default Plugin.define({
   stores: {
     reverse: Store.session(
       Schema.Struct({ file: Schema.String, sha256: Schema.String, startLine: Schema.Int, endLine: Schema.Int }),
       { file: "", sha256: "", startLine: 1, endLine: 1 },
     ),
-    review: Store.session(Schema.Array(comment), []),
     bundles: Store.session(Schema.Record(Schema.String, Schema.String), {}),
     device: Store.session(Schema.Struct({ udid: Schema.String }), { udid: "" }),
     watchLive: Store.session(Schema.Struct({ enabled: Schema.Boolean }), { enabled: false }),

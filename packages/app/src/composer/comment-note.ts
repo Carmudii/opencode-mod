@@ -62,7 +62,7 @@ const isRecord = Schema.is(reviewFields)
 
 const readReviewFields = Schema.decodeUnknownOption(Schema.fromJsonString(reviewFields))
 
-// The structured subject stays in delivery metadata for review import and restoration.
+// The structured subject stays in delivery metadata so the app can display and restore the comment.
 // Only selected, human-readable evidence belongs in the user's message text.
 function detail(value: typeof Schema.Json.Type | undefined, limit = 160) {
   if (Predicate.isNumber(value) || Predicate.isBoolean(value)) return String(value)
@@ -133,25 +133,33 @@ function formatViewHierarchy(view: IosReview.ViewHierarchy, udid: string, role?:
   return lines.filter(Boolean)
 }
 
+function describeNote(subject: string, comment: string) {
+  return comment.trim()
+    ? `The user made the following comment regarding ${subject}: ${comment}`
+    : `The user referenced ${subject}.`
+}
+
 function formatSimulatorNote(input: NoteComment) {
   const draft = IosReview.composerDraft(input)
   const title = detail(draft?.title ?? input.label) ?? "selected component"
   const comment = input.comment.trim()
-  const heading = `iOS review of ${title}${draft?.identifier && detail(draft.identifier) ? ` (identifier ${detail(draft.identifier)})` : ""}`
+  const identifier = detail(draft?.identifier)
+  const heading = `the iOS Simulator selection ${title}${identifier ? ` (identifier ${identifier})` : ""}`
 
-  if (!draft) return comment ? heading + ": " + comment : heading
+  if (!draft) return describeNote(heading, comment)
 
   const target = detail(draft.target) ?? "element"
   const peer = detail(draft.peer?.identifier)
 
   const lines = [
-    heading +
-      (target === "element"
-        ? ""
-        : " · " + target.replace(/^(property|modifier|constraint|spacing|alignment):/, "$1 ")) +
-      (peer ? " relative to " + peer : "") +
-      ": " +
+    describeNote(
+      heading +
+        (target === "element"
+          ? ""
+          : " · " + target.replace(/^(property|modifier|constraint|spacing|alignment):/, "$1 ")) +
+        (peer ? " relative to " + peer : ""),
       comment,
+    ),
   ]
 
   const points =
@@ -181,9 +189,20 @@ function formatSimulatorNote(input: NoteComment) {
   const frame = ax?.frame
 
   if (draft.viewHierarchy) lines.push(...formatViewHierarchy(draft.viewHierarchy, draft.udid, role))
-  else if (isRecord(frame) && [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
-    lines.push(`${role ?? "Frame"} at (${frame.x}, ${frame.y}) pt, ${frame.width} × ${frame.height} pt`)
-  else if (role) lines.push("Role: " + role)
+  else {
+    const path = draft.accessibilityPath
+
+    if (path) lines.push(`Accessibility snapshot (${path.kind}) path ${path.path.join("/") || "root"}`)
+
+    if (isRecord(frame) && [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
+      lines.push(`${role ?? "Frame"} at (${frame.x}, ${frame.y}) pt, ${frame.width} × ${frame.height} pt`)
+    else if (role) lines.push("Role: " + role)
+
+    if (sdk && draft.path) lines.push(`Mapped UIKit path ${draft.path.join("/") || "root"}`)
+    const bundle = detail(draft.bundleId)
+
+    if (bundle) lines.push("Bundle: " + bundle)
+  }
 
   if (isRecord(sdk?.properties)) {
     const properties = Object.entries(sdk.properties)
@@ -220,8 +239,6 @@ function formatSimulatorNote(input: NoteComment) {
     if (snippet) lines.push("Source excerpt: " + snippet)
   }
 
-  lines.push("Review ID: " + draft.id)
-
   return lines.join("\n")
 }
 
@@ -229,9 +246,7 @@ function formatSimulatorNote(input: NoteComment) {
 export function formatNoteComment(input: NoteComment) {
   if (input.origin === "ios-simulator") return formatSimulatorNote(input)
 
-  if (!input.comment.trim()) return `The user referenced ${input.live?.subject ?? input.subject}.`
-
-  return `The user made the following comment regarding ${input.live?.subject ?? input.subject}: ${input.comment}`
+  return describeNote(input.live?.subject ?? input.subject, input.comment)
 }
 
 /** Each quoted line is prefixed, so quoted text cannot end the quote early and read as the user's own words. */

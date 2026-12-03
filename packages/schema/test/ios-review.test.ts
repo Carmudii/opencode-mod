@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { Schema } from "effect"
 import { IosReview } from "../src/ios-review.js"
 
 test("a layer note keeps a single measured view and omits textures, siblings and camera state", () => {
@@ -99,6 +100,11 @@ test("a simulator note carries its selected draft context and takes the instruct
     comment: "Use the edited instruction.",
   }
   expect(IosReview.composerDraft(card)).toEqual({ ...context, note: card.comment })
+  const longComment = "x".repeat(8193)
+  expect(IosReview.composerDraft({ ...card, comment: longComment })).toEqual({ ...context, note: longComment })
+  const submit = Schema.decodeUnknownSync(IosReview.Submit)
+  expect(submit({ comments: [{ ...context, note: longComment.slice(1) }] }).comments[0]?.note).toHaveLength(8192)
+  expect(() => submit({ comments: [{ ...context, note: longComment }] })).toThrow()
   for (const invalid of [
     { ...card, type: "quote" },
     { ...card, origin: "browser" },
@@ -109,7 +115,6 @@ test("a simulator note carries its selected draft context and takes the instruct
     { ...card, subject: label + "\n{" },
     { ...card, subject: label + "\n" + JSON.stringify({ ...context, expected: { value: 54, tolerance: -1 } }) },
     { ...card, comment: " " },
-    { ...card, comment: "x".repeat(8193) },
   ])
     expect(IosReview.composerDraft(invalid)).toBeUndefined()
 })

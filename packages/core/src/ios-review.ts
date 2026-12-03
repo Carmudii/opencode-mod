@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, count, eq, isNull } from "drizzle-orm"
+import { and, asc, count, eq } from "drizzle-orm"
 import { Effect } from "effect"
 import { IosReview } from "@opencode/schema/ios-review"
 import type { SessionID } from "@opencode/schema/session-id"
 import type { Database } from "./database/database.js"
 import { IosReviewTable } from "./ios-review/sql.js"
-import { SessionTable } from "./session/sql.js"
 import { compare } from "./ios-review/verification.js"
 import { sourceMap } from "./ios-simulator-source.js"
 
@@ -138,25 +137,6 @@ export function makeReview(db: Database.Interface["db"]) {
       .pipe(Effect.catchIf((error) => !(error instanceof ReviewError), Effect.die))
     return yield* list(sessionID)
   })
-  // The live delivery transaction owns the session placement, available slots and message insert together.
-  const submitComposerDrafts = Effect.fn("IosReview.submitComposerDrafts")(function* (
-    sessionID: SessionID,
-    drafts: readonly IosReview.Draft[],
-  ) {
-    const rows = yield* db
-      .select({ id: IosReviewTable.comment_id })
-      .from(SessionTable)
-      .leftJoin(IosReviewTable, eq(IosReviewTable.session_id, SessionTable.id))
-      .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.workspace_id)))
-      .all()
-      .pipe(Effect.orDie)
-    if (!rows.length) return
-    const existing = new Set(rows.flatMap((row) => (row.id === null ? [] : [row.id])))
-    const available = IosReview.maxSessionComments - existing.size
-    if (available <= 0) return
-    const fresh = drafts.filter((draft) => !existing.has(draft.id)).slice(0, available)
-    if (fresh.length) yield* submit(sessionID, fresh).pipe(Effect.orDie)
-  })
   const mutate = Effect.fn("IosReview.mutate")(function* (
     sessionID: SessionID,
     directory: string,
@@ -204,7 +184,7 @@ export function makeReview(db: Database.Interface["db"]) {
     const { image, capturedAt, buildId, runtimeSessionId } = yield* captureTarget(row, directory, input.kind)
     return yield* evidence.attach(sessionID, { ...input, image }, { capturedAt, buildId, runtimeSessionId })
   })
-  return { list, get, submit, submitComposerDrafts, mutate, capture, ...evidence }
+  return { list, get, submit, mutate, capture, ...evidence }
 }
 
 const verify = Effect.fn("IosReview.verify")(function* (row: IosReview.Comment, directory: string, now: Date) {

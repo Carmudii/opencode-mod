@@ -6,16 +6,14 @@ import { ReviewPopup, type CommentAnchor } from "./review-popup"
 import { InspectorDetails } from "./inspector-details"
 import { SourceCandidates } from "./source-candidates"
 import { resolveSourceRange } from "./source-navigation"
-import { ReviewSource, type LocalReviewComment } from "./index"
+import { ReviewSource } from "./index"
 import { IosReview } from "@opencode/schema/ios-review"
 import { Button } from "@opencode/ui/button"
-import { Badge } from "@opencode/ui/badge"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { TextInput } from "@opencode/ui/text-input"
 import { LineComment, LineCommentMenu } from "@opencode/ui/line-comment"
 import { uuid } from "@opencode/util/uuid"
 import { FileSource } from "../file/contract"
-import { AnnotationEditor } from "./annotation"
 import { MappedPreview, type PreviewField } from "./preview"
 import type { LayoutState } from "./layout-overlay"
 import {
@@ -26,8 +24,6 @@ import {
   matchingReviewElement,
   properties,
   thumbnail,
-  referenceThumbnail,
-  optionalEvidence,
   type Snapshot,
   type Component,
 } from "./review-evidence"
@@ -84,33 +80,8 @@ function reviewTargetLabel(target = "element", before?: string) {
   return readable(target.replace(/^property:/, "").replace(/^modifier:/, "Modifier · "))
 }
 
-const serialize = (item: LocalReviewComment): IosReview.Draft => ({
-  id: item.id,
-  udid: item.udid,
-  identifier: item.identifier,
-  title: item.title,
-  target: item.target ?? "element",
-  note: [item.note, ...(item.requirements ?? []).map((r) => `[${r.met ? "x" : " "}] ${r.text}`), ...item.replies].join(
-    "\n",
-  ),
-  ...(item.properties && { properties: item.properties.slice(0, item.properties.startsWith("{") ? 32768 : 1024) }),
-  ...(item.peer && { peer: item.peer }),
-  ...(item.bundleId && { bundleId: item.bundleId }),
-  ...(item.buildId && { buildId: item.buildId }),
-  ...(item.runtimeSessionId && { runtimeSessionId: item.runtimeSessionId }),
-  ...(item.viewHierarchy && { viewHierarchy: item.viewHierarchy }),
-  ...(item.before !== undefined && { before: item.before }),
-  ...(item.includeSource &&
-    item.source && { mapping: JSON.stringify({ ...item.source, provenance: "client-submitted source suggestion" }) }),
-  ...(item.expected && { expected: item.expected }),
-  ...(item.capturedAt && { capturedAt: item.capturedAt }),
-  ...(item.screen && { screen: item.screen }),
-  ...(item.targetPath && { accessibilityPath: { kind: item.hierarchyKind ?? "full", path: item.targetPath } }),
-  ...(item.matchPath && { path: item.matchPath }),
-})
-
-function reviewNote(origin: string, item: LocalReviewComment): ComposerNote {
-  const { note, ...context } = serialize(item)
+function reviewNote(origin: string, item: IosReview.Draft): ComposerNote {
+  const { note, ...context } = item
   const target = item.target && item.target !== "element" ? " · " + reviewTargetLabel(item.target) : ""
 
   return {
@@ -126,7 +97,7 @@ function reviewNote(origin: string, item: LocalReviewComment): ComposerNote {
   }
 }
 
-function SourceRange(props: PanelProps & { source: MappedSource; suggestion?: boolean }) {
+function SourceRange(props: PanelProps & { source: MappedSource }) {
   const ctx = usePlugin<typeof Simulator>()
   const files = ctx.use(FileSource)
   const [error, fail] = createSignal("")
@@ -198,8 +169,7 @@ function SourceRange(props: PanelProps & { source: MappedSource; suggestion?: bo
   return (
     <>
       <Button size="small" disabled={checking() || files().status !== "active"} onClick={() => void jump()}>
-        {props.source.file}:{props.source.startLine}–{props.source.endLine} (
-        {props.suggestion ? "submitted source suggestion" : props.source.confidence})
+        {props.source.file}:{props.source.startLine}–{props.source.endLine} ({props.source.confidence})
       </Button>
       <Show when={error()}>
         <p role="alert">{error()}</p>
@@ -454,7 +424,8 @@ export function ReviewTarget(
     )
 
   const [anchor, setAnchor] = createSignal<CommentAnchor>()
-  let opened: { view: ReturnType<typeof IosReview.selectedView>; texture?: string } | undefined
+  let opened: ReturnType<typeof IosReview.selectedView> | undefined
+  const [capturedPreview, setCapturedPreview] = createSignal<string>()
   let section!: HTMLElement
   onCleanup(() => setAnchor(undefined))
   createKeyed(
@@ -468,6 +439,7 @@ export function ReviewTarget(
   function closeComment() {
     const trigger = anchor()?.trigger
     opened = undefined
+    setCapturedPreview(undefined)
     setAnchor(undefined)
     write("")
     fail("")
@@ -478,11 +450,18 @@ export function ReviewTarget(
 
   function openAt(point: CommentAnchor) {
     const view = props.viewHierarchy
-    opened = view && {
-      view: IosReview.selectedView(view),
-      texture: view.kind === "sdk" ? props.isolatedTexture : undefined,
-    }
+    opened = view && IosReview.selectedView(view)
+    setCapturedPreview(view?.kind === "sdk" ? props.isolatedTexture : undefined)
     setAnchor(point)
+
+    if (view?.kind === "sdk" || props.commentPending || props.commentError || props.commentPreview || !props.element)
+      return
+
+    void thumbnail(props.shot, props.element)
+      .catch(() => undefined)
+      .then((image) => {
+        if (anchor() === point) setCapturedPreview(image)
+      })
   }
 
   function startComment(key: string, trigger?: HTMLElement) {
@@ -597,8 +576,7 @@ export function ReviewTarget(
     fail("")
 
     try {
-      const store = ctx.stores.review(session)
-      const spatial = opened?.view
+      const spatial = opened
       const view = spatial?.kind === "sdk" ? spatial : undefined
       const picked = match()
       const focus = target()
@@ -702,63 +680,51 @@ export function ReviewTarget(
         }),
       })
 
-      const record = {
+      const bundleId = view?.bundleId ?? (props.identifier ? (props.foregroundBundleId ?? bundle().trim()) : undefined)
+
+      const record: IosReview.Draft = {
         ...(expected && { expected }),
-        includeSource: !!chosenSource() && includeSource(),
         ...((snapshot?.capturedAt || props.capturedAt) && { capturedAt: snapshot?.capturedAt || props.capturedAt }),
         ...(snapshot?.build?.id && { buildId: snapshot.build.id }),
         ...(snapshot?.runtimeSessionId && { runtimeSessionId: snapshot.runtimeSessionId }),
         screen: sdkScreen ?? { width: props.shot.width, height: props.shot.height },
         target: !view && !props.identifier && element?.role === "Region" && focus === "element" ? "region" : focus,
         ...(comparison && { peer: comparison }),
-        bundleId: view?.bundleId ?? (props.identifier ? (props.foregroundBundleId ?? bundle().trim()) : ""),
+        ...(bundleId && { bundleId }),
         ...(spatial && { viewHierarchy: spatial }),
         ...(view
           ? {
               capturedAt: view.capturedAt,
               buildId: view.buildId,
               runtimeSessionId: view.runtimeSessionId,
-              matchPath: view.path,
+              path: view.path,
             }
           : {
-              hierarchyKind: props.shot.hierarchyKind ?? "full",
-              ...(element?.path && { targetPath: element.path }),
-              ...(picked && { matchPath: picked.path }),
+              ...(element?.path && {
+                accessibilityPath: { kind: props.shot.hierarchyKind ?? "full", path: element.path },
+              }),
+              ...(picked && { path: picked.path }),
             }),
-        ...(source && { source }),
+        ...(source &&
+          includeSource() && {
+            mapping: JSON.stringify({ ...source, provenance: "client-submitted source suggestion" }),
+          }),
         before,
         id: uuid(),
         udid: props.udid,
         identifier: props.identifier,
         title: props.title,
-        properties: context,
+        properties: context.slice(0, 32768),
         note: note().trim(),
-        mapping: "",
-        replies: [],
-        status: "open" as const,
-      } satisfies LocalReviewComment
+      }
 
       if (ctx.sessions.current()?.visit !== session.visit) return
 
-      const picture = props.commentPreview
-        ? Promise.resolve(props.commentPreview)
-        : !view && element
-          ? thumbnail(props.shot, element)
-          : Promise.resolve(opened?.texture)
       props.screen.composer.attach(reviewNote(ctx.id, record))
 
       if (sendNow) props.screen.composer.send(record.id)
 
       if (anchor() === opening) closeComment()
-
-      // The component image stays local. The composer owns the draft and its delivery.
-      void picture
-        .then((beforeImage) =>
-          store.update((items) => {
-            items.push({ ...record, ...(beforeImage && { beforeImage }) })
-          }),
-        )
-        .catch((cause) => console.debug("[ios-simulator] Could not save review evidence", cause))
     } catch (cause) {
       if (anchor() === opening) fail(String(cause))
     } finally {
@@ -766,7 +732,7 @@ export function ReviewTarget(
     }
   }
 
-  function sameElement(row: IosReview.Draft, historical = false) {
+  function sameElement(row: IosReview.Draft) {
     if (row.udid !== props.udid || (row.bundleId && bundle() && row.bundleId !== bundle())) return false
     const view = native()
     const recorded = row.viewHierarchy
@@ -786,7 +752,7 @@ export function ReviewTarget(
 
     if (row.identifier !== props.identifier) return false
 
-    const index = matchingReviewElement(props.shot, row, historical)
+    const index = matchingReviewElement(props.shot, row)
 
     return index !== undefined && props.shot.elements[index] === props.element
   }
@@ -972,13 +938,12 @@ export function ReviewTarget(
           </>
         }
       />
-      <ReviewEvidence {...props} includes={(row) => sameElement(row, true)} />
       <Show keyed when={anchor()}>
         {(point) => (
           <ReviewPopup
             at={point}
             selection={props.title + " · " + reviewTargetLabel(target())}
-            preview={props.commentPreview}
+            preview={props.commentPreview ?? capturedPreview()}
             pending={props.commentPending}
             blocked={!!props.commentPending || !!props.commentError}
             value={note()}
@@ -1242,343 +1207,5 @@ export function ReviewMarkers(props: {
         )
       }}
     </For>
-  )
-}
-
-function ReviewEvidence(props: PanelProps & { includes: (row: IosReview.Draft) => boolean }) {
-  const ctx = usePlugin<typeof Simulator>()
-  const [open, setOpen] = createSignal(false)
-  const [revision, refresh] = createSignal(0)
-
-  const history = createLatest(
-    () =>
-      open() && {
-        api: props.session.server.client.experimental.iosReview,
-        sessionID: props.session.id,
-        revision: revision(),
-      },
-    (key, signal) => key.api.list({ sessionID: key.sessionID }, { signal }),
-  )
-
-  const comments = () => (history.latest?.comments ?? []).filter(props.includes)
-
-  return (
-    <details class="sim-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{ctx.t("reviewEvidence")}</summary>
-      <Show when={open()}>
-        <Show when={history.error}>{(error) => <p role="alert">{String(error())}</p>}</Show>
-        <Show when={!history.loading && !history.error && !comments().length}>
-          <p>{ctx.t("noEvidence")}</p>
-        </Show>
-        <For each={comments().map((item) => item.id)}>
-          {(id) => (
-            <SentCommentEvidence
-              {...props}
-              record={() => comments().find((item) => item.id === id)!}
-              local={ctx.stores.review(props.session).value?.find((item) => item.id === id)}
-              refresh={() => refresh((n) => n + 1)}
-            />
-          )}
-        </For>
-      </Show>
-    </details>
-  )
-}
-
-const statusLabel = {
-  DRAFT: "sentComment",
-  OPEN: "sentComment",
-  REOPENED: "sentComment",
-  IN_PROGRESS: "reviewInProgress",
-  FIX_PROPOSED: "reviewFixProposed",
-  BUILDING: "reviewBuilding",
-  VERIFYING: "reviewVerifying",
-  AWAITING_REVIEW: "reviewAwaiting",
-  RESOLVED: "reviewResolved",
-  FAILED: "reviewFailed",
-  OUTDATED: "reviewOutdated",
-  CANNOT_VERIFY: "reviewCannotVerify",
-} as const satisfies Record<IosReview.Comment["status"], string>
-
-function SentCommentEvidence(
-  props: PanelProps & {
-    record: () => IosReview.Comment
-    local?: {
-      source?: MappedSource
-      beforeImage?: string
-    }
-    refresh: () => void
-  },
-) {
-  const ctx = usePlugin<typeof Simulator>()
-  const [busy, setBusy] = createSignal(false)
-  const [error, fail] = createSignal("")
-  const row = props.record
-
-  const displayValue = (value: string | number | boolean | undefined) =>
-    Predicate.isBoolean(value) ? ctx.t(value ? "valueYes" : "valueNo") : value
-
-  const source = createMemo(
-    () =>
-      props.local?.source ??
-      Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ReviewSource))(row()?.mapping)),
-  )
-
-  const lifetime = new AbortController()
-  onCleanup(() => lifetime.abort())
-
-  type Evidence = Awaited<ReturnType<typeof props.session.server.client.experimental.iosReview.evidence>>
-
-  const [pictures, setPictures] = createSignal<Partial<Record<IosReview.EvidenceKind, Evidence>>>({})
-  const labels = { before: "saved", after: "current", reference: "reference", annotation: "annotation" } as const
-  const kinds = ["before", "after", "reference", "annotation"] as const
-
-  const [annotation, annotate] = createSignal<{ image: string; revision: number; opener: HTMLButtonElement }>()
-
-  function closeAnnotation() {
-    const opener = annotation()?.opener
-    annotate(undefined)
-    queueMicrotask(() => {
-      if (opener?.isConnected) opener.focus()
-    })
-  }
-
-  async function saveAnnotation(image: string) {
-    const selection = annotation()
-
-    if (!selection) throw new Error("Select an image to annotate.")
-
-    try {
-      fail("")
-      await attachPicture("annotation", image, selection.revision)
-    } catch (cause) {
-      if (!lifetime.signal.aborted) fail(String(cause))
-      throw cause
-    }
-  }
-
-  async function attachPicture(kind: "annotation" | "reference", image: string, revision: number) {
-    const api = props.session.server.client.experimental.iosReview
-    const key = { sessionID: props.session.id, id: row().id, kind }
-    const options = { signal: lifetime.signal }
-    const request = api.attach({ ...key, revision, image }, options)
-    const attached = kind === "reference" ? await optionalEvidence(request) : await request
-
-    if (!attached) return
-    const result = await api.evidence(key, options)
-
-    if (!lifetime.signal.aborted) setPictures((current) => ({ ...current, [kind]: result }))
-  }
-
-  async function evidence(action: "load" | "after" | File) {
-    if (busy()) return
-    const { id, revision } = row()
-    const sessionID = props.session.id
-    const api = props.session.server.client.experimental
-    const options = { signal: lifetime.signal }
-    setBusy(true)
-    fail("")
-
-    try {
-      if (action === "load") {
-        const entries = await Promise.all(
-          kinds.map(async (kind) => {
-            const result = await optionalEvidence(api.iosReview.evidence({ sessionID, id, kind }, options))
-
-            return [kind, result] as const
-          }),
-        )
-
-        setPictures(Object.fromEntries(entries))
-
-        return
-      }
-
-      if (action === "after") {
-        await api.iosReview.capture({ sessionID, id, revision, kind: "after" }, options)
-        const result = await api.iosReview.evidence({ sessionID, id, kind: "after" }, options)
-        setPictures((current) => ({ ...current, after: result }))
-
-        return
-      }
-
-      const image = await referenceThumbnail(action)
-
-      await attachPicture("reference", image, revision)
-    } catch (cause) {
-      if (!lifetime.signal.aborted) fail(String(cause))
-    } finally {
-      if (!lifetime.signal.aborted) setBusy(false)
-    }
-  }
-
-  async function verify() {
-    if (busy()) return
-    setBusy(true)
-    fail("")
-
-    try {
-      const { id, revision } = row()
-      await props.session.server.client.experimental.iosReview.mutate(
-        { sessionID: props.session.id, id, revision, action: { type: "verify" } },
-        { signal: lifetime.signal },
-      )
-    } catch (cause) {
-      if (!lifetime.signal.aborted) fail(String(cause))
-    } finally {
-      if (!lifetime.signal.aborted) {
-        setBusy(false)
-        props.refresh()
-      }
-    }
-  }
-
-  return (
-    <article
-      id={"simulator-review-" + row().id}
-      tabindex="-1"
-      class="grid gap-2 rounded-md border border-v2-border-border-muted bg-v2-background-bg-base p-3"
-    >
-      <strong>{row().title}</strong>
-      <span class="text-12-regular text-v2-text-text-muted">
-        {reviewTargetLabel(row().target, row().before)}{" "}
-        <Show when={row().peer}>{(p) => <>· {p().title || p().identifier} </>}</Show>· r{row().revision}
-      </span>
-      <Badge class="justify-self-start" variant="accent">
-        {ctx.t(statusLabel[row().status])}
-      </Badge>
-      <p class="whitespace-pre-wrap">{row().note}</p>
-      <Show when={source()}>{(source) => <SourceRange {...props} suggestion source={source()} />}</Show>
-      <Show when={row().expected}>
-        {(expected) => (
-          <p>
-            {ctx.t("expectedValue")}: {displayValue(expected().value)}
-            {expected().tolerance !== undefined && " ± " + expected().tolerance}
-          </p>
-        )}
-      </Show>
-      <details
-        onToggle={(event) => {
-          if (event.currentTarget.open) void evidence("load")
-        }}
-      >
-        <summary>{ctx.t("compare")}</summary>
-        <p class="whitespace-pre-wrap">{row().before}</p>
-        <Show when={!pictures().before && props.local?.beforeImage}>
-          {(src) => <img alt={ctx.t("saved")} src={src()} />}
-        </Show>
-        <For each={kinds}>
-          {(kind) => (
-            <Show when={pictures()[kind]}>
-              {(src) => (
-                <figure>
-                  <img src={src().image} alt={ctx.t(labels[kind])} />
-                  <figcaption>
-                    {ctx.t(labels[kind])} ·{" "}
-                    {src().source === "simulator" ? "App-captured image" : "User-provided attachment"}
-                    <Show
-                      when={src().source === "simulator" && src().capture}
-                      fallback={
-                        <Show when={src().attachedAt}>
-                          {(at) => (
-                            <>
-                              {" "}
-                              · Attached <time dateTime={at()}>{at()}</time>
-                            </>
-                          )}
-                        </Show>
-                      }
-                    >
-                      {(capture) => (
-                        <>
-                          {" "}
-                          · Captured <time dateTime={capture().capturedAt}>{capture().capturedAt}</time> · Build{" "}
-                          {capture().buildId} · Runtime {capture().runtimeSessionId}
-                        </>
-                      )}
-                    </Show>
-                  </figcaption>
-                  <Show when={kind !== "annotation"}>
-                    <Button
-                      size="small"
-                      disabled={busy() || !!annotation()}
-                      aria-label={"Draw annotation on " + ctx.t(labels[kind])}
-                      onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) =>
-                        annotate({ image: src().image, revision: row().revision, opener: event.currentTarget })
-                      }
-                    >
-                      Draw annotation
-                    </Button>
-                  </Show>
-                </figure>
-              )}
-            </Show>
-          )}
-        </For>
-        <Show keyed when={annotation()}>
-          {(selection) => (
-            <div
-              tabIndex={-1}
-              ref={(el) =>
-                queueMicrotask(() => {
-                  if (el.isConnected) el.focus()
-                })
-              }
-            >
-              <AnnotationEditor image={selection.image} onSave={saveAnnotation} onClose={closeAnnotation} />
-            </div>
-          )}
-        </Show>
-        <Button
-          size="small"
-          disabled={busy() || row().viewHierarchy?.kind === "sdk" || !row().bundleId || !row().identifier}
-          onClick={() => void evidence("after")}
-        >
-          {ctx.t("recaptureEvidence")}
-        </Button>
-        <label>
-          {ctx.t("reference")}
-          <input
-            type="file"
-            accept="image/*"
-            disabled={busy()}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0]
-              event.currentTarget.value = ""
-
-              if (file) void evidence(file)
-            }}
-          />
-        </label>
-      </details>
-      <Show when={row().verification}>
-        {(verification) => (
-          <div role="status">
-            <strong>{verification().outcome}</strong> · {verification().reason}
-            <Show when={verification().actual !== undefined}>
-              <p>
-                {ctx.t("observed")}: {displayValue(verification().actual)}
-              </p>
-            </Show>
-            <time>{verification().capturedAt ?? verification().at}</time>
-          </div>
-        )}
-      </Show>
-      <For each={row().replies}>
-        {(entry) => (
-          <p>
-            <strong>{entry.author}</strong> · {entry.text} <time>{entry.at}</time>
-          </p>
-        )}
-      </For>
-      <Show when={row().expected}>
-        <Button size="small" disabled={busy() || row().status === "RESOLVED"} onClick={() => void verify()}>
-          {ctx.t("verifyExpected")}
-        </Button>
-      </Show>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
-    </article>
   )
 }

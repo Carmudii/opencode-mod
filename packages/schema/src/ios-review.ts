@@ -149,7 +149,7 @@ const readCard = Schema.decodeUnknownOption(
     origin: Schema.Literal("ios-simulator"),
     href: id,
     subject: Schema.String.check(Schema.isStartingWith(subjectPrefix), Schema.isMaxLength(1_048_576)),
-    comment: note,
+    comment: Schema.Trim.check(Schema.isNonEmpty()),
   }),
 )
 

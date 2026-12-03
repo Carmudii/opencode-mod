@@ -462,23 +462,21 @@ test("revalidates mapped declarations and sends measured property, constraint an
   })
   expect(constraint.expected).toBeUndefined()
   expect(constraint.target).toBe("constraint:saveWidth:constant")
-  expect(prompts[0]).toContain(property.id)
-  expect(prompts[0]).toContain(constraint.id)
+  expect(prompts[0]).toContain("Accessibility snapshot (full) path 9/8")
+
+  for (const draft of drafts) expect(prompts[0]).not.toContain(draft.id)
   expect(prompts[0]).not.toContain("data:image")
 })
 
-test("opens delivered evidence for the selected component and verifies it without restoring a draft", async ({
-  page,
-}) => {
+test("keeps hierarchy comments in the chat draft without reopening earlier review records", async ({ page }) => {
   const sessionID = "ses_reviewsent"
-  const prompts: string[] = []
   const { editor } = await openSession(page, {
     name: "ReviewSent",
     seed: { panes: { [sessionID]: { review: true } } },
-    onPrompt: ({ sessionID }) => prompts.push(sessionID),
   })
-  const server = await mockIosReview(page, sessionID)
-  const image = await mockReviewPhones(page)
+
+  const history = await mockIosReview(page, sessionID)
+  await mockReviewPhones(page)
   const saved: IosReview.Comment = {
     id: "saved-instance",
     udid: "a",
@@ -490,44 +488,18 @@ test("opens delivered evidence for the selected component and verifies it withou
     note: "Increase the first button’s width.",
     before: "34",
     expected: { value: 64 },
-    revision: 1,
-    status: "OPEN",
+    revision: 3,
+    status: "FIX_PROPOSED",
     createdAt: "2026-11-29T05:00:00Z",
     replies: [],
     attempts: [],
   }
-  server.records.set(saved.id, saved)
-  server.records.set("resolved-note", {
-    ...saved,
-    id: "resolved-note",
-    status: "RESOLVED",
-    target: "property:enabled",
-    note: "Keep the button enabled.",
-    expected: { value: true },
-    verification: { at: saved.createdAt, outcome: "passed", reason: "Matched the capture.", actual: true },
+
+  history.records.set(saved.id, saved)
+  const requests: string[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/experimental/ios-review")) requests.push(request.url())
   })
-  server.records.set("other-device", { ...saved, id: "other-device", udid: "b", note: "Another phone." })
-  server.records.set("wrong-instance", {
-    ...saved,
-    id: "wrong-instance",
-    accessibilityPath: { kind: "full", path: [3] },
-    note: "Another instance.",
-  })
-  server.records.set("untrusted", {
-    ...saved,
-    id: "untrusted",
-    bundleId: undefined,
-    note: "Review source suggestion.",
-    mapping: JSON.stringify({
-      file: "Forged.swift",
-      startLine: 1,
-      endLine: 2,
-      confidence: "exact",
-      evidenceKind: "fingerprint",
-    }),
-  })
-  server.pictures.set(saved.id + "before", image)
-  server.pictures.set(saved.id + "annotation", image)
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
   const panel = page.getByRole("region", { name: "Simulator workspace" })
   const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
@@ -535,131 +507,22 @@ test("opens delivered evidence for the selected component and verifies it withou
   const instances = viewport.getByRole("button", { name: "Repeated", exact: true })
   await expect(instances).toHaveCount(2)
   await instances.nth(0).click()
-  await expect(viewport.getByRole("button", { name: /^Review comments for / })).toHaveCount(0)
-  await expect(properties.getByRole("article")).toHaveCount(0)
-  await properties.getByText("Review evidence", { exact: true }).click()
-  await expect(properties.getByRole("article")).toHaveCount(3)
-  const resolved = properties.getByRole("article").filter({ hasText: "Keep the button enabled." })
-  await expect(resolved.getByText("Resolved", { exact: true })).toBeVisible()
-  await expect(resolved.getByText("Expected value: Yes", { exact: true })).toBeVisible()
-  await expect(resolved.getByText("Measured value: Yes", { exact: true })).toBeVisible()
-  await expect(resolved.getByRole("button", { name: /Reopen|Resolve|Approve/ })).toHaveCount(0)
-  const first = properties.getByRole("article").filter({ hasText: saved.note })
-  const untrusted = properties.getByRole("article").filter({ hasText: "Review source suggestion." })
-  await expect(first).toBeVisible()
-  await expect(untrusted.getByRole("button", { name: "Forged.swift:1–2 (submitted source suggestion)" })).toBeVisible()
-  await untrusted.getByRole("button", { name: /Forged.swift/ }).click()
-  await expect(untrusted.getByRole("alert")).toContainText("Unverified source")
-  await expect(page.getByRole("tab", { name: "Forged.swift" })).toHaveCount(0)
-  expect(server.reads).toEqual([])
-  await untrusted.getByText("Compare target", { exact: true }).click()
-  await expect(untrusted.getByRole("button", { name: "Capture updated component" })).toBeDisabled()
-  await first.getByText("Compare target", { exact: true }).click()
-  await expect(first.getByRole("img", { name: "Saved capture" })).toBeVisible()
-  await expect(first.getByRole("img", { name: "Annotation image" })).toBeVisible()
-  await page.route(
-    "**/api/experimental/ios-review/capture",
-    (route) => route.fulfill({ status: 400, json: { message: "Original app is no longer active" } }),
-    { times: 1 },
-  )
-  await first.getByRole("button", { name: "Capture updated component" }).click()
-  await expect(first.getByRole("alert")).toContainText("Original app is no longer active")
-  await expect(first.getByRole("img", { name: "Current capture" })).toHaveCount(0)
+  await expect(properties.getByRole("heading", { name: "Repeated" })).toBeVisible()
+  await expect(properties.getByText("Review evidence", { exact: true })).toHaveCount(0)
+  await expect(properties.getByText(saved.note)).toHaveCount(0)
 
-  const afterUpload = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" &&
-      request.url().endsWith("/ios-review/capture") &&
-      request.postDataJSON().kind === "after",
-  )
-
-  await first.getByRole("button", { name: "Capture updated component" }).click()
-  expect((await afterUpload).postDataJSON()).toMatchObject({ id: saved.id, revision: 1 })
-
-  await expect(first.getByRole("img", { name: "Current capture" })).toBeVisible()
-  await expect(first.getByText(/App-captured image/)).toContainText("2026-11-29T05:05:00Z")
-  await expect(
-    first.getByRole("figure").filter({ has: page.getByRole("img", { name: "Saved capture" }) }),
-  ).toContainText("User-provided attachment")
-
-  const largeReference = await page.evaluate(() => {
-    const canvas = document.createElement("canvas")
-    canvas.width = 960
-    canvas.height = 480
-
-    return canvas.toDataURL("image/jpeg").split(",")[1]
-  })
-
-  await expect(first.getByLabel("Reference image")).toBeEnabled()
-  await first.getByLabel("Reference image").setInputFiles({
-    name: "reference.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(largeReference, "base64"),
-  })
-  await expect(first.getByRole("img", { name: "Reference image" })).toBeVisible()
-  await expect
-    .poll(() =>
-      first
-        .getByRole("img", { name: "Reference image" })
-        .evaluate((image) => (image instanceof HTMLImageElement ? image.naturalWidth : 0)),
-    )
-    .toBe(320)
-  expect(server.pictures.get(saved.id + "reference")).toMatch(/^data:image\/png;base64,/)
-  const drawOnReference = first.getByRole("button", { name: "Draw annotation on Reference image" })
-  await expect(first.getByRole("button", { name: /^Draw annotation on/ })).toHaveCount(3)
-  const originalAnnotation = server.pictures.get(saved.id + "annotation")
-  await drawOnReference.press("Enter")
-  await first.getByRole("button", { name: "Cancel" }).click()
-  await expect(drawOnReference).toBeFocused()
-  expect(server.pictures.get(saved.id + "annotation")).toBe(originalAnnotation)
-  await drawOnReference.press("Enter")
-  const canvas = first.getByRole("button", { name: "Screenshot drawing area" })
-  await expect(canvas).toBeVisible()
-  await canvas.scrollIntoViewIfNeeded()
-  const rect = await canvas.boundingBox()
-
-  if (!rect) throw new Error("Annotation canvas did not open")
-  await page.mouse.move(rect.x + rect.width * 0.2, rect.y + rect.height * 0.2)
-  await page.mouse.down()
-  await page.mouse.move(rect.x + rect.width * 0.8, rect.y + rect.height * 0.8, { steps: 4 })
-  await page.mouse.up()
-  await page.route(
-    "**/api/experimental/ios-review/evidence",
-    (route) => {
-      const upload = route.request().postDataJSON()
-      expect(upload).toMatchObject({ id: saved.id, revision: 1, kind: "annotation" })
-      expect(upload).not.toHaveProperty("source")
-
-      return route.fulfill({ status: 503, json: { message: "Evidence storage temporarily unavailable" } })
-    },
-    { times: 1 },
-  )
-  await first.getByRole("button", { name: "Save annotation" }).click()
-  await expect(first.getByText("Could not save the annotation. Your drawing is still here.")).toBeVisible()
-  expect(server.pictures.get(saved.id + "annotation")).toBe(originalAnnotation)
-  await first.getByRole("button", { name: "Save annotation" }).click()
-  await expect(drawOnReference).toBeFocused()
-  const annotated = server.pictures.get(saved.id + "annotation")
-  expect(annotated).toMatch(/^data:image\/png;base64,/)
-  expect(annotated).not.toBe(originalAnnotation)
-  expect(annotated).not.toBe(server.pictures.get(saved.id + "reference"))
-  const savedAnnotation = first.getByRole("figure").filter({ has: page.getByRole("img", { name: "Annotation image" }) })
-  await expect(savedAnnotation).toContainText("User-provided attachment")
-  await first.getByText("Compare target").click()
-  await first.getByText("Compare target").click()
-  await expect(savedAnnotation.getByRole("img")).toHaveAttribute("src", annotated!)
-
-  await first.getByRole("button", { name: "Verify expected value" }).click()
-  await expect(first.getByText("Awaiting review", { exact: true })).toBeVisible()
-  await expect(first.getByRole("status")).toContainText("Runtime width measured")
-  await expect(first.getByRole("status")).toContainText("64")
-  await expect(first.getByRole("button", { name: /Reopen|Resolve|Approve|Edit review comment|Send/i })).toHaveCount(0)
-  await expect(viewport.getByRole("button", { name: /^Review comments for / })).toHaveCount(0)
-  await expect(page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')).toHaveCount(
-    0,
-  )
+  await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+  const popup = page.getByRole("dialog", { name: "Review comment" })
+  const comment = "Align this button with the heading."
+  await popup.getByRole("textbox", { name: "Review comment" }).fill(comment)
+  await popup.getByRole("button", { name: "Comment", exact: true }).click()
+  await expect(properties.getByText(comment, { exact: true })).toBeVisible()
+  await instances.nth(1).click()
+  await expect(properties.getByText(comment, { exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-component="composer"]').filter({ has: editor }).getByText(comment)).toBeVisible()
   await expect(editor).toBeEmpty()
-  expect(prompts).toEqual([])
+  expect(requests).toEqual([])
+  expect([...history.records.values()]).toEqual([saved])
 })
 
 test("remembers Review apps per device and defaults to one verified declaration", async ({ page }, info) => {
@@ -977,7 +840,7 @@ test("saves simulator review comments into the current chat draft and sends both
     })
     expect(context.expected).toEqual(index === 0 ? { value: 54 } : undefined)
     expect(text).not.toContain(comment.subject)
-    expect(text).toContain(comment.href)
+    expect(text).not.toContain(comment.href)
   }
   expect(metadata.comments[0].href).not.toBe(metadata.comments[1].href)
   for (const phrase of [typed, widthNote, titleNote]) expect(text.split(phrase)).toHaveLength(2)

@@ -1,5 +1,3 @@
-import { Database } from "../database/database.js"
-import { IosReviewTools } from "../tool/plugin/ios-review.js"
 export * as PluginInternal from "./internal.js"
 
 import { LLMClient } from "@opencode/ai/effect"
@@ -150,7 +148,6 @@ const services = [
   Command.Service,
   Config.Service,
   Credential.Service,
-  Database.Service,
   Bus.Service,
   Environment.Service,
   FileAccess.Service,
@@ -215,7 +212,6 @@ export const requirements = LayerNode.group([
   Command.node,
   Config.node,
   Credential.node,
-  Database.node,
   Bus.node,
   Environment.node,
   FileAccess.node,
@@ -298,7 +294,6 @@ const pre = [
   GrepTool.Plugin,
   IosProjectTools.Plugin,
   IosPreviewTools.Plugin,
-  IosReviewTools.Plugin,
   IosSimulatorTools.Plugin,
   ImageGenerateTool.Plugin,
   VideoGenerateTool.Plugin,
