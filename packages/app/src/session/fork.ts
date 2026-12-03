@@ -111,7 +111,16 @@ export function createSessionForkController(options: SessionForkControllerOption
 
     // The prompt's paths are relative to the session it was sent in.
     const directory = data.session.get(input.sessionID)?.location.directory ?? location().directory
-    const context = extractPromptContext(message, { directory })
+
+    const context = extractPromptContext(message, {
+      directory,
+      prompt: extractPromptFromMessage(message, {
+        directory,
+        attachmentName: language.t("common.attachment"),
+        sessionTitle: (id) => data.session.get(id)?.title,
+      }),
+    })
+
     const before = machine()
 
     dispatch({
@@ -119,11 +128,7 @@ export function createSessionForkController(options: SessionForkControllerOption
       sessionID: input.sessionID,
       messageID: input.messageID,
       draft: {
-        prompt: extractPromptFromMessage(message, {
-          directory,
-          attachmentName: language.t("common.attachment"),
-          sessionTitle: (id) => data.session.get(id)?.title,
-        }),
+        prompt: context.prompt,
         context: [...context.comments, ...context.files],
       },
     })

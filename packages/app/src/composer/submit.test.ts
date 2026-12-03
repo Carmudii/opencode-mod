@@ -851,6 +851,13 @@ describe("Composer submission", () => {
       live: { subject: 'the "button#save" element (browser ref @e42)' },
       comment: "Rename this",
       commentID: "note",
+      image: {
+        type: "image" as const,
+        id: "immutable-crop",
+        mime: "image/png",
+        filename: "selection.png",
+        blob: { id: "data:image/png;base64,YQ==", url: "data:image/png;base64,YQ==" },
+      },
     }
 
     state.context.add(note)
@@ -865,6 +872,9 @@ describe("Composer submission", () => {
           calls: [],
           prompt: async (value) => {
             sent.push(value.id ?? "")
+            expect(value.files).toContainEqual(
+              expect.objectContaining({ name: "Review image 1.png", uri: "data:image/png;base64,YQ==" }),
+            )
             visibleDuringSend.push(notes(note.origin).map((item) => item.commentID))
 
             if (run.fail) throw new Error("offline")

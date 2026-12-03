@@ -495,6 +495,8 @@ export interface ComposerNote {
   subject: string
   /** The user's comment. An empty string attaches the subject without a comment. */
   comment: string
+  /** An optional PNG or JPEG data URL pinned when the note was made. Its image file travels with this note. */
+  image?: string
   /** The link opening the chip routes, with `origin`. */
   href?: string
   /**
@@ -656,7 +658,7 @@ export interface Composer {
    *
    * @param origin - The origin supplied when attaching the notes, usually the plugin ID.
    */
-  notes(origin: string): readonly Readonly<Omit<ComposerNote, "icon" | "live">>[]
+  notes(origin: string): readonly Readonly<Omit<ComposerNote, "icon" | "live" | "image">>[]
   /**
    * Whether the composer takes quotes now. False in a subagent's session, which has no composer, and while the
    * composer runs shell commands. Reactive.

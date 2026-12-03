@@ -178,11 +178,15 @@ const NoteFields = {
 }
 
 /** A plugin's comment on something other than workspace lines, as sent in message metadata. */
-export const NoteComment = Persistence.struct(NoteFields)
+export const NoteComment = Persistence.struct({ ...NoteFields, imageName: Persistence.optional(Schema.String) })
 
 export type NoteComment = typeof NoteComment.Type
 
-export const NoteContextItem = Persistence.struct({ ...NoteFields, commentID: Schema.String })
+export const NoteContextItem = Persistence.struct({
+  ...NoteFields,
+  commentID: Schema.String,
+  image: Persistence.optional(ImageAttachmentPart),
+})
 
 export type NoteContextItem = typeof NoteContextItem.Type
 

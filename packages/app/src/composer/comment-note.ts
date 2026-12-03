@@ -244,9 +244,12 @@ function formatSimulatorNote(input: NoteComment) {
 
 /** A note reads with its live subject while it stays in the app process that attached it. */
 export function formatNoteComment(input: NoteComment) {
-  if (input.origin === "ios-simulator") return formatSimulatorNote(input)
+  const text =
+    input.origin === "ios-simulator"
+      ? formatSimulatorNote(input)
+      : describeNote(input.live?.subject ?? input.subject, input.comment)
 
-  return describeNote(input.live?.subject ?? input.subject, input.comment)
+  return input.imageName ? `${text}\nSee ${input.imageName}.` : text
 }
 
 /** Each quoted line is prefixed, so quoted text cannot end the quote early and read as the user's own words. */
@@ -261,7 +264,11 @@ export function formatQuoteComment(input: QuoteComment) {
 /** Restores a sent comment to the composer, for example after a revert or fork. */
 export function commentContextItem(comment: PromptComment): ContextItem {
   // The message may predate this app process, so a note's live references can no longer be trusted.
-  if (comment.type === "note") return { ...durableNote(comment), commentID: uuid() }
+  if (comment.type === "note") {
+    const { imageName: _, ...note } = comment
+
+    return { ...durableNote(note), commentID: uuid() }
+  }
 
   if (comment.type === "quote") return { ...comment, commentID: uuid() }
 

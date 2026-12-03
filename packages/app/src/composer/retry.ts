@@ -23,6 +23,8 @@ export function retryFingerprint(payload: ComposerRetryPayload) {
   const request = buildPromptRequest({
     prompt: payload.prompt,
     context: [...payload.context],
+    // A pinned note image keeps its immutable attachment ID when its inline draft bytes move into the blob store.
+    noteImageUri: (image) => image.id,
     // A blob ID names an image's bytes; its URL changes whenever a reload resolves the draft again.
     images: payload.prompt.flatMap((part) =>
       part.type === "image"

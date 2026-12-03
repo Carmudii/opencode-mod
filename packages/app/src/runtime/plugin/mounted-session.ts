@@ -22,9 +22,11 @@ import type {
   MountedSession,
   SessionScreen,
 } from "@opencode/plugin/gui"
+import { uuid } from "@opencode/util/uuid"
 import { useComments } from "@/composer/comments"
 import { createComposerEditorActions } from "@/composer/editor/actions"
 import { useComposerState } from "@/composer/persistence"
+import { createLegacyBlobReference } from "@/runtime/persistence/drafts"
 import type { ComposerStateValue } from "@/composer/state"
 import { useLocal } from "@/providers/models/selection"
 import { useServer } from "@/runtime/server/current"
@@ -282,7 +284,24 @@ export function createMountedSession(session: SessionModel) {
 
       return true
     },
-    attach: (part) => write((draft) => draft.context.add(part)),
+    attach: (part) =>
+      write((draft) => {
+        if (part.type !== "note") return draft.context.add(part)
+        const { image, ...note } = part
+        const mime = image?.match(/^data:(image\/(?:png|jpeg));base64,(?=[A-Za-z0-9+/])/)?.[1]
+
+        if (!image || !mime) return draft.context.add(note)
+        draft.context.add({
+          ...note,
+          image: {
+            type: "image",
+            id: uuid(),
+            filename: mime === "image/png" ? "selection.png" : "selection.jpg",
+            mime,
+            blob: createLegacyBlobReference(image),
+          },
+        })
+      }),
     notes: createComposerNotes(composer, session.data.isChild),
     quotable: () => !!prompt()?.quotable(),
     focus(commentID, options) {

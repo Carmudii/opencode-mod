@@ -46,6 +46,7 @@ type BuildPromptRequestInput = {
   context: (ContextItem & { key: string })[]
   images: (Omit<ImageAttachmentPart, "blob"> & { dataUrl: string })[]
   text: string
+  noteImageUri?: (image: ImageAttachmentPart) => string
   sessionDirectory: string
   // Comment mentions that name an existing file; when given, the others stay text and are not attached.
   existingMentions?: ReadonlySet<string>
@@ -90,7 +91,7 @@ const isSkillAttachment = (part: Prompt[number]): part is SkillPart => part.type
 const isPathAttachment = (part: Prompt[number]): part is PathAttachmentPart => part.type === "path"
 
 /** The sent form of a note: optional display fields, link and live subject travel only when present. */
-export function noteComment(item: NoteContextItem, comment: string) {
+export function noteComment(item: NoteContextItem, comment: string, imageName?: string) {
   const note: NoteComment = {
     type: "note",
     origin: item.origin,
@@ -99,6 +100,8 @@ export function noteComment(item: NoteContextItem, comment: string) {
     subject: item.subject,
     comment,
   }
+
+  if (imageName) note.imageName = imageName
 
   if (item.title !== undefined) note.title = item.title
 
@@ -109,6 +112,32 @@ export function noteComment(item: NoteContextItem, comment: string) {
   if (item.live) note.live = { ...item.live }
 
   return note
+}
+
+// The model receives one text part followed by attachments. Give each note its image's position and a unique
+// filename, and keep that filename in the note metadata so restoring a sent note can reunite it with its bytes.
+export function noteImageFiles(
+  context: BuildPromptRequestInput["context"],
+  filenames: string[],
+  uri: (image: ImageAttachmentPart) => string,
+) {
+  const files = new Map<string, { name: string; mime: string; uri: string }>()
+  const used = new Set(filenames)
+
+  for (const item of context) {
+    if (item.type !== "note" || !item.image) continue
+    const image = item.image
+    const stem = `Review image ${files.size + 1}`
+    const extension = image.mime === "image/png" ? ".png" : ".jpg"
+    let name = stem + extension
+    let suffix = 1
+
+    while (used.has(name)) name = `${stem} (${++suffix})${extension}`
+    used.add(name)
+    files.set(item.key, { name, mime: image.mime, uri: uri(image) })
+  }
+
+  return files
 }
 
 /** The sent form of a quote: its comment travels only when the user wrote one. */
@@ -153,6 +182,12 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     mention: { start: attachment.start, end: attachment.end, text: attachment.content },
   }))
 
+  const noteImages = noteImageFiles(
+    input.context,
+    input.images.map((image) => image.sourcePath ?? image.filename),
+    input.noteImageUri ?? ((image) => image.blob.id),
+  )
+
   const used = new Set(files.map((file) => file.uri))
   const comments: PromptComment[] = []
 
@@ -172,7 +207,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     if (item.type === "note") {
       const comment = item.comment.trim()
 
-      comments.push(noteComment(item, comment))
+      comments.push(noteComment(item, comment, noteImages.get(item.key)?.name))
 
       return mentioned(comment)
     }
@@ -236,7 +271,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
       .filter(Boolean)
       .join("\n\n"),
     displayText: text,
-    files: [...files, ...context, ...inline],
+    files: [...noteImages.values(), ...files, ...context, ...inline],
     agents,
     skills,
     comments,

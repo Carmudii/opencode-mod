@@ -2,6 +2,7 @@ import { IosSimulator } from "@opencode/schema/ios-simulator"
 import type { IosReview } from "@opencode/schema/ios-review"
 import { Option, Schema } from "effect"
 import type { capture } from "./api"
+import type { Point } from "./view-debugger-model"
 
 export type Snapshot = Awaited<ReturnType<typeof capture>>
 
@@ -21,14 +22,16 @@ export function properties(element: Component) {
 }
 
 /** Store the selected component at thumbnail resolution; the full simulator screen stays transient. */
-export async function thumbnail(shot: Snapshot, element: Component) {
+export async function thumbnail(shot: Snapshot, element: Component, polygon?: readonly Point[]) {
   const image = new Image()
   image.src = shot.image
   await image.decode()
-  const x = Math.max(0, element.x)
-  const y = Math.max(0, element.y)
-  const width = Math.min(shot.width, element.x + element.width) - x
-  const height = Math.min(shot.height, element.y + element.height) - y
+  const xs = polygon?.map((p) => p.x)
+  const ys = polygon?.map((p) => p.y)
+  const x = Math.max(0, xs ? Math.min(...xs) : element.x)
+  const y = Math.max(0, ys ? Math.min(...ys) : element.y)
+  const width = Math.min(shot.width, xs ? Math.max(...xs) : element.x + element.width) - x
+  const height = Math.min(shot.height, ys ? Math.max(...ys) : element.y + element.height) - y
 
   if (width <= 0 || height <= 0) return ""
   const canvas = document.createElement("canvas")
@@ -38,6 +41,15 @@ export async function thumbnail(shot: Snapshot, element: Component) {
   const context = canvas.getContext("2d")
 
   if (!context) return ""
+
+  if (polygon) {
+    context.beginPath()
+
+    for (const p of polygon) context.lineTo(((p.x - x) * canvas.width) / width, ((p.y - y) * canvas.height) / height)
+    context.closePath()
+    context.clip()
+  }
+
   const sx = image.naturalWidth / shot.width
   const sy = image.naturalHeight / shot.height
   context.drawImage(image, x * sx, y * sy, width * sx, height * sy, 0, 0, canvas.width, canvas.height)

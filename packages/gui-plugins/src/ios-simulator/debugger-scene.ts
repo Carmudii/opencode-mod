@@ -183,7 +183,13 @@ function intersect(subject: readonly Point[], clip: readonly Point[]) {
 export function screenTargets(capture: SceneCapture) {
   const hidden = new Set<number>()
   const clips = new Map<number, readonly Point[]>()
-  const targets: { index: number; element: Capture["shot"]["elements"][number]; clip?: string }[] = []
+
+  const targets: {
+    index: number
+    element: Capture["shot"]["elements"][number]
+    clip?: string
+    polygon?: readonly Point[]
+  }[] = []
 
   for (const row of debuggerRows(capture)) {
     const parent = row.parent
@@ -213,7 +219,7 @@ export function screenTargets(capture: SceneCapture) {
       ? undefined
       : `polygon(${polygon.map((p) => `${(100 * (p.x - x)) / width}% ${(100 * (p.y - y)) / height}%`).join(", ")})`
 
-    targets.push({ index: row.index, element, clip: outline })
+    targets.push({ index: row.index, element, clip: outline, polygon: rect ? undefined : polygon })
   }
 
   return targets

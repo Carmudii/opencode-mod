@@ -44,6 +44,82 @@ describe("extractPromptFromMessage", () => {
     expect(result.files[0]?.mention).toEqual({ text: "@a.ts", start: 40, end: 45 })
   })
 
+  test("restores each review crop to its own editable note and keeps other uploads independent", () => {
+    const notes = ["First", "Second"].map((label, index) => ({
+      type: "note" as const,
+      label,
+      origin: "inspector",
+      icon: "monitor",
+      subject: label,
+      comment: "Move " + label,
+      commentID: label,
+      key: label,
+      image: {
+        type: "image" as const,
+        mime: "image/png",
+        filename: "selection.png",
+        id: label,
+        blob: { id: "data:image/png;base64," + ["YQ==", "Yg=="][index], url: "" },
+      },
+    }))
+
+    const attachment = {
+      type: "image" as const,
+      id: "upload",
+      filename: "Review image 1.png",
+      mime: "image/png",
+      dataUrl: "data:image/png;base64,Yw==",
+    }
+
+    const original = buildPromptRequest({
+      prompt: [],
+      context: notes,
+      images: [attachment],
+      text: "Draft",
+      sessionDirectory: "/repo",
+    })
+
+    const message: PromptSource = {
+      id: "msg_review",
+      text: original.text,
+      metadata: { displayText: "Draft", comments: original.comments },
+      files: original.files.map((file) => ({
+        name: file.name,
+        mime: file.mime,
+        source: { type: "inline" },
+        data: file.uri.split(",")[1]!,
+      })),
+    }
+
+    const restored = extractPromptContext(message, { prompt: extractPromptFromMessage(message), directory: "/repo" })
+    expect(restored.prompt).toMatchObject([
+      { type: "text", content: "Draft" },
+      { type: "image", filename: attachment.filename },
+    ])
+    expect(restored.comments).toMatchObject(
+      notes.map((note) => ({ label: note.label, image: { blob: { id: note.image.blob.id } } })),
+    )
+    expect(new Set(original.files.map((f) => f.name)).size).toBe(3)
+    expect(JSON.stringify(original.comments)).not.toContain("base64")
+    expect(original.text).toContain("See " + original.files[0]?.name)
+
+    const kept = restored.comments
+      .slice(1)
+      .map((item) => ({ ...item, key: contextItemKey(item), comment: "Edited second" }))
+
+    const resend = buildPromptRequest({
+      prompt: restored.prompt,
+      context: kept,
+      images: [attachment],
+      text: "Draft",
+      sessionDirectory: "/repo",
+    })
+
+    expect(resend.files.map((f) => f.uri)).toEqual([notes[1]!.image.blob.id, attachment.dataUrl])
+    expect(resend.text).toContain("Edited second")
+    expect(resend.text).not.toContain("Move First")
+  })
+
   test("restores uploaded attachments in order, optimistic data URLs, and review comments", () => {
     const message = {
       id: "msg_1",

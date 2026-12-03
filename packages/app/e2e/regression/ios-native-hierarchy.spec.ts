@@ -66,6 +66,15 @@ test("2D Inspect shows the foreground UIKit hierarchy on the captured screenshot
 
   await expect(properties.getByRole("heading", { name: "Review", exact: true })).toBeVisible()
   await expect(identity.getByText(frontId, { exact: true })).toBeVisible()
+  await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+  const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
+  await expect(popup.getByRole("img", { name: /Review/ })).toHaveAttribute("src", images.front)
+  const editor = popup.getByRole("textbox", { name: "Review comment", exact: true })
+  await editor.fill("Keep the visible title.")
+  const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
+  await editor.press("ControlOrMeta+Enter")
+  const { files, metadata } = (await sent).postDataJSON()
+  expect(files).toEqual([expect.objectContaining({ uri: images.front, name: metadata.comments[0].imageName })])
   expect(layers.requests).toHaveLength(1)
 })
 
@@ -253,6 +262,7 @@ test("a native parent without a screen quad remains selectable above its project
 
   await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
   const comment = page.getByRole("dialog", { name: "Review comment", exact: true })
+  await expect(comment.getByRole("img")).toHaveCount(0)
   const note = "Check the stack's local content offset."
   await comment.getByRole("textbox", { name: "Review comment", exact: true }).fill(note)
   await comment.getByRole("button", { name: "Comment", exact: true }).click()
@@ -261,7 +271,8 @@ test("a native parent without a screen quad remains selectable above its project
   expect(prompts).toEqual([])
   const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
   await composer.getByRole("button", { name: "Send", exact: true }).click()
-  const { text, metadata } = (await sent).postDataJSON()
+  const { text, metadata, files } = (await sent).postDataJSON()
+  expect(files ?? []).toEqual([])
   expect(metadata.comments).toHaveLength(1)
   const [draft] = IosReview.composerDrafts(metadata.comments)
   expect(draft).toMatchObject({

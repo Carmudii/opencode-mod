@@ -847,6 +847,7 @@ export function queuedPromptRows(
     const presentation = readPromptPresentation(item.payload.metadata)
     // Text-only edits preserve the original context suffix. A context-only edit currently loads that suffix as text.
     const comments = !edit || presentation?.displayText.trim() ? (presentation?.comments ?? []) : []
+    const fileNames = new Set(item.payload.files?.map((file) => file.name))
 
     return [
       {
@@ -854,8 +855,12 @@ export function queuedPromptRows(
         text: edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item)),
         attachments:
           (edit ? edit.attachments : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0)) +
-          // File comments already contribute their context file; quotes and plugin notes have no file.
-          comments.filter((comment) => comment.type === "quote" || comment.type === "note").length,
+          // A file comment or an illustrated note already contributes its file to the count.
+          comments.filter(
+            (comment) =>
+              comment.type === "quote" ||
+              (comment.type === "note" && (!comment.imageName || !fileNames.has(comment.imageName))),
+          ).length,
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]

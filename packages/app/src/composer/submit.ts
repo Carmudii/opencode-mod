@@ -12,7 +12,7 @@ import type {
   ComposerSession,
   ComposerSubmissionHandle,
 } from "./adapter"
-import { buildPromptRequest, commentMentions, noteComment, quoteComment } from "./request"
+import { buildPromptRequest, commentMentions, noteComment, noteImageFiles, quoteComment } from "./request"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { setCursorPosition } from "./editor/dom"
 import { blobDataUrl, resolveBlobUrl } from "@/runtime/persistence/drafts"
@@ -601,16 +601,24 @@ function handoffMessage(
 ): SessionMessageUser {
   const text = submissionText(serializePrompt(value.prompt))
 
+  const noteImages = noteImageFiles(
+    value.context,
+    value.images.map((image) => image.sourcePath ?? image.filename),
+    (image) => image.blob.url,
+  )
+
   return {
     id: value.id,
     type: "user",
     text,
-    files: value.images.map((image) => ({
-      data: "",
-      mime: image.mime,
-      source: { type: "uri", uri: image.blob.url },
-      name: image.sourcePath ?? image.filename,
-    })),
+    files: [
+      ...noteImages.values(),
+      ...value.images.map((image) => ({
+        name: image.sourcePath ?? image.filename,
+        mime: image.mime,
+        uri: image.blob.url,
+      })),
+    ].map(({ name, mime, uri }) => ({ name, mime, data: "", source: { type: "uri", uri } })),
     metadata: {
       displayText: text,
       attachments: value.prompt.flatMap((part) =>
@@ -619,7 +627,7 @@ function handoffMessage(
       comments: value.context.flatMap((item): PromptComment[] => {
         if (item.type === "quote") return [quoteComment(item)]
 
-        if (item.type === "note") return [noteComment(item, item.comment.trim())]
+        if (item.type === "note") return [noteComment(item, item.comment.trim(), noteImages.get(item.key)?.name)]
         const comment = item.comment?.trim()
 
         if (!comment) return []
@@ -793,6 +801,7 @@ function restoreDraft(
           subject: item.subject,
           href: item.href,
           live: item.live,
+          image: item.image,
           comment: item.comment,
           commentID: item.commentID,
         }
@@ -1013,19 +1022,25 @@ async function admitPrompt(
 }
 
 async function buildSubmissionRequest(session: ComposerSession, value: ComposerSubmission) {
-  const images = await Promise.all(
-    value.images.map(async (attachment) => ({
-      ...attachment,
-      dataUrl: await blobDataUrl(attachment.blob, attachment.mime),
-    })),
+  const attachments = [
+    ...value.images,
+    ...value.context.flatMap((item) => (item.type === "note" && item.image ? [item.image] : [])),
+  ]
+
+  const urls = new Map(
+    await Promise.all(
+      attachments.map(async (image) => [image.blob.id, await blobDataUrl(image.blob, image.mime)] as const),
+    ),
   )
 
+  const uri = (image: ImageAttachmentPart) => urls.get(image.blob.id)!
   const mentions = commentMentions(value.context)
 
   return buildPromptRequest({
     prompt: value.prompt,
     context: value.context,
-    images,
+    images: value.images.map((image) => ({ ...image, dataUrl: uri(image) })),
+    noteImageUri: uri,
     text: value.text,
     sessionDirectory: session.directory,
     existingMentions: mentions.length > 0 ? await existingMentions(session, mentions) : undefined,

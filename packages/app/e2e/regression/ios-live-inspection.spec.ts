@@ -400,7 +400,10 @@ test("watching a moving screen is passive and a review keeps the frame measured 
     expect(simulator.prompts).toEqual([])
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
     await composer.getByRole("button", { name: "Send", exact: true }).click()
-    const { metadata } = (await sent).postDataJSON()
+    const { metadata, files } = (await sent).postDataJSON()
+    expect(files).toEqual([
+      expect.objectContaining({ uri: simulator.pictures[1].badge, name: metadata.comments[0].imageName }),
+    ])
     expect(metadata.comments).toEqual([expect.objectContaining({ origin: "ios-simulator", comment: instruction })])
     const record = IosReview.composerDraft(metadata.comments[0])
 
@@ -491,7 +494,10 @@ test("live inspection keeps measuring the moving screen while its review stays o
     await expect(composer.getByText(revised, { exact: true })).toBeVisible()
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
     await composer.getByRole("button", { name: "Send", exact: true }).click()
-    const { metadata } = (await sent).postDataJSON()
+    const { metadata, files } = (await sent).postDataJSON()
+    expect(files).toEqual([
+      expect.objectContaining({ uri: simulator.pictures[0].liveBadge, name: metadata.comments[0].imageName }),
+    ])
     expect(metadata.comments).toEqual([expect.objectContaining({ origin: "ios-simulator", comment: revised })])
     const record = IosReview.composerDraft(metadata.comments[0])
     expect(record).toMatchObject({

@@ -80,7 +80,7 @@ function reviewTargetLabel(target = "element", before?: string) {
   return readable(target.replace(/^property:/, "").replace(/^modifier:/, "Modifier · "))
 }
 
-function reviewNote(origin: string, item: IosReview.Draft): ComposerNote {
+function reviewNote(origin: string, item: IosReview.Draft, image?: string): ComposerNote {
   const { note, ...context } = item
   const target = item.target && item.target !== "element" ? " · " + reviewTargetLabel(item.target) : ""
 
@@ -93,6 +93,7 @@ function reviewNote(origin: string, item: IosReview.Draft): ComposerNote {
     subtitle: "iOS Simulator · " + item.title + target,
     icon: "monitor",
     subject: IosReview.composerSubject(context),
+    ...(image && { image }),
     comment: note,
   }
 }
@@ -204,6 +205,7 @@ export function ReviewTarget(
       initialBundleId?: string
       capturedAt?: string
       isolatedTexture?: string
+      screenCrop?: () => Promise<string> | undefined
       shot: Snapshot
       udid: string
       identifier: string
@@ -426,6 +428,8 @@ export function ReviewTarget(
   const [anchor, setAnchor] = createSignal<CommentAnchor>()
   let opened: ReturnType<typeof IosReview.selectedView> | undefined
   const [capturedPreview, setCapturedPreview] = createSignal<string>()
+  const [cropping, setCropping] = createSignal(false)
+  const preview = () => props.commentPreview ?? capturedPreview()
   let section!: HTMLElement
   onCleanup(() => setAnchor(undefined))
   createKeyed(
@@ -451,16 +455,22 @@ export function ReviewTarget(
   function openAt(point: CommentAnchor) {
     const view = props.viewHierarchy
     opened = view && IosReview.selectedView(view)
+    setCropping(false)
     setCapturedPreview(view?.kind === "sdk" ? props.isolatedTexture : undefined)
     setAnchor(point)
 
-    if (view?.kind === "sdk" || props.commentPending || props.commentError || props.commentPreview || !props.element)
-      return
+    if (props.commentPending || props.commentError || preview()) return
+    const crop = view?.kind === "sdk" ? props.screenCrop?.() : props.element && thumbnail(props.shot, props.element)
 
-    void thumbnail(props.shot, props.element)
+    if (!crop) return
+
+    setCropping(true)
+    void crop
       .catch(() => undefined)
       .then((image) => {
-        if (anchor() === point) setCapturedPreview(image)
+        if (anchor() !== point) return
+        setCapturedPreview(image)
+        setCropping(false)
       })
   }
 
@@ -549,7 +559,7 @@ export function ReviewTarget(
   const ambiguous = () => matches().length > 1 && !match()
 
   const add = (sendNow: boolean) => {
-    if (saving() || props.commentPending || props.commentError || !note().trim()) return
+    if (saving() || cropping() || props.commentPending || props.commentError || !note().trim()) return
 
     if (!props.screen.composer.quotable()) {
       fail(ctx.t("chatDraftUnavailable"))
@@ -720,7 +730,7 @@ export function ReviewTarget(
 
       if (ctx.sessions.current()?.visit !== session.visit) return
 
-      props.screen.composer.attach(reviewNote(ctx.id, record))
+      props.screen.composer.attach(reviewNote(ctx.id, record, preview()))
 
       if (sendNow) props.screen.composer.send(record.id)
 
@@ -943,9 +953,9 @@ export function ReviewTarget(
           <ReviewPopup
             at={point}
             selection={props.title + " · " + reviewTargetLabel(target())}
-            preview={props.commentPreview ?? capturedPreview()}
+            preview={preview()}
             pending={props.commentPending}
-            blocked={!!props.commentPending || !!props.commentError}
+            blocked={cropping() || !!props.commentPending || !!props.commentError}
             value={note()}
             error={props.commentError || error()}
             saving={saving()}

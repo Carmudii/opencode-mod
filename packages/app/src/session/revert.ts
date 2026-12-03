@@ -83,9 +83,9 @@ export function createSessionRevert(input: {
     message: SessionMessageUser,
     restored = messageDraft(message, target.directory),
   ) => {
-    const context = extractPromptContext(message, { directory: target.directory })
+    const context = extractPromptContext(message, { directory: target.directory, prompt: restored })
 
-    target.composer.set(restored, promptLength(restored))
+    target.composer.set(context.prompt, promptLength(context.prompt))
     // The restored prompt replaces the draft, so chips from an earlier restore do not ride along.
     target.composer.context.replace([...context.comments, ...context.files])
   }

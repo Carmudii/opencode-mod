@@ -195,8 +195,27 @@ export function extractPromptFromMessage(
  * The composer context a sent prompt restores: its comments, and the files it attached without a mention. Like the
  * TUI, an unmentioned file keeps its URI rather than becoming text; comment files are regenerated from the comments.
  */
-export function extractPromptContext(message: PromptSource, opts?: { directory?: string }) {
-  const comments = (readPromptPresentation(message.metadata)?.comments ?? []).map(commentContextItem)
+export function extractPromptContext(message: PromptSource, opts?: { directory?: string; prompt?: Prompt }) {
+  // Rejoin a note and its image after the caller has pinned any server media that taking back the prompt releases.
+  const prompt = opts?.prompt ?? []
+  const images = new Map<string, ImageAttachmentPart | undefined>()
+  const claimed = new Set<ImageAttachmentPart>()
+
+  for (const part of prompt) {
+    if (part.type === "image" && (part.mime === "image/png" || part.mime === "image/jpeg"))
+      images.set(part.filename, images.has(part.filename) ? undefined : part)
+  }
+
+  const comments = (readPromptPresentation(message.metadata)?.comments ?? []).map((comment) => {
+    const item = commentContextItem(comment)
+    const image = comment.type === "note" && comment.imageName ? images.get(comment.imageName) : undefined
+
+    if (item.type !== "note" || !image || claimed.has(image)) return item
+    claimed.add(image)
+
+    return { ...item, image }
+  })
+
   const directory = opts?.directory
 
   const regenerated = new Set(
@@ -230,7 +249,11 @@ export function extractPromptContext(message: PromptSource, opts?: { directory?:
     ]
   })
 
-  return { comments, files }
+  return {
+    comments,
+    files,
+    prompt: claimed.size ? prompt.filter((part) => part.type !== "image" || !claimed.has(part)) : prompt,
+  }
 }
 
 function buildPrompt(

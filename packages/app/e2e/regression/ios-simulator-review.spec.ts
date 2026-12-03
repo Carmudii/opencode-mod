@@ -811,7 +811,15 @@ test("saves simulator review comments into the current chat draft and sends both
 
   const sent = page.waitForRequest("**/api/session/" + sessionID + "/prompt")
   await composer.getByRole("button", { name: "Send", exact: true }).click()
-  const { text, metadata } = (await sent).postDataJSON()
+  const { text, metadata, files } = (await sent).postDataJSON()
+  expect(files).toEqual(
+    [0, 1].map((index) =>
+      expect.objectContaining({
+        name: metadata.comments[index].imageName,
+        uri: expect.stringMatching(/^data:image\/png;base64,.+/),
+      }),
+    ),
+  )
   await expect.poll(() => dispatched).toEqual([sessionID])
   expect(metadata.displayText).toBe(typed)
   expect(metadata.comments).toEqual([

@@ -12,7 +12,14 @@ import { IosReview } from "@opencode/schema/ios-review"
 import { capture } from "./api"
 import Controls from "./controls"
 import Hierarchy from "./hierarchy"
-import { captureLayers, debuggerRows, relocateLayer, selectedLayer, type SceneCapture } from "./debugger-scene"
+import {
+  captureLayers,
+  debuggerRows,
+  relocateLayer,
+  screenTargets,
+  selectedLayer,
+  type SceneCapture,
+} from "./debugger-scene"
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { InspectorOverlay, type CommentAnchor } from "./inspector-canvas"
@@ -1373,7 +1380,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         udid={row.capture.udid}
                         capturedAt={row.capture.at}
                         identifier={row.identifier}
+                        screenCrop={() => {
+                          if (view3D() || !row.capture.native) return
+                          const target = screenTargets(row.capture).find((item) => item.index === row.index)
+
+                          return target && thumbnail(row.capture.shot, target.element, target.polygon)
+                        }}
                         isolatedTexture={(() => {
+                          if (!view3D()) return
+
                           const texture =
                             row.index === undefined ? undefined : row.capture.native?.layers[row.index]?.texture
 

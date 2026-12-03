@@ -231,7 +231,7 @@ export function createSessionQueue(input: {
 
     if (operation.type === "undo") {
       const source = { id: operation.item.id, ...operation.item.payload }
-      const context = extractPromptContext(source, { directory: location().directory })
+      const directory = location().directory
 
       await undoQueuedPrompt({
         prompt: extractPromptFromMessage(source, {
@@ -246,8 +246,15 @@ export function createSessionQueue(input: {
           return server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: operation.item.id })
         },
       }).then(
-        (prompt) =>
-          dispatch({ type: "mutation.undone", attempt, prompt, context: [...context.comments, ...context.files] }),
+        (prompt) => {
+          const context = extractPromptContext(source, { directory, prompt })
+          dispatch({
+            type: "mutation.undone",
+            attempt,
+            prompt: context.prompt,
+            context: [...context.comments, ...context.files],
+          })
+        },
         () => dispatch({ type: "mutation.failed", attempt, hidden: [] }),
       )
       await data.session.pending.sync(input.sessionID).catch(() => undefined)
