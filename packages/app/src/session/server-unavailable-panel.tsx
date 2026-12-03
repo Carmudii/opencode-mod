@@ -42,10 +42,14 @@ export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreac
 }
 
 /**
- * Shown instead of a session or draft while its server rejects our credentials. Signing in again goes through the same
- * flows as Home: the edit dialog for an HTTP server, the plugin's connect for a contributed one.
+ * The session route can supply browser sign-in for an authentication gateway. Other servers use
+ * the same edit dialog or plugin connect action as Home.
  */
-export function ServerSignedOutPanel(props: { conn: ServerConnection.Any }) {
+export function ServerSignedOutPanel(props: {
+  conn: ServerConnection.Any
+  onSignIn?: () => void
+  onClose?: () => void
+}) {
   const language = useLanguage()
   const servers = useServers()
   const dialog = useDialog()
@@ -76,8 +80,13 @@ export function ServerSignedOutPanel(props: { conn: ServerConnection.Any }) {
           </div>
         </div>
         <Show when={props.conn.type === "http" || (props.conn.type === "plugin" && !!props.conn.connect)}>
-          <Button variant="neutral" size="normal" onClick={signIn}>
+          <Button variant="neutral" size="normal" onClick={() => (props.onSignIn ?? signIn)()}>
             {language.t("session.error.signedOut.signIn")}
+          </Button>
+        </Show>
+        <Show when={props.onClose}>
+          <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
+            {language.t("session.error.notFound.closeTab")}
           </Button>
         </Show>
       </div>

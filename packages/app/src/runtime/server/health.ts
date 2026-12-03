@@ -1,4 +1,5 @@
 import { usePlatform } from "@/runtime/platform/platform"
+import { basePath } from "@/runtime/platform/base-path"
 import { ServerConnection } from "@/runtime/server/registry"
 import { authTokenFromCredentials } from "./api"
 import {
@@ -17,6 +18,7 @@ import { Accessor, batch, createComputed, createSignal, onCleanup, untrack } fro
 import { createStore, reconcile } from "solid-js/store"
 
 interface CheckServerHealthOptions {
+  detectBrowserRedirect?: boolean
   timeoutMs?: number
   signal?: AbortSignal
   retryCount?: number
@@ -139,7 +141,25 @@ export async function checkServerHealth(
     return next(count, retryable(current.error, signal))
   }
 
-  return attempt(0).finally(() => timeout?.clear?.())
+  return attempt(0)
+    .then(async (result): Promise<ServerProbeResult> => {
+      if (result.type !== "unreachable" || !opts?.detectBrowserRedirect || signal?.aborted) return result
+
+      // A login gateway's redirect can look like a transport error to an API client. Only inspect it
+      // after the normal probe fails, so redirects that lead to a working API still succeed.
+      const response = await fetch(`${server.url}/api/info`, {
+        mode: "same-origin",
+        credentials: "same-origin",
+        headers,
+        redirect: "manual",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal,
+      }).catch(() => undefined)
+
+      return response?.type === "opaqueredirect" ? { type: "unreachable", browserRedirect: true } : result
+    })
+    .finally(() => timeout?.clear?.())
 }
 
 export function useCheckServerHealth() {
@@ -153,7 +173,9 @@ export function useCheckServerHealth() {
 
     if (hit && hit.fetch === fetcher && now - hit.at < cacheMs) return hit.promise
 
-    const promise = checkServerHealth(http, fetcher).finally(() => {
+    const detectBrowserRedirect = platform.platform === "web" && http.url === location.origin + basePath
+
+    const promise = checkServerHealth(http, fetcher, { detectBrowserRedirect }).finally(() => {
       if (healthCache.get(key)?.promise === promise) healthCache.set(key, { at: Date.now(), fetch: fetcher, promise })
     })
 

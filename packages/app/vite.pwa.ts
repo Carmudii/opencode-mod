@@ -45,9 +45,11 @@ export function serviceWorker() {
             }),
           ],
           navigateFallback: `${config.base}index.html`,
-          // Pairing links must reach the server so it can set the session cookie.
+          // Pairing links and browser sign-in must reach the server or its authentication gateway.
           navigateFallbackDenylist: [
             new RegExp(`^${prefix}(?:api|auth)(?:/|$)`),
+            new RegExp(`^${prefix}reconnect(?:\\?|$)`),
+            /^\/cdn-cgi\/access(?:\/|\?|$)/,
             new RegExp(`^${prefix}(?:_assets|assets)(?:/|$)`),
           ],
         }

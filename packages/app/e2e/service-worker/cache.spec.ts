@@ -111,6 +111,14 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
           .writeHead(200, { "content-type": "application/json" })
           .end(`{"version":"test","pid":1,"urls":["${url.origin}"],"paths":{"tmp":"/tmp/opencode"}}`)
 
+      if (path === "/cdn-cgi/access/authorized")
+        return void response
+          .writeHead(302, {
+            location: "/reconnect",
+            "set-cookie": "fixture-access=granted; HttpOnly; Path=/; SameSite=Lax",
+          })
+          .end()
+
       if (path === "/sw.js" && state.legacy && state.version === "old") {
         // Model the shipped worker's shared precache name and cache-first navigation behavior.
         const urls = Object.keys(builds.old).filter(
@@ -442,8 +450,15 @@ fixture("upgrades the legacy shared precache only after old tabs close", async (
   await expect(observer.getByRole("status")).toHaveText("new nested lazy loaded")
 })
 
-fixture("does not substitute cached HTML for API or missing asset navigations", async ({ page, site }) => {
+fixture("sends browser sign-in, API and missing asset navigations to the network", async ({ page, site, context }) => {
   await install(page, site.url)
+  const reconnect = await page.goto(`${site.url}/cdn-cgi/access/authorized?state=fixture`)
+  await expect(page).toHaveURL(`${site.url}/reconnect`)
+  expect(reconnect?.status()).toBe(200)
+  expect(reconnect?.fromServiceWorker()).toBe(false)
+  expect(await context.cookies(site.url)).toContainEqual(
+    expect.objectContaining({ name: "fixture-access", value: "granted" }),
+  )
   const api = await page.goto(`${site.url}/api/info`)
   expect(await api?.json()).toEqual({
     version: "test",

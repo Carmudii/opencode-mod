@@ -13,6 +13,7 @@ import { LocationProvider } from "@/workspaces/location"
 import { ModelsProvider } from "@/providers/models/models"
 import { useProviders } from "@/providers/catalog/providers"
 import { useLanguage } from "@/runtime/i18n/language"
+import { startBrowserSignIn } from "@/runtime/platform/browser-sign-in"
 import { useNotification } from "@/shell/notifications/notification"
 import { ComposerPersistenceProvider } from "@/composer/persistence"
 import { useData, useServer } from "@/runtime/server/current"
@@ -84,6 +85,9 @@ export function TargetSessionRouteContent() {
 
   const closeTab = () => tabs.removeSessionTab({ server: server.key, sessionId: params.id })
 
+  const browserSignIn = () =>
+    server.conn.type === "http" && server.health?.type === "unreachable" && server.health.browserRedirect
+
   return (
     <>
       <MarkSessionViewed sessionID={viewed} />
@@ -114,17 +118,21 @@ export function TargetSessionRouteContent() {
                   <SessionNotFoundPanel sessionID={params.id} serverKey={server.key} />
                 </SessionStatePanel>
               </Match>
+              <Match when={view().type === "signed-out" || browserSignIn()}>
+                <SessionStatePanel>
+                  <ServerSignedOutPanel
+                    conn={server.conn}
+                    onSignIn={browserSignIn() ? startBrowserSignIn : undefined}
+                    onClose={browserSignIn() ? closeTab : undefined}
+                  />
+                </SessionStatePanel>
+              </Match>
               <Match when={failure()} keyed>
                 {(value) => (
                   <SessionStatePanel>
                     <ErrorPage error={value.error} />
                   </SessionStatePanel>
                 )}
-              </Match>
-              <Match when={view().type === "signed-out"}>
-                <SessionStatePanel>
-                  <ServerSignedOutPanel conn={server.conn} />
-                </SessionStatePanel>
               </Match>
               <Match when={view().type === "unreachable"}>
                 <SessionStatePanel>

@@ -189,6 +189,44 @@ test("a remote session whose server signed the app out asks to sign in again, th
   await expect(signedOut).toHaveCount(0)
 })
 
+test("browser sign-in returns an existing session to its original link", async ({ page, baseURL }) => {
+  test.skip(baseURL !== SERVER, "The built dashboard and its protected API share an origin.")
+  const sessions: (typeof sessionA)[] = []
+  await setup(page, { tabs: [sessionA.id], a: { sessions } })
+  const metadata = await holdRoute(page, new RegExp(`/api/session/${sessionA.id}(\\?|$)`), { method: "GET" })
+  const reconnect = `${SERVER}/reconnect`
+  let signedIn = false
+  await page.route(`${SERVER}/api/info`, (route) =>
+    signedIn ? route.fallback() : route.fulfill({ status: 302, headers: { location: reconnect } }),
+  )
+  await page.route(reconnect, (route) => {
+    if (signedIn || !route.request().isNavigationRequest()) return route.fallback()
+    expect(route.request().headers().referer).toBeUndefined()
+
+    return route.fulfill({
+      contentType: "text/html",
+      body: '<h1>Workspace sign-in</h1><a href="/reconnect">Continue to workspace</a>',
+    })
+  })
+  const target = sessionHref(sessionA.id) + "?view=details#bookmark"
+  await page.goto(target)
+
+  const signIn = page.getByRole("button", { name: "Sign in again", exact: true })
+  await expect(signIn).toBeVisible()
+  await expectPath(page, target)
+  await signIn.click()
+  await expect(page.getByRole("heading", { name: "Workspace sign-in" })).toBeVisible()
+  await expect(page).toHaveURL(reconnect)
+
+  signedIn = true
+  sessions.push(sessionA)
+  metadata.release()
+  await page.getByRole("link", { name: "Continue to workspace" }).click()
+  await expectPath(page, target)
+  await expectSessionTitle(page, sessionA.title)
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+})
+
 // How often the app checks each server's health.
 const SERVER_HEALTH_POLL_MS = 10_000
 
@@ -232,6 +270,7 @@ test("an open session stays visible while its server stops answering", async ({ 
   // An uncached session on the same server proves the app now considers the server down.
   await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(late.id)}"])`).click()
   await expect(unreachable).toBeVisible()
+  await expect(page.getByRole("button", { name: "Sign in again", exact: true })).toHaveCount(0)
 
   await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionA.id)}"])`).click()
   await expectSessionTitle(page, sessionA.title)

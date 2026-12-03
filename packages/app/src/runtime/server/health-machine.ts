@@ -8,7 +8,7 @@ export const SERVER_HEALTH_POLL_MS = 10_000
 export type ServerProbeResult =
   | { readonly type: "healthy"; readonly version?: string; readonly hostname?: string }
   | { readonly type: "unauthorized" }
-  | { readonly type: "unreachable" }
+  | { readonly type: "unreachable"; readonly browserRedirect?: true }
 
 /**
  * What the app knows about a server's health. `checking` waits for the first answer from the current endpoint; a
