@@ -956,78 +956,139 @@ for (const status of ["idle", "running"] as const) {
   })
 }
 
-test("editing two pending Inspector cards keeps each crop with its own comment", async ({ page }, info) => {
-  const { editor } = await openSession(page, {
-    name: "ReviewEdit",
-    seed: { panes: { ses_reviewedit: { review: true } } },
-  })
-  await mockTimetableCapture(page)
-  const draft = "Keep this typed context."
-  await editor.fill(draft)
-  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
-  const panel = page.getByRole("region", { name: "Simulator workspace" })
-  const properties = panel.getByRole("region", { name: "Properties", exact: true })
-  const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
-  const targets = [
-    { label: "Reserve", note: "Move the button.", edit: "Raise the reservation button.", width: 92, height: 38 },
-    { label: "Available", note: "Align the badge.", edit: "Center the availability badge.", width: 23, height: 20 },
-  ]
-  const crops: string[] = []
-  for (const target of targets) {
-    await panel.getByRole("treeitem", { name: new RegExp("^" + target.label + "(?: |$)") }).click()
-    await expect(properties.getByRole("heading", { name: target.label, exact: true })).toBeVisible()
-    await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
-    const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
-    const image = popup.getByRole("img")
-    await expect(image).toHaveJSProperty("naturalWidth", target.width)
-    await expect(image).toHaveJSProperty("naturalHeight", target.height)
-    crops.push(await image.evaluate((img: HTMLImageElement) => img.src))
-    await popup.getByRole("textbox").fill(target.note)
-    await popup.getByRole("button", { name: "Comment", exact: true }).click()
-    await expect(cards.filter({ hasText: target.note })).toBeVisible()
-  }
-  expect(crops[0]).not.toBe(crops[1])
-  await expect(cards).toHaveCount(2)
-  for (const [index, target] of targets.entries()) {
-    await cards.filter({ hasText: target.note }).click()
+for (const status of ["idle", "running"] as const) {
+  test(`editing two pending Inspector cards keeps each crop with its own comment on ${status === "idle" ? "Send" : "Queue"}`, async ({
+    page,
+  }, info) => {
+    const { editor } = await openSession(page, {
+      name: "ReviewEdit",
+      seed: { panes: { ses_reviewedit: { review: true } }, settings: { general: { followUpBehavior: "queue" } } },
+      sessionStatus: { ses_reviewedit: { type: status } },
+    })
+
+    await mockTimetableCapture(page)
+    const draft = "Keep this typed context."
+    await editor.fill(draft)
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    const properties = panel.getByRole("region", { name: "Properties", exact: true })
+    const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
+
+    const targets = [
+      { label: "Reserve", note: "Move the button.", edit: "Raise the reservation button.", width: 92, height: 38 },
+      { label: "Available", note: "Align the badge.", edit: "Center the availability badge.", width: 23, height: 20 },
+    ]
+
+    const crops: string[] = []
+
+    for (const target of targets) {
+      await panel.getByRole("treeitem", { name: new RegExp("^" + target.label + "(?: |$)") }).click()
+      await expect(properties.getByRole("heading", { name: target.label, exact: true })).toBeVisible()
+      await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+      const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
+      const image = popup.getByRole("img")
+      await expect(image).toHaveJSProperty("naturalWidth", target.width)
+      await expect(image).toHaveJSProperty("naturalHeight", target.height)
+      crops.push(await image.evaluate((img: HTMLImageElement) => img.src))
+      await popup.getByRole("textbox").fill(target.note)
+      await popup.getByRole("button", { name: "Comment", exact: true }).click()
+      await expect(cards.filter({ hasText: target.note })).toBeVisible()
+    }
+
+    expect(crops[0]).not.toBe(crops[1])
+    await expect(cards).toHaveCount(2)
     const dialog = page.getByRole("dialog", { name: "Edit review comment" })
     const field = dialog.getByRole("textbox")
-    await expect(field).toHaveValue(target.note)
-    if (index === 1) await page.setViewportSize({ width: 390, height: 700 })
-    const preview = dialog.getByRole("img")
-    await expect(preview).toHaveAttribute("src", crops[index])
-    await expect(preview).toHaveJSProperty("naturalWidth", target.width)
-    await expect(preview).toBeVisible()
-    await expect(preview).toBeInViewport({ ratio: 1 })
-    await expect(field).toBeInViewport({ ratio: 1 })
-    const save = dialog.getByRole("button", { name: "Save", exact: true })
-    await expect(save).toBeInViewport({ ratio: 1 })
-    await expect(dialog).toContainText(target.label)
-    const dialogBox = await dialog.boundingBox()
-    const fieldBox = await field.boundingBox()
-    expect(fieldBox!.width).toBeGreaterThan(dialogBox!.width / 2)
-    await page.screenshot({ path: info.outputPath("pending-" + target.label + ".png") })
-    await field.fill(target.edit)
-    await save.click()
-    await expect(cards.filter({ hasText: target.edit })).toBeVisible()
-  }
-  const request = () => page.waitForRequest("**/api/session/ses_reviewedit/prompt")
-  const sent = request()
-  await editor.press("Enter")
-  const body = (await sent).postDataJSON()
-  expect(body.metadata.comments.map((note: { comment: string }) => note.comment)).toEqual(targets.map((t) => t.edit))
-  expect(body.files).toEqual(crops.map((uri, i) => ({ name: body.metadata.comments[i].imageName, uri })))
-  for (const target of targets) {
-    expect(body.text.split(target.edit)).toHaveLength(2)
-    expect(body.text).not.toContain(target.note)
-  }
-  expect(body.metadata.displayText).toBe(draft)
-  await expect(cards).toHaveCount(0)
-  await editor.fill("Continue.")
-  const next = request()
-  await editor.press("Enter")
-  const follow = (await next).postDataJSON()
-  expect(follow.text).toBe("Continue.")
-  expect(follow.files ?? []).toEqual([])
-  expect(follow.metadata?.comments ?? []).toEqual([])
-})
+    const previous = dialog.getByRole("button", { name: "Previous comment", exact: true })
+    const next = dialog.getByRole("button", { name: "Next comment", exact: true })
+
+    await cards.filter({ hasText: targets[0].note }).click()
+    await expect(next).toHaveAttribute("title", "Next comment")
+    await expect(previous).toHaveAttribute("title", "Previous comment")
+    await expect(previous).toBeDisabled()
+    await field.fill("Discard first.")
+    await next.click()
+    await expect(next).toBeDisabled()
+    await field.fill("Discard second.")
+    await previous.click()
+    await expect(field).toHaveValue("Discard first.")
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+    await expect(dialog).toBeHidden()
+
+    await cards.filter({ hasText: targets[0].note }).click()
+
+    for (const [index, target] of targets.entries()) {
+      if (index === 1) await next.click()
+      await expect(dialog.getByText(`${index + 1} / 2`, { exact: true })).toBeVisible()
+      await expect(field).toHaveValue(target.note)
+
+      if (index === 1) await page.setViewportSize({ width: 390, height: 700 })
+      const preview = dialog.getByRole("img")
+      await expect(preview).toHaveAttribute("src", crops[index])
+      await expect(preview).toHaveJSProperty("naturalWidth", target.width)
+      await expect(preview).toBeVisible()
+      await expect(preview).toBeInViewport({ ratio: 1 })
+      await expect(field).toBeInViewport({ ratio: 1 })
+      const save = dialog.getByRole("button", { name: "Save", exact: true })
+      await expect(save).toBeInViewport({ ratio: 1 })
+      await expect(dialog).toContainText(target.label)
+      const dialogBox = await dialog.boundingBox()
+      const fieldBox = await field.boundingBox()
+      expect(fieldBox!.width).toBeGreaterThan(dialogBox!.width / 2)
+      await page.screenshot({ path: info.outputPath("pending-" + target.label + ".png") })
+      await field.fill(target.edit)
+    }
+
+    await previous.click()
+    await expect(field).toHaveValue(targets[0].edit)
+    await next.click()
+    await expect(field).toHaveValue(targets[1].edit)
+    await dialog.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(dialog).toBeHidden()
+
+    for (const target of targets) await expect(cards.filter({ hasText: target.edit })).toBeVisible()
+
+    const request = () => page.waitForRequest("**/api/session/ses_reviewedit/prompt")
+    await cards.filter({ hasText: targets[0].edit }).click()
+    await next.click()
+    await expect(field).toHaveValue(targets[1].edit)
+    const modifier = await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? "Meta" : "Control"))
+    await page.keyboard.down(modifier)
+
+    const action = dialog.getByRole("button", {
+      name: status === "idle" ? "Send comment" : "Queue comment",
+      exact: true,
+    })
+
+    await expect(action).toBeVisible()
+    const selected = request()
+    await action.click()
+    await page.keyboard.up(modifier)
+    const direct = (await selected).postDataJSON()
+    expect(direct.delivery ?? "steer").toBe(status === "idle" ? "steer" : "queue")
+    expect(direct.metadata.comments.map((note: { comment: string }) => note.comment)).toEqual([targets[1].edit])
+    expect(direct.files).toEqual([{ name: direct.metadata.comments[0].imageName, uri: crops[1] }])
+    expect(direct.text.split(targets[1].edit)).toHaveLength(2)
+    expect(direct.text).not.toContain(targets[0].edit)
+    expect(direct.text).not.toContain(draft)
+    await expect(cards).toHaveCount(1)
+    await expect(cards).toContainText(targets[0].edit)
+    await expect(editor).toHaveText(draft)
+    const sent = request()
+    await editor.press("Enter")
+    const body = (await sent).postDataJSON()
+    expect(body.metadata.comments.map((note: { comment: string }) => note.comment)).toEqual([targets[0].edit])
+    expect(body.files).toEqual([{ name: body.metadata.comments[0].imageName, uri: crops[0] }])
+    expect(body.text.split(targets[0].edit)).toHaveLength(2)
+    expect(body.text).not.toContain(targets[1].edit)
+    expect(body.metadata.displayText).toBe(draft)
+    await expect(cards).toHaveCount(0)
+    await editor.fill("Continue.")
+    const following = request()
+    await editor.press("Enter")
+    const follow = (await following).postDataJSON()
+    expect(follow.text).toBe("Continue.")
+    expect(follow.files ?? []).toEqual([])
+    expect(follow.metadata?.comments ?? []).toEqual([])
+  })
+}
