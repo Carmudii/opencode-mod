@@ -1,6 +1,8 @@
 import { createMemo, createResource, createSignal, Show } from "solid-js"
 import { createKeyed, Style, usePlugin, type PanelProps } from "@opencode/plugin/gui"
 import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { IconButton } from "@opencode/ui/icon-button"
+import { createStore } from "solid-js/store"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
 import { IosReview } from "@opencode/schema/ios-review"
 import css from "./edit-comment.css?inline"
@@ -11,11 +13,16 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
 
   ctx.add(Style, css)
 
-  const card = createMemo(() => {
-    if (ctx.sessions.current()?.visit !== props.session.visit) return
+  const [selected, select] = createSignal(props.id)
+  const [edits, edit] = createStore<Record<string, string | undefined>>({})
 
-    return props.screen.composer.notes(ctx.id).find((item) => item.commentID === props.id)
-  })
+  const cards = createMemo(() =>
+    ctx.sessions.current()?.visit === props.session.visit ? props.screen.composer.notes(ctx.id) : [],
+  )
+
+  const index = () => cards().findIndex((item) => item.commentID === selected())
+  const card = () => cards()[index()]
+  const invalid = () => cards().some((item) => edits[item.commentID]?.trim() === "")
 
   const [preview] = createResource(
     () => card()?.commentID,
@@ -45,8 +52,14 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
   function save(value: string, send: boolean) {
     const item = card()
 
-    if (!item || !value.trim() || (send && !delivery())) return
-    props.screen.composer.update(item.commentID, { comment: value.trim() })
+    if (!item || !value.trim() || invalid() || (send && !delivery())) return
+
+    for (const note of cards()) {
+      const changed = note.commentID === item.commentID ? value.trim() : edits[note.commentID]?.trim()
+
+      if (changed !== undefined && changed !== note.comment)
+        props.screen.composer.update(note.commentID, { comment: changed })
+    }
 
     if (send) props.screen.composer.send(item.commentID)
     props.onClose()
@@ -58,6 +71,29 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
         <DialogTitleGroup title={ctx.t("editNote")} />
       </DialogHeader>
       <DialogBody>
+        <Show when={cards().length > 1}>
+          <div class="sim-edit-navigation">
+            <IconButton
+              variant="ghost"
+              aria-label={ctx.t("previousComment")}
+              title={ctx.t("previousComment")}
+              icon={<ctx.ui.Icon name="chevron-left" />}
+              disabled={index() <= 0}
+              onClick={() => select(cards()[index() - 1].commentID)}
+            />
+            <span aria-live="polite">
+              {index() + 1} / {cards().length}
+            </span>
+            <IconButton
+              variant="ghost"
+              aria-label={ctx.t("nextComment")}
+              title={ctx.t("nextComment")}
+              icon={<ctx.ui.Icon name="chevron-right" />}
+              disabled={index() >= cards().length - 1}
+              onClick={() => select(cards()[index() + 1].commentID)}
+            />
+          </div>
+        </Show>
         <section class="sim-edit-target" aria-label={ctx.t("commentTarget")}>
           <Show when={crop()}>
             {(image) => <img src={image()} alt={ctx.t("screenshot") + " · " + card()?.label} />}
@@ -88,27 +124,24 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
           </div>
         </section>
         <Show when={card()?.commentID} keyed>
-          {(_id) => {
-            const [text, write] = createSignal(card()?.comment ?? "")
-
-            return (
-              <LineCommentEditor
-                label={ctx.t("editNote")}
-                value={text()}
-                rows={4}
-                submitLabel={ctx.t("common.save")}
-                onInput={write}
-                onCancel={props.onClose}
-                onSubmit={(value) => save(value, false)}
-                alternateSubmit={{
-                  label: ctx.t(sendLabels[delivery() ?? "send"]),
-                  keys: [/(Mac|iPhone|iPad)/.test(navigator.platform) ? "⌘" : ctx.t("common.key.ctrl"), "⏎"],
-                  disabled: !delivery(),
-                  onSubmit: (value) => save(value, true),
-                }}
-              />
-            )
-          }}
+          {(id) => (
+            <LineCommentEditor
+              label={ctx.t("editNote")}
+              value={edits[id] ?? card()?.comment ?? ""}
+              submitDisabled={invalid()}
+              rows={4}
+              submitLabel={ctx.t("common.save")}
+              onInput={(value) => edit(id, value)}
+              onCancel={props.onClose}
+              onSubmit={(value) => save(value, false)}
+              alternateSubmit={{
+                label: ctx.t(sendLabels[delivery() ?? "send"]),
+                keys: [/(Mac|iPhone|iPad)/.test(navigator.platform) ? "⌘" : ctx.t("common.key.ctrl"), "⏎"],
+                disabled: !delivery() || invalid(),
+                onSubmit: (value) => save(value, true),
+              }}
+            />
+          )}
         </Show>
       </DialogBody>
     </Dialog>

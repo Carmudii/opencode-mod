@@ -52,3 +52,11 @@
   outline: 2px solid var(--v2-border-border-focus);
   outline-offset: 2px;
 }
+
+.sim-edit-navigation {
+  display: flex;
+  align-items: center;
+  align-self: flex-end;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}

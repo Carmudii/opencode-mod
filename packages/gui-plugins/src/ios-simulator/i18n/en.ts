@@ -88,6 +88,8 @@ export default {
   verify: "Capture for verification",
   marker: "Review comments for {{name}} ({{count}})",
   includeSource: "Include this source range in the comment",
+  previousComment: "Previous comment",
+  nextComment: "Next comment",
   editNote: "Edit review comment",
   cancelReview: "Cancel",
   expectedType: "Expected value type",
