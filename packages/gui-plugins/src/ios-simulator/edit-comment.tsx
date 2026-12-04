@@ -26,11 +26,14 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
         .catch(() => undefined),
     }),
   )
+
   const crop = () => {
     if (preview.state !== "ready") return
     const result = preview.latest
+
     return result?.id === card()?.commentID ? result?.src : undefined
   }
+
   const target = createMemo(() => IosReview.composerDraft(card()))
   const path = () => target()?.viewHierarchy?.path ?? target()?.accessibilityPath?.path ?? target()?.path
   const delivery = () => props.screen.composer.delivery()
@@ -87,6 +90,7 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
         <Show when={card()?.commentID} keyed>
           {(_id) => {
             const [text, write] = createSignal(card()?.comment ?? "")
+
             return (
               <LineCommentEditor
                 label={ctx.t("editNote")}
