@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createHash } from "node:crypto"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { IosReview } from "@opencode/schema/ios-review"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
@@ -956,51 +956,90 @@ for (const status of ["idle", "running"] as const) {
   })
 }
 
+async function openPendingInspectorCards(page: Page, status: "idle" | "running", onPrompt?: () => void) {
+  const { editor } = await openSession(page, {
+    name: "ReviewEdit",
+    onPrompt,
+    seed: { panes: { ses_reviewedit: { review: true } }, settings: { general: { followUpBehavior: "queue" } } },
+    sessionStatus: { ses_reviewedit: { type: status } },
+  })
+
+  await mockTimetableCapture(page)
+  const draft = "Keep this typed context."
+  await editor.fill(draft)
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
+
+  const targets = [
+    { label: "Reserve", note: "Move the button.", edit: "Raise the reservation button.", width: 92, height: 38 },
+    { label: "Available", note: "Align the badge.", edit: "Center the availability badge.", width: 23, height: 20 },
+  ]
+
+  const crops: string[] = []
+
+  for (const target of targets) {
+    await panel.getByRole("treeitem", { name: new RegExp("^" + target.label + "(?: |$)") }).click()
+    await expect(properties.getByRole("heading", { name: target.label, exact: true })).toBeVisible()
+    await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+    const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
+    const image = popup.getByRole("img")
+    await expect(image).toHaveJSProperty("naturalWidth", target.width)
+    await expect(image).toHaveJSProperty("naturalHeight", target.height)
+    crops.push(await image.evaluate((img: HTMLImageElement) => img.src))
+    await popup.getByRole("textbox").fill(target.note)
+    await popup.getByRole("button", { name: "Comment", exact: true }).click()
+    await expect(cards.filter({ hasText: target.note })).toBeVisible()
+  }
+
+  expect(crops[0]).not.toBe(crops[1])
+  await expect(cards).toHaveCount(2)
+  const dialog = page.getByRole("dialog", { name: "Edit review comment" })
+  const field = dialog.getByRole("textbox")
+  const previous = dialog.getByRole("button", { name: "Previous comment", exact: true })
+  const next = dialog.getByRole("button", { name: "Next comment", exact: true })
+
+  return { editor, draft, targets, cards, crops, dialog, field, previous, next }
+}
+
+test("deleting a pending Inspector comment keeps the surviving draft and crop until the last deletion", async ({
+  page,
+}) => {
+  const dispatched: string[] = []
+
+  const { editor, draft, targets, cards, crops, dialog, field, next } = await openPendingInspectorCards(
+    page,
+    "idle",
+    () => dispatched.push("prompt"),
+  )
+
+  await cards.filter({ hasText: targets[0].note }).click()
+  await field.fill(targets[0].edit)
+  await next.click()
+  await expect(field).toHaveValue(targets[1].note)
+  await expect(dialog.getByRole("img")).toHaveAttribute("src", crops[1])
+  const remove = dialog.getByRole("button", { name: "Delete comment", exact: true })
+  await remove.click()
+  await expect(cards).toHaveCount(1)
+  await expect(cards).toContainText(targets[0].label)
+  await expect(field).toHaveValue(targets[0].edit)
+  await expect(dialog.getByRole("img")).toHaveAttribute("src", crops[0])
+  await remove.click()
+  await expect(dialog).toBeHidden()
+  await expect(cards).toHaveCount(0)
+  await expect(editor).toHaveText(draft)
+  expect(dispatched).toEqual([])
+})
+
 for (const status of ["idle", "running"] as const) {
   test(`editing two pending Inspector cards keeps each crop with its own comment on ${status === "idle" ? "Send" : "Queue"}`, async ({
     page,
   }, info) => {
-    const { editor } = await openSession(page, {
-      name: "ReviewEdit",
-      seed: { panes: { ses_reviewedit: { review: true } }, settings: { general: { followUpBehavior: "queue" } } },
-      sessionStatus: { ses_reviewedit: { type: status } },
-    })
-
-    await mockTimetableCapture(page)
-    const draft = "Keep this typed context."
-    await editor.fill(draft)
-    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
-    const panel = page.getByRole("region", { name: "Simulator workspace" })
-    const properties = panel.getByRole("region", { name: "Properties", exact: true })
-    const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
-
-    const targets = [
-      { label: "Reserve", note: "Move the button.", edit: "Raise the reservation button.", width: 92, height: 38 },
-      { label: "Available", note: "Align the badge.", edit: "Center the availability badge.", width: 23, height: 20 },
-    ]
-
-    const crops: string[] = []
-
-    for (const target of targets) {
-      await panel.getByRole("treeitem", { name: new RegExp("^" + target.label + "(?: |$)") }).click()
-      await expect(properties.getByRole("heading", { name: target.label, exact: true })).toBeVisible()
-      await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
-      const popup = page.getByRole("dialog", { name: "Review comment", exact: true })
-      const image = popup.getByRole("img")
-      await expect(image).toHaveJSProperty("naturalWidth", target.width)
-      await expect(image).toHaveJSProperty("naturalHeight", target.height)
-      crops.push(await image.evaluate((img: HTMLImageElement) => img.src))
-      await popup.getByRole("textbox").fill(target.note)
-      await popup.getByRole("button", { name: "Comment", exact: true }).click()
-      await expect(cards.filter({ hasText: target.note })).toBeVisible()
-    }
-
-    expect(crops[0]).not.toBe(crops[1])
-    await expect(cards).toHaveCount(2)
-    const dialog = page.getByRole("dialog", { name: "Edit review comment" })
-    const field = dialog.getByRole("textbox")
-    const previous = dialog.getByRole("button", { name: "Previous comment", exact: true })
-    const next = dialog.getByRole("button", { name: "Next comment", exact: true })
+    const { editor, draft, targets, cards, crops, dialog, field, previous, next } = await openPendingInspectorCards(
+      page,
+      status,
+    )
 
     await cards.filter({ hasText: targets[0].note }).click()
     await expect(next).toHaveAttribute("title", "Next comment")
@@ -1035,6 +1074,46 @@ for (const status of ["idle", "running"] as const) {
       const dialogBox = await dialog.boundingBox()
       const fieldBox = await field.boundingBox()
       expect(fieldBox!.width).toBeGreaterThan(dialogBox!.width / 2)
+      const region = dialog.getByRole("region", { name: "Comment target", exact: true })
+
+      const [label, left, count, right, row] = await Promise.all(
+        [
+          dialog.getByText("Comment target", { exact: true }),
+          previous,
+          dialog.getByText(`${index + 1} / 2`, { exact: true }),
+          next,
+          region,
+        ].map((locator) => locator.boundingBox()),
+      )
+
+      const footer = dialog.locator('[data-slot="line-comment-v2-footer"]')
+      const remove = footer.getByRole("button", { name: "Delete comment", exact: true })
+      await expect(remove).toHaveText("Delete")
+      await expect(remove).toBeInViewport({ ratio: 1 })
+      const [strip, trash, cancel, submit] = await Promise.all(
+        [footer, remove, footer.getByRole("button", { name: "Cancel", exact: true }), save].map((locator) =>
+          locator.boundingBox(),
+        ),
+      )
+
+      const footerCenters = [trash!, cancel!, submit!].map((box) => box.y + box.height / 2)
+      expect(Math.max(...footerCenters) - Math.min(...footerCenters)).toBeLessThanOrEqual(2)
+      expect(Math.abs(trash!.x - strip!.x)).toBeLessThanOrEqual(2)
+      expect(trash!.x + trash!.width).toBeLessThanOrEqual(cancel!.x)
+      expect(cancel!.x + cancel!.width).toBeLessThanOrEqual(submit!.x)
+
+      const labelCenter = label!.y + label!.height / 2
+      const centers = [left!, count!, right!].map((box) => box.y + box.height / 2)
+      await info.attach("navigation-geometry-" + target.label, {
+        body: JSON.stringify({ viewport: page.viewportSize(), labelCenter, centers, footerCenters }),
+        contentType: "application/json",
+      })
+
+      for (const center of centers) expect(Math.abs(center - labelCenter)).toBeLessThanOrEqual(2)
+      expect(left!.x).toBeGreaterThanOrEqual(label!.x + label!.width)
+      expect(count!.x).toBeGreaterThanOrEqual(left!.x + left!.width)
+      expect(right!.x).toBeGreaterThanOrEqual(count!.x + count!.width)
+      expect(Math.abs(row!.x + row!.width - right!.x - right!.width)).toBeLessThanOrEqual(2)
       await page.screenshot({ path: info.outputPath("pending-" + target.label + ".png") })
       await field.fill(target.edit)
     }
