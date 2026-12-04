@@ -1,0 +1,54 @@
+[data-component="dialog-v2"] [data-slot="dialog-container"] .sim-edit-comment [data-slot="dialog-body"] {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 16px 16px;
+  gap: 12px;
+}
+
+.sim-edit-target {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  color: var(--v2-text-text-base);
+  font-size: 13px;
+}
+
+.sim-edit-target img {
+  width: auto;
+  height: auto;
+  max-width: min(30%, 120px);
+  max-height: 96px;
+  object-fit: contain;
+}
+
+.sim-edit-target div {
+  min-width: 0;
+}
+
+.sim-edit-target-label {
+  color: var(--v2-text-text-muted);
+  font-size: 12px;
+}
+
+.sim-edit-target p {
+  margin: 3px 0 0;
+  color: var(--v2-text-text-muted);
+}
+
+.sim-edit-comment [data-component="line-comment-v2"] {
+  max-width: none;
+}
+
+.sim-edit-comment
+  [data-component="line-comment-v2"][data-variant="editor"]
+  [data-slot="line-comment-v2-footer-actions"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.sim-edit-comment [data-component="line-comment-v2"] [data-slot="line-comment-v2-textarea"]:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: 2px;
+}

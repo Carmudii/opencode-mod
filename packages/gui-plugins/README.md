@@ -175,6 +175,7 @@ These display fields do not change `subject`. Both survive draft storage, sent-m
 Only the process-bound `live` reference is dropped when a stored draft or sent message is restored.
 
 Use `screen.composer.notes(ctx.id)` to react to the notes your plugin has attached to the current draft.
+Call a note’s optional `imagePreview()` when displaying its pinned image, including after draft restoration.
 Pass the returned `commentID` to `screen.composer.update` or `detach`. Undoing a queued send restores its notes
 with fresh chip IDs and their saved links. The list is empty while the draft loads and in child sessions.
 

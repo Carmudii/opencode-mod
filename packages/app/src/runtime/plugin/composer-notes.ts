@@ -1,5 +1,6 @@
 import type { Composer } from "@opencode/plugin/gui"
 import type { Accessor } from "solid-js"
+import { resolveBlobUrl } from "@/runtime/persistence/drafts"
 import type { ComposerState } from "@/composer/state"
 
 export function createComposerNotes(
@@ -15,9 +16,11 @@ export function createComposerNotes(
       .flatMap((item) => {
         if (item.type !== "note" || item.origin !== origin) return []
 
-        const { type, commentID, label, title, subtitle, subject, href, comment } = item
+        const { type, commentID, label, title, subtitle, subject, href, comment, image } = item
 
-        return [{ type, origin, commentID, label, title, subtitle, subject, href, comment }]
+        const imagePreview = image ? () => resolveBlobUrl(image.blob).catch(() => undefined) : undefined
+
+        return [{ type, origin, commentID, label, title, subtitle, subject, href, comment, imagePreview }]
       })
   }
 }

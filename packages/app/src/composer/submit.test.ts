@@ -901,6 +901,7 @@ describe("Composer submission", () => {
 
     const first = await send()
     expect(notes(note.origin)).toMatchObject([{ commentID: note.commentID, comment: note.comment }])
+    expect(await notes(note.origin)[0]?.imagePreview?.()).toBe(note.image.blob.url)
     expect(state.retry.current()).toMatchObject({ id: first })
     expect(await send()).toBe(first)
 

@@ -658,7 +658,12 @@ export interface Composer {
    *
    * @param origin - The origin supplied when attaching the notes, usually the plugin ID.
    */
-  notes(origin: string): readonly Readonly<Omit<ComposerNote, "icon" | "live" | "image">>[]
+  notes(origin: string): readonly Readonly<
+    Omit<ComposerNote, "icon" | "live" | "image"> & {
+      /** Loads the pinned image for display on demand. Absent for text-only notes, resolves to undefined if unavailable. */
+      imagePreview?: () => Promise<string | undefined>
+    }
+  >[]
   /**
    * Whether the composer takes quotes now. False in a subagent's session, which has no composer, and while the
    * composer runs shell commands. Reactive.
