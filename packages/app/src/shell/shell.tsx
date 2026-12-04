@@ -7,6 +7,7 @@ import { prefersReducedMotion } from "@opencode/ui/motion"
 import { Titlebar } from "@/shell/titlebar/titlebar"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ToastRegion } from "@/shell/notifications/toast"
+import { BrowserSignInNotice } from "@/servers/connect/browser-sign-in"
 import { createTipToasts } from "@/tips/model"
 import { useDeepLinks } from "@/shell/deep-links/deep-links"
 import { UploadToastHost } from "@/composer/attachments/uploads"
@@ -235,6 +236,9 @@ export default function Layout(props: ParentProps) {
       }}
     >
       <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
+      <Show when={platform.platform === "web"}>
+        <BrowserSignInNotice />
+      </Show>
       <div class="relative flex flex-1 min-h-0 min-w-0 flex-row">
         {/* The empty inset above the panels moves the window, as the titlebar does. */}
         <Show when={dragInset()}>

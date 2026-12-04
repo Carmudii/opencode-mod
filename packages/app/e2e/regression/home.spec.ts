@@ -12,6 +12,7 @@ import {
   sessionHref,
   T0,
 } from "../utils/app"
+import { mockBrowserSignIn } from "../utils/browser-sign-in"
 import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { mockRemoteServer, mockWorkspace, newSessionLocation } from "../utils/workspace"
@@ -275,7 +276,7 @@ test("Open in background and a middle click add a Home session's tab without lea
   await expect(page).toHaveURL(new RegExp(`/session/${open.id}$`))
 })
 
-test("Home keeps its project while the browser signs back in and refreshes sessions after external sign-in", async ({
+test("Home keeps its project through popup sign-in and refreshes sessions after external sign-in", async ({
   page,
   baseURL,
 }) => {
@@ -289,42 +290,29 @@ test("Home keeps its project while the browser signs back in and refreshes sessi
   })
 
   const target = "/?view=recent#project"
-  const reconnect = `${SERVER}/reconnect`
-  const challenge = { status: 302, headers: { location: reconnect } }
-  let expired = false
+  const gateway = await mockBrowserSignIn(page)
   let renewed = false
   const reads = new Set<string>()
   let documents = 0
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++
   })
-  await page.route(`${SERVER}/api/info`, (route) => (expired ? route.fulfill(challenge) : route.fallback()))
   await page.route(/\/api\/session\?/, (route) => {
-    if (expired) return route.fulfill(challenge)
+    if (gateway.expired()) return route.fulfill(gateway.challenge)
     const directory = new URL(route.request().url()).searchParams.get("directory")
 
     if (renewed) reads.add(directory ?? "all")
 
     return route.fallback()
   })
-  await page.route(reconnect, (route) => {
-    if (!expired || !route.request().isNavigationRequest()) return route.fallback()
-    expect(route.request().headers().referer).toBeUndefined()
-
-    return route.fulfill({
-      contentType: "text/html",
-      body: '<h1>Workspace sign-in</h1><a href="/reconnect">Continue to workspace</a>',
-    })
-  })
-
   await page.clock.install()
   await page.goto(target)
   await expect(row(page, title)).toBeVisible()
-  const signIn = page.getByRole("button", { name: "Sign in again", exact: true })
+  const { signIn } = gateway
   await expect(signIn).toHaveCount(0)
 
   // The existing stream stays connected, but reading this project's sessions now hits the gateway.
-  expired = true
+  gateway.expire()
 
   const failedRead = page.waitForResponse((response) => {
     const url = new URL(response.url())
@@ -355,7 +343,7 @@ test("Home keeps its project while the browser signs back in and refreshes sessi
       projectID: workspace.projectID,
     }),
   )
-  expired = false
+  gateway.renew()
   renewed = true
   await page.clock.fastForward(10_000)
   await expect(signIn).toHaveCount(0)
@@ -363,17 +351,27 @@ test("Home keeps its project while the browser signs back in and refreshes sessi
   await expect.poll(() => [...reads].sort()).toEqual(["all", workspace.directory].sort())
   expect(documents).toBe(1)
 
-  expired = true
+  gateway.expire()
   await page.clock.fastForward(10_000)
-  await signIn.click()
-  await expect(page.getByRole("heading", { name: "Workspace sign-in" })).toBeVisible()
-  await expect(page).toHaveURL(reconnect)
-  expired = false
-  await page.getByRole("link", { name: "Continue to workspace" }).click()
+  const popup = await gateway.open()
+  await expectPath(page, target)
+  await expect(project).toHaveAttribute("data-selected", "")
+  await gateway.complete(popup)
   await expectPath(page, target)
   await expect(project).toHaveAttribute("data-selected", "")
   await expect(row(page, "New timetable")).toBeVisible()
-  await expect(signIn).toHaveCount(0)
+  expect(documents).toBe(1)
+})
+
+test("a sign-in window can open Home when the original dashboard is gone", async ({ page, baseURL }) => {
+  test.skip(baseURL !== SERVER, "The protected dashboard and its API share an origin.")
+  const title = "Departure board"
+  await mockWorkspace(page, { name: "Harbor", sessions: [{ id: "ses_board", title }], seed: { tabs: [] } })
+  await page.goto("/reconnect")
+  await expect(page.getByRole("status")).toHaveText("Waiting for confirmation")
+  await page.getByRole("link", { name: "Home", exact: true }).click()
+  await expectPath(page, "/")
+  await expect(row(page, title)).toBeVisible()
 })
 
 test("a failed session list says so and loads again on Try again, instead of showing the empty state", async ({

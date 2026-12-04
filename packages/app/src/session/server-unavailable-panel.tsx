@@ -41,13 +41,10 @@ export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreac
   )
 }
 
-/**
- * The session route can supply browser sign-in for an authentication gateway. Other servers use
- * the same edit dialog or plugin connect action as Home.
- */
+/** The shell handles the web dashboard's login gateway. Other servers use their own connection actions. */
 export function ServerSignedOutPanel(props: {
   conn: ServerConnection.Any
-  onSignIn?: () => void
+  hideSignIn?: boolean
   onClose?: () => void
 }) {
   const language = useLanguage()
@@ -79,8 +76,12 @@ export function ServerSignedOutPanel(props: {
             {language.t("session.error.signedOut.description", { server: servers.label(props.conn) })}
           </div>
         </div>
-        <Show when={props.conn.type === "http" || (props.conn.type === "plugin" && !!props.conn.connect)}>
-          <Button variant="neutral" size="normal" onClick={() => (props.onSignIn ?? signIn)()}>
+        <Show
+          when={
+            !props.hideSignIn && (props.conn.type === "http" || (props.conn.type === "plugin" && !!props.conn.connect))
+          }
+        >
+          <Button variant="neutral" size="normal" onClick={signIn}>
             {language.t("session.error.signedOut.signIn")}
           </Button>
         </Show>

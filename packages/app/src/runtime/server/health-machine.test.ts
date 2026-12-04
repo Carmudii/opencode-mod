@@ -199,6 +199,22 @@ test("retry probes every server again and resolves once each answers", () => {
   expect(done.state.waiters).toEqual([])
 })
 
+test("checking a browser sign-in retries only its server and settles independently", () => {
+  const resolve = () => {}
+
+  const start = replay([
+    synced(endpoint("a"), endpoint("b")),
+    answered("a", 1, { type: "unreachable", browserRedirect: true }),
+  ])
+
+  const retry = transitionServerHealth(start.state, { type: "retry.requested", key: key("a"), resolve })
+  expect(probes(retry.effects)).toEqual(["http://a #2"])
+  expect(retry.state.entries.get(key("b"))).toBe(start.state.entries.get(key("b")))
+  const done = transitionServerHealth(retry.state, answered("a", 2, { type: "healthy" }))
+  expect(done.effects).toContainEqual({ type: "waiters.resolve", resolvers: [resolve] })
+  expect(health(done.state, "a")).toEqual({ type: "healthy" })
+})
+
 test.each([
   { name: "is unlisted", event: synced(endpoint("a")) },
   { name: "waits for its plugin", event: synced(endpoint("a"), staged("b", "starting")) },

@@ -13,7 +13,6 @@ import { LocationProvider } from "@/workspaces/location"
 import { ModelsProvider } from "@/providers/models/models"
 import { useProviders } from "@/providers/catalog/providers"
 import { useLanguage } from "@/runtime/i18n/language"
-import { startBrowserSignIn } from "@/runtime/platform/browser-sign-in"
 import { useNotification } from "@/shell/notifications/notification"
 import { ComposerPersistenceProvider } from "@/composer/persistence"
 import { useData, useServer } from "@/runtime/server/current"
@@ -44,12 +43,14 @@ export function TargetSessionRouteContent() {
   const server = useServer()
   const tabs = useTabs()
 
+  const browserSignIn = () => requiresBrowserSignIn(server.conn, server.health)
+
   const resolution = createSessionResolution(
     () => params.id,
     () => data.session,
     {
       children: true,
-      connected: () => server.ctx.sdk.connection.status() === "connected",
+      connected: () => server.ctx.sdk.connection.status() === "connected" && !browserSignIn(),
       pending: (sessionID) => tabs.pendingSession(server.key, sessionID),
     },
   )
@@ -86,8 +87,6 @@ export function TargetSessionRouteContent() {
 
   const closeTab = () => tabs.removeSessionTab({ server: server.key, sessionId: params.id })
 
-  const browserSignIn = () => requiresBrowserSignIn(server.conn, server.health)
-
   return (
     <>
       <MarkSessionViewed sessionID={viewed} />
@@ -122,7 +121,7 @@ export function TargetSessionRouteContent() {
                 <SessionStatePanel>
                   <ServerSignedOutPanel
                     conn={server.conn}
-                    onSignIn={browserSignIn() ? startBrowserSignIn : undefined}
+                    hideSignIn={browserSignIn()}
                     onClose={browserSignIn() ? closeTab : undefined}
                   />
                 </SessionStatePanel>

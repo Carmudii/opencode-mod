@@ -4,10 +4,11 @@ import "@/runtime/polyfills"
 import { init } from "@sentry/solid"
 import { render } from "solid-js/web"
 import { AppBaseProviders, AppInterface } from "@/app"
-import { loadInitialLocale } from "@/runtime/i18n/language"
+import { LanguageProvider, loadInitialLocale } from "@/runtime/i18n/language"
 import { PlatformProvider } from "@/runtime/platform/platform"
 import { createWebPlatform } from "@/runtime/platform/web"
-import { restoreBrowserSignIn } from "@/runtime/platform/browser-sign-in"
+import { isBrowserSignInReturn } from "@/runtime/platform/browser-sign-in"
+import { BrowserSignInReturn } from "@/servers/connect/browser-sign-in"
 import { isStandalone, PwaRoutePersistence, restorePwaRoute } from "@/runtime/platform/pwa"
 import { KeyboardInsets } from "@/runtime/platform/keyboard"
 import en from "@/runtime/i18n/en"
@@ -82,7 +83,21 @@ if (root instanceof HTMLElement && root.dataset.opencodeMounted === undefined) {
   // Lazy chunks can import the entry chunk back under a distinct URL, so claim the root before async startup.
   root.dataset.opencodeMounted = ""
   void loadInitialLocale().then((locale) => {
-    restoreBrowserSignIn()
+    if (isBrowserSignInReturn()) {
+      render(
+        () => (
+          <PlatformProvider value={web.platform}>
+            <LanguageProvider locale={locale}>
+              <BrowserSignInReturn />
+            </LanguageProvider>
+          </PlatformProvider>
+        ),
+        root,
+      )
+
+      return
+    }
+
     const auth = authFromToken(new URLSearchParams(location.search).get("auth_token"))
     clearAuthToken()
     const standalone = isStandalone()

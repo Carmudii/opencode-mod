@@ -510,7 +510,6 @@ export function createHomeSessionsController(home: HomeController) {
       language,
     },
     data: {
-      browserSignIn,
       records,
       groups,
       listView: createMemo(() => selectHomeSessionsListView(load(), groups().length > 0)),

@@ -166,12 +166,12 @@ export function useCheckServerHealth() {
   const platform = usePlatform()
   const fetcher = platform.fetch ?? globalThis.fetch
 
-  return (http: ServerConnection.HttpBase) => {
+  return (http: ServerConnection.HttpBase, fresh = false) => {
     const key = endpointCredentials(http)
     const hit = healthCache.get(key)
     const now = Date.now()
 
-    if (hit && hit.fetch === fetcher && now - hit.at < cacheMs) return hit.promise
+    if (!fresh && hit && hit.fetch === fetcher && now - hit.at < cacheMs) return hit.promise
 
     const detectBrowserRedirect = platform.platform === "web" && http.url === location.origin + basePath
 
@@ -191,7 +191,7 @@ export const useServerHealth = (servers: Accessor<ServerConnection.Any[]>, onPro
 
 export function createServerHealth(
   servers: Accessor<ServerConnection.Any[]>,
-  check: (http: ServerConnection.HttpBase) => Promise<ServerProbeResult>,
+  check: (http: ServerConnection.HttpBase, fresh?: boolean) => Promise<ServerProbeResult>,
   onProbe?: (probe: ServerProbe) => void,
 ) {
   const [machine, setMachine] = createSignal(createServerHealthState())
@@ -212,7 +212,8 @@ export function createServerHealth(
           const settled = (answer: ServerProbeResult) =>
             dispatch({ type: "probe.settled", key: effect.key, attempt: effect.attempt, result: answer })
 
-          void Promise.try(() => check(effect.http)).then(settled, () => settled(unreachable))
+          const fresh = event.type === "retry.requested" && event.key === effect.key
+          void Promise.try(() => check(effect.http, fresh)).then(settled, () => settled(unreachable))
 
           return
         }
@@ -241,8 +242,9 @@ export function createServerHealth(
 
   return {
     status,
-    /** Probes every server now instead of at the next poll; resolves when each has answered or left the list. */
-    retry: () => new Promise<void>((resolve) => dispatch({ type: "retry.requested", resolve })),
+    /** Probe one endpoint afresh, or retry the listed servers together. */
+    retry: (key?: ServerConnection.Key) =>
+      new Promise<void>((resolve) => dispatch({ type: "retry.requested", key, resolve })),
   }
 }
 

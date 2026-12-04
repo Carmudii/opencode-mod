@@ -3,6 +3,7 @@ import {
   REMOTE_SERVER,
   SERVER,
   T0,
+  draftHref,
   expectPath,
   holdRoute,
   project,
@@ -11,6 +12,8 @@ import {
   sessionHref,
   type TabSeed,
 } from "../utils/app"
+import { mockBrowserSignIn } from "../utils/browser-sign-in"
+import { openDraft } from "../utils/workspace"
 import { mockServers, type MockServerConfig } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -189,42 +192,48 @@ test("a remote session whose server signed the app out asks to sign in again, th
   await expect(signedOut).toHaveCount(0)
 })
 
-test("browser sign-in returns an existing session to its original link", async ({ page, baseURL }) => {
+test("browser sign-in loads an existing session without leaving its original tab", async ({ page, baseURL }) => {
   test.skip(baseURL !== SERVER, "The built dashboard and its protected API share an origin.")
   const sessions: (typeof sessionA)[] = []
   await setup(page, { tabs: [sessionA.id], a: { sessions } })
   const metadata = await holdRoute(page, new RegExp(`/api/session/${sessionA.id}(\\?|$)`), { method: "GET" })
-  const reconnect = `${SERVER}/reconnect`
-  let signedIn = false
-  await page.route(`${SERVER}/api/info`, (route) =>
-    signedIn ? route.fallback() : route.fulfill({ status: 302, headers: { location: reconnect } }),
-  )
-  await page.route(reconnect, (route) => {
-    if (signedIn || !route.request().isNavigationRequest()) return route.fallback()
-    expect(route.request().headers().referer).toBeUndefined()
-
-    return route.fulfill({
-      contentType: "text/html",
-      body: '<h1>Workspace sign-in</h1><a href="/reconnect">Continue to workspace</a>',
-    })
-  })
+  const gateway = await mockBrowserSignIn(page)
+  gateway.expire()
   const target = sessionHref(sessionA.id) + "?view=details#bookmark"
   await page.goto(target)
 
-  const signIn = page.getByRole("button", { name: "Sign in again", exact: true })
-  await expect(signIn).toBeVisible()
+  const popup = await gateway.open()
   await expectPath(page, target)
-  await signIn.click()
-  await expect(page.getByRole("heading", { name: "Workspace sign-in" })).toBeVisible()
-  await expect(page).toHaveURL(reconnect)
-
-  signedIn = true
   sessions.push(sessionA)
   metadata.release()
-  await page.getByRole("link", { name: "Continue to workspace" }).click()
+  await gateway.complete(popup)
   await expectPath(page, target)
   await expectSessionTitle(page, sessionA.title)
   await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+})
+
+test("an unsent draft stays editable when browser sign-in is cancelled and retried", async ({ page, baseURL }) => {
+  test.skip(baseURL !== SERVER, "The protected dashboard and its API share an origin.")
+  await page.clock.install()
+  const { draftID, editor } = await openDraft(page, { name: "Ferry" })
+  const gateway = await mockBrowserSignIn(page)
+  const draft = "Unsent departure notes"
+  await editor.fill(draft)
+  const original = await editor.elementHandle()
+  gateway.expire()
+  await page.clock.fastForward(SERVER_HEALTH_POLL_MS)
+
+  const cancelled = await gateway.open()
+  await cancelled.close()
+  await expect(gateway.signIn).toBeVisible()
+  await expectPath(page, draftHref(draftID))
+  await expect(editor).toHaveText(draft)
+  const retry = await gateway.open()
+  await gateway.complete(retry)
+  await expectPath(page, draftHref(draftID))
+  expect(await original?.evaluate((element) => element.isConnected)).toBe(true)
+  await expect(editor).toBeEditable()
+  await expect(editor).toHaveText(draft)
 })
 
 // How often the app checks each server's health.

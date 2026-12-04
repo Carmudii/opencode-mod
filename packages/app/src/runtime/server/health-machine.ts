@@ -78,7 +78,7 @@ export type ServerProbe = {
 export type ServerHealthEvent =
   | { readonly type: "servers.synced"; readonly servers: readonly ServerHealthInput[] }
   | { readonly type: "poll.due" }
-  | { readonly type: "retry.requested"; readonly resolve: () => void }
+  | { readonly type: "retry.requested"; readonly key?: ServerConnection.Key; readonly resolve: () => void }
   | {
       readonly type: "probe.settled"
       readonly key: ServerConnection.Key
@@ -113,7 +113,7 @@ export function transitionServerHealth(state: ServerHealthState, event: ServerHe
 
   if (event.type === "poll.due") return polled(state)
 
-  if (event.type === "retry.requested") return retried(state, event.resolve)
+  if (event.type === "retry.requested") return retried(state, event.resolve, event.key)
 
   if (event.type === "probe.settled") return answered(state, event)
 
@@ -260,9 +260,9 @@ function polled(state: ServerHealthState): ServerHealthTransition {
 }
 
 // A retry replaces any probe in flight, so one that hangs cannot hold the caller.
-function retried(state: ServerHealthState, resolve: () => void): ServerHealthTransition {
+function retried(state: ServerHealthState, resolve: () => void, only?: ServerConnection.Key): ServerHealthTransition {
   const restarted = [...state.entries].flatMap(([key, slot]) => {
-    if (slot.type === "staged") return []
+    if (slot.type === "staged" || (only !== undefined && key !== only)) return []
 
     const next: ServerHealthSlot =
       slot.type === "checking"
