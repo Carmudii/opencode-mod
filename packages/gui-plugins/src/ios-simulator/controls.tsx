@@ -23,6 +23,7 @@ export default function Controls(
     drawing?: boolean
     overlay?: JSX.Element
     tools?: JSX.Element
+    onScroll?: (drained: Promise<void>) => void
     onObserved?: (read: (() => Picture | undefined) | undefined) => void
     onLoading: (read: (() => boolean) | undefined) => void
     onLastFrame?: (udid: string, frame: DisplayFrame) => void
@@ -85,7 +86,7 @@ export default function Controls(
       !live.active() ||
       !live.ready() ||
       live.error() ||
-      !current?.live ||
+      !current?.visualOnly ||
       !shown ||
       shown.udid !== props.udid ||
       shown.api !== props.api ||
@@ -95,7 +96,7 @@ export default function Controls(
       return
 
     // The browser reuses an already-decoded fallback if the first native JPEG has identical bytes.
-    if (!shown.frame.live) return shown.frame.image === current.image ? current : undefined
+    if (!shown.frame.visualOnly) return shown.frame.image === current.image ? current : undefined
 
     return shown.frame
   })
@@ -209,6 +210,7 @@ export default function Controls(
     | { contact: Promise<LegacyInput | undefined> }
     | (Evidence & { stream: ReturnType<typeof simulatorPointer>; fallback: Promise<LegacyInput | undefined> })
 
+  let drained: ReturnType<typeof Promise.withResolvers<void>> | undefined
   let wheelEnd: ReturnType<typeof setTimeout> | undefined
   let wheelPoint: Point | undefined
   let keyboardField: AbortSignal | undefined
@@ -302,6 +304,7 @@ export default function Controls(
       ? { type: "swipe", fromX: down.point.x, fromY: down.point.y, toX: end.x, toY: end.y }
       : { type: time - down.time >= 500 ? "longPress" : "tap", ...down.point }
 
+    if (drag && drained) props.onScroll?.(drained.promise)
     const legacy = { action, size: down, targets: targets.map(normalized), field: down.field }
     down.stream?.end(end)
     down.fallback.resolve(legacy)
@@ -332,6 +335,7 @@ export default function Controls(
     const down = start
 
     if (!down) return
+    if (drained) props.onScroll?.(drained.promise)
     down.stream?.move(next)
     wheelPoint = next
     clearTimeout(wheelEnd)
@@ -362,6 +366,8 @@ export default function Controls(
       onCleanup(() => {
         controller.abort()
         queue.length = 0
+        drained?.resolve()
+        drained = undefined
         submit = undefined
         cancelPointer()
         keyboardField = undefined
@@ -610,7 +616,14 @@ export default function Controls(
         queue.push({ input, delivery })
         setPending(queue.length)
 
-        if (queue.length === 1) void drain()
+        if (queue.length === 1) {
+          const completion = Promise.withResolvers<void>()
+          drained = completion
+          void drain().finally(() => {
+            completion.resolve()
+            if (drained === completion) drained = undefined
+          })
+        }
       }
 
       createKeyed(surface, (element) => {

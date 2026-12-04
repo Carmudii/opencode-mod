@@ -8,6 +8,7 @@ import { ReviewMarkers } from "./review"
 import LayoutOverlay, { type LayoutState } from "./layout-overlay"
 import { elementLocator, matchingElement, type Component } from "./review-evidence"
 import { relocateLayer, screenTargets, selectedLayer, type SceneCapture } from "./debugger-scene"
+import { accessibilityTargets } from "./ax-screen-targets"
 import Viewport from "./viewport"
 import MeasurementOverlay from "./measurement-overlay"
 import type { Target } from "./measurements"
@@ -69,14 +70,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
   const items = createMemo(() => {
     if (props.capture.native) return screenTargets(props.capture).filter(({ element }) => onScreen(element))
 
-    return shot()
-      .elements.map((element, index) => ({ element, index, clip: undefined }))
-      .filter(({ element }) => onScreen(element))
-      .sort(
-        (a, b) =>
-          b.element.width * b.element.height - a.element.width * a.element.height ||
-          Number(!!a.element.identifier) - Number(!!b.element.identifier),
-      )
+    return accessibilityTargets(shot())
   })
 
   // New Live trees often change just one label. Preserve the focusable buttons for every unchanged hit.

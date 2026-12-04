@@ -7,6 +7,7 @@ export type ViewDebuggerRow = {
   label: string
   accessibilityRole?: string
   frame?: { x: number; y: number; width: number; height: number }
+  visibleFrame?: { x: number; y: number; width: number; height: number } | null
   quad?: readonly Point[]
   contentsReason?: string
   image?: string

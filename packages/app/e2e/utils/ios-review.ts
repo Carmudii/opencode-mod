@@ -145,7 +145,7 @@ export async function mockReviewPhones(page: Page) {
   return image
 }
 
-export async function mockTimetableCapture(page: Page) {
+export async function mockTimetableCapture(page: Page, scrolled = false) {
   await mockReviewPhones(page)
   const colors = { screen: "#34567c", card: "#d5e6ef", button: "#ffcf25", ink: "#772744", badge: "#079d90" }
 
@@ -184,8 +184,37 @@ export async function mockTimetableCapture(page: Page) {
     },
   ]
 
+  if (scrolled) {
+    Object.assign(elements[1], { role: "CollectionView", height: 34 })
+    Object.assign(elements[4], { x: 122, y: 96, width: 14, height: 18 })
+    elements.push(
+      { role: "Other", label: "", identifier: "", path: [0, 0, 2], x: 18, y: 92, width: 124, height: 78 },
+      {
+        role: "XCUIElementTypeToolbar",
+        label: "Dashboard overlay",
+        identifier: "",
+        path: [1],
+        x: 0,
+        y: 0,
+        width: 160,
+        height: 240,
+      },
+      { role: "Other", label: "", identifier: "", path: [1, 0], x: 0, y: 0, width: 160, height: 240 },
+      {
+        role: "Toolbar",
+        label: "Trips",
+        identifier: "fixture.tab",
+        path: [1, 0, 0],
+        x: 8,
+        y: 210,
+        width: 48,
+        height: 20,
+      },
+    )
+  }
+
   const image = await page.evaluate(
-    ({ colors, elements }) => {
+    ({ colors, elements, scrolled }) => {
       const canvas = document.createElement("canvas")
       canvas.width = 320
       canvas.height = 480
@@ -201,6 +230,14 @@ export async function mockTimetableCapture(page: Page) {
         [4, colors.badge],
       ] as const) {
         const box = elements[index]
+
+        if (scrolled && index === 3) {
+          brush.save()
+          const viewport = elements[1]
+          brush.beginPath()
+          brush.rect(viewport.x, viewport.y, viewport.width, viewport.height)
+          brush.clip()
+        }
         brush.fillStyle = color
         brush.fillRect(box.x, box.y, box.width, box.height)
       }
@@ -214,9 +251,15 @@ export async function mockTimetableCapture(page: Page) {
       brush.fillRect(39, 117, 25, 6)
       brush.fillRect(45, 117, 13, 20)
 
+      if (scrolled) {
+        brush.restore()
+        const tab = elements[8]
+        brush.fillStyle = colors.ink
+        brush.fillRect(tab.x, tab.y, tab.width, tab.height)
+      }
       return canvas.toDataURL()
     },
-    { colors, elements },
+    { colors, elements, scrolled },
   )
 
   await page.route("**/ios-simulator/snapshot?*", (route) =>

@@ -9,7 +9,7 @@ import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
-import { capture } from "./api"
+import { capture, settledCapture } from "./api"
 import Controls from "./controls"
 import Hierarchy from "./hierarchy"
 import {
@@ -128,7 +128,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     () => {
       const udid = deviceId()
       if (watching() && panel.visible() && visible() && udid)
-        return { api: api(), sessionID: props.session.id, udid, scene: scene() }
+        return {
+          api: api(),
+          sessionID: props.session.id,
+          udid,
+          scene: scene(),
+          afterScroll: resume.scrolledDevice === udid,
+        }
     },
     (key) => {
       const seed = watchSeed
@@ -383,6 +389,37 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     },
   )
 
+  async function readScreenHierarchy(
+    base: NonNullable<SimulatorResume["capture"]>,
+    foreground: NonNullable<ReturnType<typeof measuredForeground>>,
+    signal: AbortSignal,
+  ) {
+    const data = await api()
+      .viewScene(
+        { sessionID: props.session.id, udid: base.udid, bundleId: foreground.bundleId, includeTextures: false },
+        { signal },
+      )
+      .catch(() => undefined)
+
+    signal.throwIfAborted()
+
+    const compatible =
+      data &&
+      data.nodes.length > 0 &&
+      data.bundleId === foreground.bundleId &&
+      data.screen.width === base.shot.width &&
+      data.screen.height === base.shot.height &&
+      (!foreground.orientation ||
+        !data.screen.interfaceOrientation ||
+        foreground.orientation === data.screen.interfaceOrientation)
+
+    const capture = compatible
+      ? captureLayers(data, base.udid, base.scene, base.revision, base.shot.runtime, base.shot.image)
+      : undefined
+
+    return { base, capture }
+  }
+
   const frame = createLatest(
     () => {
       const udid = deviceId()
@@ -406,21 +443,35 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         cache.detail === key.detail
       )
         return cache
-      const shot = await capture(key.api, key.udid, signal, key.detail)
-      const result = {
+      const read = () => capture(key.api, key.udid, signal, key.detail)
+      const observation = (shot: Awaited<ReturnType<typeof read>>) => ({
         udid: key.udid,
         scene: key.scene,
         revision: key.revision,
         detail: key.detail,
         shot,
         at: new Date().toISOString(),
-      }
+      })
+      const scrolled = resume.scrolledDevice === key.udid && !view3D()
+      const result = scrolled
+        ? await settledCapture(
+            read,
+            async (shot) => {
+              const foreground = measuredForeground(shot)
+              if (key.detail === "full" && shot.hierarchyKind !== "accessibility" && foreground)
+                return (await readScreenHierarchy(observation(shot), foreground, signal)).capture
+            },
+            signal,
+          )
+        : { shot: await read(), metadata: undefined }
+      const base = observation(result.shot)
       if (!signal.aborted) {
-        resume.screenHierarchy = undefined
-        resume.capture = result
+        resume.screenHierarchy = scrolled ? { base, capture: result.metadata } : undefined
+        resume.capture = base
         resume.received = performance.now()
+        if (scrolled) resume.scrolledDevice = undefined
       }
-      return result
+      return base
     },
   )
   const sameDevice = () => {
@@ -458,30 +509,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
       if (cached?.base === base) return cached
 
-      const data = await api()
-        .viewScene(
-          { sessionID: props.session.id, udid: base.udid, bundleId: foreground.bundleId, includeTextures: false },
-          { signal },
-        )
-        .catch(() => undefined)
-
-      if (signal.aborted) return
-
-      const compatible =
-        data &&
-        data.nodes.length > 0 &&
-        data.bundleId === foreground.bundleId &&
-        data.screen.width === base.shot.width &&
-        data.screen.height === base.shot.height &&
-        (!foreground.orientation ||
-          !data.screen.interfaceOrientation ||
-          foreground.orientation === data.screen.interfaceOrientation)
-
-      const capture = compatible
-        ? captureLayers(data, base.udid, base.scene, base.revision, base.shot.runtime, base.shot.image)
-        : undefined
-
-      const result = { base, capture }
+      const result = await readScreenHierarchy(base, foreground, signal)
 
       if (resume.capture === base) resume.screenHierarchy = result
 
@@ -696,8 +724,17 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const pane = value === "hierarchy" ? treePane : propertiesPane
     pane?.focus({ preventScroll: true })
   }
-  function changeMode(value: Mode) {
+  let scrollDrain: Promise<void> | undefined
+  let modeRequest = 0
+  onCleanup(() => modeRequest++)
+  async function changeMode(value: Mode) {
+    const request = ++modeRequest
     if (value === mode()) return
+    const udid = deviceId()
+    while (value === "Inspect" && scrollDrain) {
+      await scrollDrain
+      if (request !== modeRequest || deviceId() !== udid) return
+    }
     batch(() => {
       clearSelection()
       if (value === "Interact") {
@@ -705,6 +742,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         setDetail("full")
         changeScene((v) => v + 1)
       }
+      if (value === "Inspect" && resume.scrolledDevice === deviceId()) changeScene((v) => v + 1)
       setMode(value)
     })
   }
@@ -1209,6 +1247,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     watching={watching()}
                     drawing={drawing()}
                     tools={watching() ? liveTools() : undefined}
+                    onScroll={(drained) => {
+                      resume.scrolledDevice = udid
+                      if (scrollDrain === drained) return
+                      scrollDrain = drained
+                      void drained.then(() => {
+                        if (scrollDrain === drained) scrollDrain = undefined
+                      })
+                    }}
                     onObserved={(read) => setObserved(() => read)}
                     overlay={
                       <Show when={liveScreen()}>

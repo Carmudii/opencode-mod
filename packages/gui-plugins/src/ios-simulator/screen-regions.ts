@@ -8,7 +8,8 @@ type Strip = { y: number; enter: boolean; left: Edge; right: Edge }
 
 type Bounds = { x1: number; y1: number; x2: number; y2: number }
 
-const screenContainer = /^(?:XCUIElementType|AX)?(?:Application|Window|Other|Group|LayoutArea|LayoutItem)$/
+const screenContainer =
+  /^(?:XCUIElementType|AX)?(?:Application|Window|Other|Group|LayoutArea|LayoutItem|ScrollView|CollectionView|Table|Toolbar)$/
 
 const encloses = (a: Bounds, b: Bounds) => a.x1 <= b.x1 && a.y1 <= b.y1 && a.x2 >= b.x2 && a.y2 >= b.y2
 
@@ -33,6 +34,47 @@ function outside(outer: Bounds, inner?: Bounds) {
 /** Assign the original screenshot once, using all captured rows in back-to-front order.
  * Apply scene filters to these pieces after assignment so removing a plane cannot reveal its pixels behind it. */
 export function screenRegions(rows: readonly ViewDebuggerRow[], width: number, height: number) {
+  // Layout wrappers describe hit bounds; their traversal order does not establish
+  // that they paint over controls. Give them only the residual screenshot pixels.
+  // Keep paint order between concrete faces, including sheets and picker wheels.
+  const wrappers: ViewDebuggerRow[] = []
+  const faces: ViewDebuggerRow[] = []
+
+  for (const row of rows) {
+    if (screenContainer.test(row.accessibilityRole ?? "") && !/Toolbar$/.test(row.accessibilityRole ?? ""))
+      wrappers.push(row)
+    else faces.push(row)
+  }
+
+  const result = partition([...wrappers, ...faces], width, height)
+  const siblings = new Map<string, number>()
+
+  // A screenshot cannot distinguish coincident accessibility siblings. Keep their
+  // shared visible pixels on the reference, regardless of AX enumeration order.
+  for (const row of rows) {
+    if (row.hidden || !row.accessibilityRole || row.parent === undefined || !row.frame) continue
+    const { x, y, width, height } = row.frame
+    const key = [row.parent, x, y, width, height].join("/")
+    const previous = siblings.get(key)
+
+    if (previous !== undefined) {
+      for (const index of [previous, row.index]) {
+        const pieces = result.byRow.get(index)
+
+        if (!pieces) continue
+
+        for (const piece of pieces) result.base.push(piece)
+        result.byRow.delete(index)
+      }
+    }
+
+    siblings.set(key, row.index)
+  }
+
+  return result
+}
+
+function partition(rows: readonly ViewDebuggerRow[], width: number, height: number) {
   const byRow = new Map<number, ScreenRect[]>()
   const base: ScreenRect[] = []
 
@@ -44,8 +86,8 @@ export function screenRegions(rows: readonly ViewDebuggerRow[], width: number, h
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]
 
-    if (row.hidden) continue
-    const quad = corners(row)
+    if (row.hidden || row.visibleFrame === null) continue
+    const quad = row.visibleFrame ? corners({ ...row, frame: row.visibleFrame }) : corners(row)
 
     if (!quad || !quad.every((p, index) => p.x === quad[(index + 1) % 4].x || p.y === quad[(index + 1) % 4].y)) continue
     const xs = quad.map((p) => p.x)

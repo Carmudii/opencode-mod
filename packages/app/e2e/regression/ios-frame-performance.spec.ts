@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { mockIosReview, openInteractScreen } from "../utils/ios-review"
+import { scrollingCollection } from "../utils/ios-scrolled-collection"
 import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
@@ -870,6 +871,78 @@ test("Interact keeps its manual zoom and routes ordinary wheel and touch to the 
     phone.close()
   }
 })
+
+for (const mode of ["Capture", "Live"] as const) {
+  test(`Interact scroll waits for delivered input and fresh collection cells in ${mode}`, async ({ page }) => {
+    const releaseInput = Promise.withResolvers<void>()
+    const move = Promise.withResolvers<void>()
+    const phone = await openInteractScreen(page, {
+      async onPointer(packet) {
+        if (packet.phase === "move") {
+          collection.scroll()
+          move.resolve()
+          await releaseInput.promise
+        }
+        return { status: "accepted" }
+      },
+    })
+    const collection = await scrollingCollection(page)
+    const inspect = phone.panel.getByRole("button", { name: "Inspect", exact: true })
+    const interact = phone.panel.getByRole("button", { name: "Interact", exact: true })
+    try {
+      await phone.play()
+      if (mode === "Live") {
+        await inspect.click()
+        await phone.panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+        await expect(phone.panel.getByRole("treeitem", { name: /^Order Book icon/ })).toBeVisible()
+        await interact.click()
+        await expect(phone.screen).toHaveAttribute("aria-disabled", "false")
+      }
+      const control = await phone.screen.boundingBox()
+      if (!control) throw new Error("Missing simulator input surface")
+      const x = control.x + control.width * 0.75
+      const y = control.y + (control.height * 398) / 874
+      await page.mouse.move(x, y)
+      if (mode === "Capture") await page.mouse.wheel(70, 0)
+      else {
+        await page.mouse.down()
+        await page.mouse.move(x - 65, y)
+        await page.mouse.up()
+      }
+      await move.promise
+      await inspect.click()
+      await expect(interact).toHaveAttribute("aria-pressed", "true")
+      expect(collection.reads).toBe(0)
+      releaseInput.resolve()
+      await collection.arrived
+      await expect(inspect).toHaveAttribute("aria-pressed", "true")
+      await expect(phone.panel.getByRole("treeitem", { name: /Order Book|Intermediate/ })).toHaveCount(0)
+      collection.release()
+      const image = phone.panel.getByRole("img", { name: "Simulator screenshot" })
+      await expect(image).toHaveAttribute("src", collection.images[1][mode === "Capture" ? "png" : "jpeg"])
+      await expect(phone.panel.getByRole("button", { name: "Running Trade icon", exact: true })).toBeVisible()
+      await expect(phone.panel.getByRole("button", { name: "Clipped sibling", exact: true })).toHaveCount(0)
+      const rect = await image.boundingBox()
+      if (!rect) throw new Error("Missing carousel screenshot")
+      for (const [label, x, y] of [
+        ["Running Trade icon", 330, 398],
+        ["Running Trade label", 330, 437],
+      ] as const) {
+        await page.mouse.click(rect.x + (rect.width * x) / 402, rect.y + (rect.height * y) / 874)
+        await expect(phone.panel.getByRole("heading", { name: label, exact: true })).toBeVisible()
+      }
+      expect(phone.pointers.filter((packet) => packet.phase !== "keepalive").map((packet) => packet.phase)).toEqual([
+        "down",
+        "move",
+        "up",
+      ])
+    } finally {
+      releaseInput.resolve()
+      collection.release()
+      phone.close()
+    }
+  })
+}
 
 test("a native drag follows screen coordinates when the button moves between frames", async ({ page }) => {
   const phone = await openInteractScreen(page, { movedButton: true })

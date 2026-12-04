@@ -2,7 +2,13 @@ import { expect, test } from "bun:test"
 import { screenRegions, type ScreenRect } from "./screen-regions"
 import type { ViewDebuggerRow } from "./view-debugger-model"
 
-function row(index: number, x: number, y: number, width: number, height: number): ViewDebuggerRow & { frame: ScreenRect } {
+function row(
+  index: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): ViewDebuggerRow & { frame: ScreenRect } {
   return { index, label: String(index), frame: { x, y, width, height } }
 }
 
@@ -37,6 +43,7 @@ test("full-screen AX wrappers leave form controls and the foreground picker on t
     { ...row(5, -1, -1, 242, 402), accessibilityRole: "XCUIElementTypeOther" },
     { ...row(6, 0, 276, 240, 124), accessibilityRole: "XCUIElementTypePicker" },
   ] as const
+
   const { byRow, base } = screenRegions(rows, 240, 400)
   expect([...byRow.keys()].sort()).toEqual([2, 3, 6])
   expect(byRow.get(2)).toEqual([rows[2].frame])
@@ -129,4 +136,19 @@ test("a dense tile sheet keeps every visible owner and emits one rectangle per t
     ),
   ).toBe(true)
   expect(base).toEqual([])
+})
+
+test("coincident AX siblings keep ambiguous pixels on the reference in either traversal order", () => {
+  const parent = { ...row(0, 0, 0, 8, 8), accessibilityRole: "Window" }
+  const first = { ...row(1, 2, 2, 4, 4), parent: 0, accessibilityRole: "Button" }
+  const second = { ...first, index: 2, accessibilityRole: "StaticText" }
+
+  for (const siblings of [
+    [first, second],
+    [second, first],
+  ]) {
+    const { byRow, base } = screenRegions([parent, ...siblings], 8, 8)
+    expect([...byRow.keys()]).toEqual([])
+    expect(area(base)).toBe(64)
+  }
 })

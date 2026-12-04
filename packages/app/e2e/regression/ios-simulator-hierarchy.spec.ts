@@ -711,6 +711,57 @@ test("3D accessibility contents carry the captured button, ink and badge on thei
   await expect(notes).toHaveCount(0)
 })
 
+test("3D accessibility slices survive a full-screen toolbar and stop at the collection viewport", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1700, height: 1000 })
+  const sessionID = "ses_collection"
+  await openSession(page, { name: "Collection", seed: { panes: { [sessionID]: { review: true } } } })
+  await mockIosReview(page, sessionID)
+  const { colors } = await mockTimetableCapture(page, true)
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await panel.getByRole("button", { name: "3D View Hierarchy", exact: true }).click()
+  const stage = panel.getByRole("region", { name: "3D view hierarchy", exact: true })
+  await panel.getByRole("combobox", { name: "Display mode" }).selectOption({ label: "Contents" })
+  await expect(stage.locator('.sim-vd-plane[data-index="4"]')).toBeVisible()
+  await panel.getByRole("slider", { name: "Layer spacing" }).press("End")
+  const mid = await center(stage)
+  await page.mouse.move(mid.x - 50, mid.y)
+  await page.mouse.down()
+  await page.mouse.move(mid.x + 50, mid.y, { steps: 5 })
+  await page.mouse.up()
+  await stage.screenshot({ path: info.outputPath("collection-rotated.png") })
+  const tree = panel.getByRole("tree", { name: "View hierarchy", exact: true })
+
+  for (const [label, index, color] of [
+    ["Available StaticText", 4, colors.badge],
+    ["Trips Toolbar", 8, colors.ink],
+  ] as const) {
+    await tree.getByRole("treeitem", { name: label, exact: true }).click()
+    await panel.getByRole("button", { name: "Focus subtree", exact: true }).click()
+    await expect(stage.locator(".sim-vd-plane")).toHaveCount(1)
+    const face = await facePixels(stage, [[index, 0.5, 0.5]], info.outputPath("collection-" + index + ".png"))
+    expect(face.samples).toEqual([color])
+    await panel.getByRole("button", { name: "Show entire hierarchy", exact: true }).click()
+  }
+
+  await tree.getByRole("treeitem", { name: "Reserve Button", exact: true }).click()
+  await panel.getByRole("button", { name: "Focus subtree", exact: true }).click()
+  await expect(stage.locator(".sim-vd-plane")).toHaveCount(1)
+
+  const slice = await facePixels(
+    stage,
+    [
+      [3, 0.8, 0.15],
+      [3, 0.8, 0.85],
+    ],
+    info.outputPath("collection-clipped.png"),
+  )
+
+  expect(slice.samples).toEqual([colors.button, slice.background])
+})
+
 test("3D hierarchy picks overlapping runtime instances and sends only the reviewed layer's measured context", async ({
   page,
 }, info) => {
@@ -758,6 +809,25 @@ test("3D hierarchy picks overlapping runtime instances and sends only the review
   expect(native.samples).toEqual(["#284f97"])
   await expect(panel.getByRole("status").filter({ hasText: "Captured view contents" })).toBeVisible()
   const spacing = panel.getByRole("slider", { name: "Layer spacing" })
+  await spacing.press("End")
+  await expect(spacing).toHaveValue("80")
+  const pivot = await center(stage)
+  await page.mouse.move(pivot.x - 55, pivot.y)
+  await page.mouse.down()
+  await page.mouse.move(pivot.x + 55, pivot.y, { steps: 5 })
+  await page.mouse.up()
+
+  const separated = await facePixels(
+    stage,
+    [
+      [backIndex, 0.15, 0.2],
+      [frontIndex, 0.8, 0.2],
+    ],
+    info.outputPath("native-separated.png"),
+  )
+
+  expect(separated.samples).toEqual(["#227966", "#284f97"])
+  await panel.getByRole("button", { name: "Reset view", exact: true }).click()
   await spacing.press("Home")
   await expect(spacing).toHaveValue("0")
 

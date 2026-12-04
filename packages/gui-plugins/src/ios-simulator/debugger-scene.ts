@@ -1,3 +1,4 @@
+import { accessibilityVisibleRects } from "./ax-screen-targets"
 import type { ServerRef } from "@opencode/plugin/gui"
 import type { IosReview } from "@opencode/schema/ios-review"
 import type { Capture } from "./resume"
@@ -28,6 +29,7 @@ export function captureLayers(
       unprojected.push(layer)
       continue
     }
+
     const xs = layer.quad.map((p) => p.x)
     const ys = layer.quad.map((p) => p.y)
     const x = Math.min(...xs)
@@ -70,6 +72,7 @@ export function captureLayers(
 
 export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
   const elements = capture.native?.navigator ?? capture.shot.elements
+  const visible = capture.native ? undefined : accessibilityVisibleRects(capture.shot)
   const byPath = new Map(elements.map((el, i) => [el.path?.join("/"), i]))
 
   function visibleParent(path?: number[]) {
@@ -94,6 +97,7 @@ export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
       label: el.label || el.identifier || el.role,
       accessibilityRole: layer ? undefined : el.role,
       frame: measured && { x: measured.x, y: measured.y, width: measured.width, height: measured.height },
+      visibleFrame: visible && (visible.get(index) ?? null),
       quad: layer && (layer.quad ?? []),
       hidden: layer && (layer.effectivelyHidden ?? (layer.hidden || layer.alpha === 0)),
       zPosition: layer?.zPosition,
@@ -103,18 +107,23 @@ export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
   })
 
   const native = capture.native
+
   if (!native) return rows
   // UIView sibling z-order is local to its parent. Window levels order separate windows.
   const siblings = new Map<number | undefined, ViewDebuggerRow[]>()
+
   for (const row of rows) {
     const list = siblings.get(row.parent)
+
     if (list) list.push(row)
     else siblings.set(row.parent, [row])
   }
+
   for (const [parent, list] of siblings) {
     list.sort((a, b) => {
       const l = native.layers[a.index]
       const r = native.layers[b.index]
+
       return (
         (parent === undefined && (l.windowLevel ?? 0) - (r.windowLevel ?? 0)) ||
         l.zPosition - r.zPosition ||
@@ -122,14 +131,18 @@ export function debuggerRows(capture: SceneCapture): ViewDebuggerRow[] {
       )
     })
   }
+
   const ordered: ViewDebuggerRow[] = []
   const stack = [...(siblings.get(undefined) ?? [])].reverse()
+
   while (stack.length) {
     const row = stack.pop()!
     ordered.push(row)
     const children = siblings.get(row.index)
+
     if (children) for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
   }
+
   return ordered
 }
 
@@ -229,6 +242,7 @@ export function selectedLayer(capture: SceneCapture, index: number): IosReview.V
   const layer = capture.native?.layers[index]
   const el = capture.shot.elements[index]
   const path = layer?.path ?? el?.path
+
   if (!path) return
   const frame = el && { x: el.x, y: el.y, width: el.width, height: el.height }
 
@@ -242,6 +256,7 @@ export function selectedLayer(capture: SceneCapture, index: number): IosReview.V
 
   if (!capture.native || !layer) {
     if (!frame) return
+
     return {
       ...common,
       kind: "accessibility",

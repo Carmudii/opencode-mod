@@ -20,6 +20,7 @@ export type SimulatorResume = {
   devices?: { items: Devices; revision: number; received: number }
   capture?: Capture
   screenHierarchy?: { base: Capture; capture?: SceneCapture }
+  scrolledDevice?: string
   received?: number
   view3D?: boolean
   layerRevision?: number

@@ -1,11 +1,12 @@
 import { batch, createMemo, createSignal, onCleanup } from "solid-js"
 import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
+import { sameTargetGeometry } from "./api"
 import { elementLocator, matchingElement } from "./review-evidence"
 import type { Capture } from "./resume"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 type Tree = Extract<Awaited<ReturnType<Api["liveHierarchy"]>>, { kind: "hierarchy" }>
-type Device = { api: Api; sessionID: string; udid: string; scene: number }
+type Device = { api: Api; sessionID: string; udid: string; scene: number; afterScroll: boolean }
 type Observation = Pick<Tree, "udid" | "capturedAt" | "elements" | "width" | "height"> & {
   hierarchyKind: NonNullable<Capture["shot"]["hierarchyKind"]>
   cursor?: string
@@ -50,6 +51,9 @@ export function liveHierarchy(
     setChecking(!!tree())
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
+    let settling = key.afterScroll && !tree()?.cursor
+    let observed: Tree | undefined
+    let settlingReads = 0
     let failures = 0
     let cursor = tree()?.cursor
     onCleanup(() => {
@@ -63,6 +67,17 @@ export function liveHierarchy(
         const next = await key.api.liveHierarchy({ udid: key.udid, after: cursor }, { signal })
         if (signal.aborted) return
         if (next.udid !== key.udid || !next.cursor) throw new Error("Invalid live hierarchy identity")
+        if (settling && next.kind === "hierarchy") {
+          const stable = observed && (observed.cursor === next.cursor || sameTargetGeometry(observed, next))
+          observed = next
+          if (!stable && ++settlingReads < 3) {
+            setChecking(true)
+            timer = setTimeout(() => void read(), 16)
+            return
+          }
+          // After three moving samples resume normal Watch with the newest tree and no old selection.
+          settling = false
+        }
         if (next.kind === "idle" && (!tree()?.cursor || cursor !== next.cursor)) {
           cursor = undefined
           setChecking(true)
@@ -72,9 +87,13 @@ export function liveHierarchy(
             const index = selected()
             const element = last && index !== undefined ? last.elements[index] : undefined
             const match = last && element ? matchingElement(next, elementLocator(last, element)) : undefined
+            const candidate = match === undefined ? undefined : next.elements[match]
+            // Reusable cells can retain both their AX identifier and path after changing records.
+            const sameRecord =
+              candidate && element && candidate.label === element.label && candidate.role === element.role
             batch(() => {
               replace(next)
-              select(match)
+              select(sameRecord ? match : undefined)
             })
           }
           cursor = next.cursor

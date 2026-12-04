@@ -698,6 +698,27 @@ test("watching follows the selected phone and stops reading when its tab closes"
   }
 })
 
+test("a recycled Live item clears selection when its identifier and path now name another record", async ({ page }) => {
+  const simulator = await openStation(page)
+  const original = { ...gateRow(0), identifier: "reusable.item", label: "Harbor East", path: [1] }
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    simulator.publishHierarchy("a", [original])
+    await simulator.watch.click()
+    const selected = simulator.tree.getByRole("treeitem", { selected: true })
+    await simulator.tree.getByRole("treeitem", { name: /Harbor East/ }).click()
+    await expect(selected).toContainText("Harbor East")
+    simulator.publishHierarchy("a", [{ ...original, x: 36 }])
+    await expect(simulator.properties.getByRole("heading", { name: "Harbor East" })).toBeVisible()
+    simulator.publishHierarchy("a", [{ ...original, x: 50, label: "River West" }])
+    await expect(simulator.tree.getByRole("treeitem", { name: /River West/ })).toBeVisible()
+    await expect(selected).toHaveCount(0)
+    await expect(simulator.properties.getByRole("heading", { name: "River West" })).toHaveCount(0)
+  } finally {
+    simulator.stop()
+  }
+})
+
 test("a live tree follows accessibility changes with stationary pixels and clears an ambiguous selection", async ({
   page,
 }) => {
