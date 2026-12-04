@@ -157,6 +157,10 @@ export function isServerFailed(health: ServerHealth | undefined) {
   return health?.type === "unreachable" || health?.type === "unauthorized" || health?.type === "incompatible"
 }
 
+export function requiresBrowserSignIn(conn: ServerConnection.Any, health: ServerHealth | undefined) {
+  return conn.type === "http" && health?.type === "unreachable" && health.browserRedirect === true
+}
+
 export function isServerUnauthorized(health: ServerHealth | undefined) {
   return health?.type === "unauthorized"
 }

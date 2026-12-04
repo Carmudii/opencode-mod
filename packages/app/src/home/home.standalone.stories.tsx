@@ -154,6 +154,7 @@ function HomeStory(props: HomeArgs) {
     tab: { isOpen: () => false },
     location: { value: (record) => homeSessionLocation(record.session.location.directory, "main"), sync() {} },
     data: {
+      browserSignIn: () => false,
       listView,
       records,
       groups: createMemo(() => groupSessions(records(), language)),

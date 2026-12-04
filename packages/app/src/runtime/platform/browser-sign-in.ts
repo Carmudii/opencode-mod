@@ -1,23 +1,23 @@
-import { stripBasePath, withBasePath } from "./base-path"
+import { basePath, stripBasePath, withBasePath } from "./base-path"
 
 const reconnect = withBasePath("/reconnect")
 
 const storageKey = "opencode.browser-sign-in.session"
 
-function sessionRoute(value: string) {
+function returnRoute(value: string) {
   const url = new URL(value, location.origin)
   const path = stripBasePath(url.pathname)
 
-  if (url.origin !== location.origin || withBasePath(path) !== url.pathname) return
+  if (url.origin !== location.origin || (url.pathname !== basePath && withBasePath(path) !== url.pathname)) return
 
-  if (!/^\/server\/[^/]+\/session\/[^/]+$/.test(path) || url.searchParams.has("auth_token")) return
+  if (url.searchParams.has("auth_token") || (path !== "/" && !/^\/server\/[^/]+\/session\/[^/]+$/.test(path))) return
 
   return url.pathname + url.search + url.hash
 }
 
 /** A user-selected, network-only navigation. The gateway receives a fixed path with no session link or referrer. */
 export function startBrowserSignIn() {
-  const route = sessionRoute(location.href)
+  const route = returnRoute(location.href)
 
   if (!route) return
 
@@ -35,7 +35,7 @@ export function startBrowserSignIn() {
   link.click()
 }
 
-/** Restore only this tab's existing session before the router mounts. */
+/** Restore this tab's Home or session link before the router mounts. */
 export function restoreBrowserSignIn() {
   if (location.pathname !== reconnect) return
 
@@ -45,7 +45,7 @@ export function restoreBrowserSignIn() {
     const value = sessionStorage.getItem(storageKey)
     sessionStorage.removeItem(storageKey)
 
-    if (value) route = sessionRoute(value)
+    if (value) route = returnRoute(value)
   } catch {
     // The return address is optional when the storage is unavailable.
   }

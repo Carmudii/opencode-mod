@@ -1,3 +1,4 @@
+import { Button } from "@opencode/ui/button"
 import { ScrollView } from "@opencode/ui/scroll-view"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createMemo, onMount, Show } from "solid-js"
@@ -5,6 +6,7 @@ import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { createProviderTip, ProviderTip } from "@/providers/connect/tip"
+import { startBrowserSignIn } from "@/runtime/platform/browser-sign-in"
 import { ServerProvider } from "@/runtime/server/current"
 import { useServers } from "@/runtime/server/registry"
 import { ProjectLanding } from "./projects/landing"
@@ -83,6 +85,16 @@ export function HomeView(props: {
         bg-v2-background-bg-base shadow-[var(--v2-elevation-raised)]
       `}
     >
+      <Show when={props.sessions.data.browserSignIn()}>
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b border-v2-border-border-base px-4 py-2">
+          <span role="status" class="text-13-regular text-v2-text-text-base">
+            {props.sessions.copy.language.t("server.status.authentication")}
+          </span>
+          <Button variant="neutral" size="normal" onClick={startBrowserSignIn}>
+            {props.sessions.copy.language.t("session.error.signedOut.signIn")}
+          </Button>
+        </div>
+      </Show>
       <Show when={mobile() && !props.projectScope}>
         <div class="relative z-40 -mb-3 shrink-0 px-3 pt-3">
           <HomeProjects projects={props.projects} scroll={scroll} dropdown />

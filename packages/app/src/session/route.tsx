@@ -17,6 +17,7 @@ import { startBrowserSignIn } from "@/runtime/platform/browser-sign-in"
 import { useNotification } from "@/shell/notifications/notification"
 import { ComposerPersistenceProvider } from "@/composer/persistence"
 import { useData, useServer } from "@/runtime/server/current"
+import { requiresBrowserSignIn } from "@/runtime/server/health-machine"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useSettingsCommand } from "@/settings/command"
 import { useSettings } from "@/settings/model"
@@ -85,8 +86,7 @@ export function TargetSessionRouteContent() {
 
   const closeTab = () => tabs.removeSessionTab({ server: server.key, sessionId: params.id })
 
-  const browserSignIn = () =>
-    server.conn.type === "http" && server.health?.type === "unreachable" && server.health.browserRedirect
+  const browserSignIn = () => requiresBrowserSignIn(server.conn, server.health)
 
   return (
     <>

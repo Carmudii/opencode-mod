@@ -275,6 +275,107 @@ test("Open in background and a middle click add a Home session's tab without lea
   await expect(page).toHaveURL(new RegExp(`/session/${open.id}$`))
 })
 
+test("Home keeps its project while the browser signs back in and refreshes sessions after external sign-in", async ({
+  page,
+  baseURL,
+}) => {
+  test.skip(baseURL !== SERVER, "The protected dashboard and its API share an origin.")
+  const title = "Departure ledger"
+
+  const workspace = await mockWorkspace(page, {
+    name: "Harbor",
+    sessions: [{ id: "ses_harbor", title }],
+    seed: { tabs: [] },
+  })
+
+  const target = "/?view=recent#project"
+  const reconnect = `${SERVER}/reconnect`
+  const challenge = { status: 302, headers: { location: reconnect } }
+  let expired = false
+  let renewed = false
+  const reads = new Set<string>()
+  let documents = 0
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++
+  })
+  await page.route(`${SERVER}/api/info`, (route) => (expired ? route.fulfill(challenge) : route.fallback()))
+  await page.route(/\/api\/session\?/, (route) => {
+    if (expired) return route.fulfill(challenge)
+    const directory = new URL(route.request().url()).searchParams.get("directory")
+
+    if (renewed) reads.add(directory ?? "all")
+
+    return route.fallback()
+  })
+  await page.route(reconnect, (route) => {
+    if (!expired || !route.request().isNavigationRequest()) return route.fallback()
+    expect(route.request().headers().referer).toBeUndefined()
+
+    return route.fulfill({
+      contentType: "text/html",
+      body: '<h1>Workspace sign-in</h1><a href="/reconnect">Continue to workspace</a>',
+    })
+  })
+
+  await page.clock.install()
+  await page.goto(target)
+  await expect(row(page, title)).toBeVisible()
+  const signIn = page.getByRole("button", { name: "Sign in again", exact: true })
+  await expect(signIn).toHaveCount(0)
+
+  // The existing stream stays connected, but reading this project's sessions now hits the gateway.
+  expired = true
+
+  const failedRead = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+
+    return (
+      url.pathname === "/api/session" &&
+      url.searchParams.get("directory") === workspace.directory &&
+      response.status() === 302
+    )
+  })
+
+  const project = page.locator('[data-component="home-project-row"]').filter({ hasText: "Harbor" })
+  await project.click()
+  await failedRead
+  await page.clock.fastForward(10_000)
+  await expect(signIn).toBeVisible()
+  await expect(row(page, title)).toBeVisible()
+  await expect(project).toHaveAttribute("data-selected", "")
+  await expectPath(page, target)
+  expect(documents).toBe(1)
+
+  // Renew the origin's session in another tab. Both lists should recover in this same document.
+  workspace.sessions.push(
+    session({
+      id: "ses_timetable",
+      title: "New timetable",
+      directory: workspace.directory,
+      projectID: workspace.projectID,
+    }),
+  )
+  expired = false
+  renewed = true
+  await page.clock.fastForward(10_000)
+  await expect(signIn).toHaveCount(0)
+  await expect(row(page, "New timetable")).toBeVisible()
+  await expect.poll(() => [...reads].sort()).toEqual(["all", workspace.directory].sort())
+  expect(documents).toBe(1)
+
+  expired = true
+  await page.clock.fastForward(10_000)
+  await signIn.click()
+  await expect(page.getByRole("heading", { name: "Workspace sign-in" })).toBeVisible()
+  await expect(page).toHaveURL(reconnect)
+  expired = false
+  await page.getByRole("link", { name: "Continue to workspace" }).click()
+  await expectPath(page, target)
+  await expect(project).toHaveAttribute("data-selected", "")
+  await expect(row(page, "New timetable")).toBeVisible()
+  await expect(signIn).toHaveCount(0)
+})
+
 test("a failed session list says so and loads again on Try again, instead of showing the empty state", async ({
   page,
 }) => {

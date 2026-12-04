@@ -18,6 +18,7 @@ import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { useCommand } from "@/shell/commands/command"
 import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
 import { useLanguage } from "@/runtime/i18n/language"
+import { requiresBrowserSignIn } from "@/runtime/server/health-machine"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { sessionHasOpenTab, useTabs } from "@/shell/tabs/tabs"
@@ -72,6 +73,12 @@ export function createHomeSessionsController(home: HomeController) {
   const queryClient = useQueryClient()
   const global = useGlobal()
 
+  const browserSignIn = createMemo(() => {
+    const conn = home.server.focused()
+
+    return !!conn && requiresBrowserSignIn(conn, home.server.health(conn))
+  })
+
   const projectDirectories = createMemo(() => {
     const selected = home.selection.value().directory
 
@@ -104,6 +111,9 @@ export function createHomeSessionsController(home: HomeController) {
     conn: ServerConnection.Any,
     key: ServerConnection.Key,
   ): HomeSessionsTarget["connection"] {
+    // An established event stream can outlive the browser session used for new HTTP requests.
+    if (browserSignIn()) return "auth"
+
     if (home.server.focusedContext()?.sdk.connection.status() === "connected") return "connected"
     const health = home.server.health(conn)
 
@@ -192,6 +202,16 @@ export function createHomeSessionsController(home: HomeController) {
 
   createEffect(() => {
     const current = focus()
+
+    if (current && browserSignIn()) {
+      // Keep the last rows. Revalidate them when the gateway accepts requests again.
+      void queryClient.invalidateQueries({
+        queryKey: ["home-sessions", current.conn],
+        exact: true,
+        refetchType: "none",
+      })
+    }
+
     untrack(() => dispatchLoad({ type: "context.changed", target: homeSessionsTarget(current) }))
   })
 
@@ -228,9 +248,10 @@ export function createHomeSessionsController(home: HomeController) {
     return (conn && queryClient.getQueryData<SessionInfo[]>(["home-sessions", conn])) || []
   })
 
-  const scoped = useQuery(() =>
-    projectSessionsQuery(home.server.focused(), home.server.focusedContext(), projectDirectories()),
-  )
+  const scoped = useQuery(() => ({
+    ...projectSessionsQuery(home.server.focused(), home.server.focusedContext(), projectDirectories()),
+    enabled: !browserSignIn(),
+  }))
 
   const indexedSessions = createMemo(() => {
     const ctx = home.server.focusedContext()
@@ -489,6 +510,7 @@ export function createHomeSessionsController(home: HomeController) {
       language,
     },
     data: {
+      browserSignIn,
       records,
       groups,
       listView: createMemo(() => selectHomeSessionsListView(load(), groups().length > 0)),
