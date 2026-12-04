@@ -22,8 +22,16 @@
   object-fit: contain;
 }
 
-.sim-edit-target div {
+.sim-edit-details {
+  flex: 1;
   min-width: 0;
+}
+
+.sim-edit-target-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
 
 .sim-edit-target-label {
@@ -56,7 +64,7 @@
 .sim-edit-navigation {
   display: flex;
   align-items: center;
-  align-self: flex-end;
+  flex-shrink: 0;
   gap: 4px;
   font-variant-numeric: tabular-nums;
 }

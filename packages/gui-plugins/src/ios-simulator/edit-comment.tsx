@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, Show } from "solid-js"
 import { createKeyed, Style, usePlugin, type PanelProps } from "@opencode/plugin/gui"
 import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { Button } from "@opencode/ui/button"
 import { IconButton } from "@opencode/ui/icon-button"
 import { createStore } from "solid-js/store"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
@@ -49,6 +50,16 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
   // Removal, delivery, or leaving this session dismisses the editor with its draft.
   createKeyed(() => !card(), props.onClose)
 
+  function remove() {
+    const item = card()
+
+    if (!item) return
+    const adjacent = cards()[index() + 1] ?? cards()[index() - 1]
+
+    if (adjacent) select(adjacent.commentID)
+    props.screen.composer.detach(item.commentID)
+  }
+
   function save(value: string, send: boolean) {
     const item = card()
 
@@ -71,35 +82,37 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
         <DialogTitleGroup title={ctx.t("editNote")} />
       </DialogHeader>
       <DialogBody>
-        <Show when={cards().length > 1}>
-          <div class="sim-edit-navigation">
-            <IconButton
-              variant="ghost"
-              aria-label={ctx.t("previousComment")}
-              title={ctx.t("previousComment")}
-              icon={<ctx.ui.Icon name="chevron-left" />}
-              disabled={index() <= 0}
-              onClick={() => select(cards()[index() - 1].commentID)}
-            />
-            <span aria-live="polite">
-              {index() + 1} / {cards().length}
-            </span>
-            <IconButton
-              variant="ghost"
-              aria-label={ctx.t("nextComment")}
-              title={ctx.t("nextComment")}
-              icon={<ctx.ui.Icon name="chevron-right" />}
-              disabled={index() >= cards().length - 1}
-              onClick={() => select(cards()[index() + 1].commentID)}
-            />
-          </div>
-        </Show>
         <section class="sim-edit-target" aria-label={ctx.t("commentTarget")}>
           <Show when={crop()}>
             {(image) => <img src={image()} alt={ctx.t("screenshot") + " · " + card()?.label} />}
           </Show>
-          <div>
-            <div class="sim-edit-target-label">{ctx.t("commentTarget")}</div>
+          <div class="sim-edit-details">
+            <div class="sim-edit-target-header">
+              <span class="sim-edit-target-label">{ctx.t("commentTarget")}</span>
+              <Show when={cards().length > 1}>
+                <div class="sim-edit-navigation">
+                  <IconButton
+                    variant="ghost"
+                    aria-label={ctx.t("previousComment")}
+                    title={ctx.t("previousComment")}
+                    icon={<ctx.ui.Icon name="chevron-left" />}
+                    disabled={index() <= 0}
+                    onClick={() => select(cards()[index() - 1].commentID)}
+                  />
+                  <span aria-live="polite">
+                    {index() + 1} / {cards().length}
+                  </span>
+                  <IconButton
+                    variant="ghost"
+                    aria-label={ctx.t("nextComment")}
+                    title={ctx.t("nextComment")}
+                    icon={<ctx.ui.Icon name="chevron-right" />}
+                    disabled={index() >= cards().length - 1}
+                    onClick={() => select(cards()[index() + 1].commentID)}
+                  />
+                </div>
+              </Show>
+            </div>
             <strong>{card()?.label}</strong>
             <Show when={target()?.target && target()?.target !== "element" && card()?.subtitle}>
               {(subject) => <p>{subject()}</p>}
@@ -130,6 +143,12 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
               value={edits[id] ?? card()?.comment ?? ""}
               submitDisabled={invalid()}
               rows={4}
+              selection={
+                <Button type="button" size="small" variant="ghost" aria-label={ctx.t("deleteComment")} onClick={remove}>
+                  <ctx.ui.Icon name="trash" />
+                  {ctx.t("common.delete")}
+                </Button>
+              }
               submitLabel={ctx.t("common.save")}
               onInput={(value) => edit(id, value)}
               onCancel={props.onClose}
