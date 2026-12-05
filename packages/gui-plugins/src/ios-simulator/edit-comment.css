@@ -1,5 +1,9 @@
 @import "./review-editor.css";
 
+[data-component="dialog-v2"] [data-slot="dialog-container"].sim-edit-surface {
+  background: var(--v2-background-bg-base);
+}
+
 [data-component="dialog-v2"] [data-slot="dialog-container"] .sim-edit-comment [data-slot="dialog-body"] {
   min-height: 0;
   overflow-y: auto;

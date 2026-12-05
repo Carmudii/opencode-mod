@@ -930,8 +930,25 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
       }
     }
     const shellSelector = '[data-slot="line-comment-v2-shell"]'
-    const composerColor = () =>
-      simulator.editor.evaluate((el) => getComputedStyle(el.closest('[data-component="composer"]')!).backgroundColor)
+    const expectComposerColors = async (shell: typeof popup, panel: typeof popup, textbox: typeof popup) => {
+      const colors = await simulator.editor.evaluate((editor) => {
+        const composer = editor.closest('[data-component="composer"]')!
+        let surface = composer.closest('[data-component="session-composer-dock"]')!
+        while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)" && surface.parentElement) {
+          surface = surface.parentElement
+        }
+        return {
+          panel: getComputedStyle(surface).backgroundColor,
+          field: getComputedStyle(composer).backgroundColor,
+          text: getComputedStyle(editor).color,
+          placeholder: getComputedStyle(editor.nextElementSibling!).color,
+        }
+      })
+      await expect(panel).toHaveCSS("background-color", colors.panel)
+      await expect(shell).toHaveCSS("background-color", colors.field)
+      await expect(textbox).toHaveCSS("color", colors.text)
+      expect(await textbox.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
+    }
     const figure = popup.getByRole("figure")
     const shell = popup.locator(shellSelector)
     for (const [width, scheme] of [
@@ -950,7 +967,7 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
       })
       expect(Math.abs(insets[0] - insets[1])).toBeLessThan(2)
       expect(insets[0]).toBeGreaterThan(0)
-      await expect(shell).toHaveCSS("background-color", await composerColor())
+      await expectComposerColors(shell, popup, popup.getByRole("textbox"))
     }
     await expectTarget(figure)
     await expect(save).toBeEnabled()
@@ -959,7 +976,11 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
     await expect(composer.getByText(draft, { exact: true })).toBeVisible()
     await composer.getByText(draft, { exact: true }).click()
     const editing = page.getByRole("dialog", { name: "Edit review comment" })
-    await expect(editing.locator(shellSelector)).toHaveCSS("background-color", await composerColor())
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
+      await expectComposerColors(editing.locator(shellSelector), editing.locator(".."), editing.getByRole("textbox"))
+    }
     await expectTarget(editing.getByRole("region", { name: "Comment target", exact: true }))
     await editing.getByRole("button", { name: "Cancel", exact: true }).click()
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")

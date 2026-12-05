@@ -61,7 +61,7 @@ export function ReviewPopup(props: {
         aria-label={ctx.t("note")}
         data-floating-overlay
         data-prevent-autofocus
-        class="fixed z-50 overflow-y-auto rounded-lg border border-border-weak-base bg-v2-background-bg-layer-01 shadow-[var(--v2-elevation-floating)]"
+        class="fixed z-50 overflow-y-auto rounded-lg border border-border-weak-base bg-v2-background-bg-base shadow-[var(--v2-elevation-floating)]"
         style={{
           left: left() + "px",
           top: top() + "px",
