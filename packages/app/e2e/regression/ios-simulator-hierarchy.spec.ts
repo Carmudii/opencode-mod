@@ -403,38 +403,45 @@ test("selecting Photos keeps review explicit and its SDK actions readable in a n
   await photo.click()
   await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
   await expect(photo).toHaveAttribute("aria-pressed", "true")
-  await properties.getByRole("heading", { name: "Photos", exact: true }).hover()
-  // Sample the selected edge and its adjacent fill on the uniform fixture after the hover cue disappears.
-  const screenshot = await photo.screenshot()
+  // Compare the edge with its adjacent fill on the fixture's uniform background.
+  async function edgeContrast() {
+    const screenshot = await photo.screenshot()
 
-  const contrast = await page.evaluate(
-    async (source) => {
-      const image = new Image()
-      image.src = source
-      await image.decode()
-      const canvas = document.createElement("canvas")
-      canvas.width = image.naturalWidth
-      canvas.height = image.naturalHeight
-      const context = canvas.getContext("2d")!
-      context.drawImage(image, 0, 0)
-      const { data } = context.getImageData(0, Math.floor(canvas.height / 2), 6, 1)
+    return page.evaluate(
+      async (source) => {
+        const image = new Image()
+        image.src = source
+        await image.decode()
+        const canvas = document.createElement("canvas")
+        canvas.width = image.naturalWidth
+        canvas.height = image.naturalHeight
+        const context = canvas.getContext("2d")!
+        context.drawImage(image, 0, 0)
+        const { data } = context.getImageData(0, Math.floor(canvas.height / 2), 6, 1)
 
-      const luminance = Array.from({ length: 6 }, (_, i) => {
-        const [r, g, b] = Array.from(data.subarray(i * 4, i * 4 + 3), (byte) => {
-          const channel = byte / 255
+        const luminance = Array.from({ length: 6 }, (_, i) => {
+          const [r, g, b] = Array.from(data.subarray(i * 4, i * 4 + 3), (byte) => {
+            const channel = byte / 255
 
-          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+            return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+          })
+
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b
         })
 
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
-      })
+        return (Math.max(...luminance) + 0.05) / (Math.min(...luminance) + 0.05)
+      },
+      "data:image/png;base64," + screenshot.toString("base64"),
+    )
+  }
 
-      return (Math.max(...luminance) + 0.05) / (Math.min(...luminance) + 0.05)
-    },
-    "data:image/png;base64," + screenshot.toString("base64"),
-  )
-
-  expect(contrast).toBeGreaterThanOrEqual(3)
+  await photo.hover()
+  expect(await edgeContrast()).toBeGreaterThanOrEqual(3)
+  await properties.getByRole("heading", { name: "Photos", exact: true }).hover()
+  expect(await edgeContrast()).toBe(1)
+  await expect(photo).toHaveAttribute("aria-pressed", "true")
+  await photo.hover()
+  expect(await edgeContrast()).toBeGreaterThanOrEqual(3)
   await expect(comment).toHaveCount(0)
   await expect(cards).toHaveCount(0)
   await properties.getByText("Choose instrumented app", { exact: true }).click()
