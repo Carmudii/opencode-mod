@@ -161,6 +161,137 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   await expect(cards).toHaveCount(0)
 })
 
+for (const mode of ["Capture", "Live"] as const) {
+  test(`a scroll-clipped chart host cannot leave a Line Chart overlay on stock rows in ${mode}`, async ({ page }) => {
+    const sessionID = "ses_markets"
+    await openSession(page, { name: "Markets", seed: { panes: { [sessionID]: { review: true } } } })
+    await mockReviewPhones(page)
+    const size = { width: 402, height: 874 }
+    const stocks = ["Alphabet", "META", "AMZN"]
+    const pictures = await page.evaluate(
+      ({ size, stocks }) => {
+        const canvas = Object.assign(document.createElement("canvas"), size)
+        const ctx = canvas.getContext("2d")!
+        const encode = () => ({ png: canvas.toDataURL(), jpeg: canvas.toDataURL("image/jpeg") })
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 0, size.width, size.height)
+        ctx.fillStyle = "blue"
+        ctx.fillRect(0, 387, 402, 155)
+        const chart = encode()
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 387, 402, 155)
+        ctx.fillStyle = "blue"
+        ctx.fillRect(0, 62, 402, 19)
+        ctx.fillStyle = "black"
+        ctx.font = "16px sans-serif"
+        stocks.forEach((stock, i) => ctx.fillText(stock, 20, 412 + 48 * i))
+        return [chart, encode()]
+      },
+      { size, stocks },
+    )
+    let scrolled = false
+    const cursor = () => (scrolled ? "stocks" : "chart")
+    const picture = () => pictures[Number(scrolled)]
+    // Full and quick AX can retain this leaf's old rect even though its measured host moved.
+    const rows = () => [
+      element([], "", "Markets", [0, 0, 402, 874], "XCUIElementTypeApplication"),
+      element([0], "", "Market feed", [0, 62, 402, 724], "XCUIElementTypeScrollView"),
+      element([0, 0], "", "Chart host", [0, scrolled ? -74 : 387, 402, 155], "XCUIElementTypeOther"),
+      element([0, 0, 0], "", "Line Chart", [0, 387, 402, 155], "XCUIElementTypeOther"),
+      ...stocks.map((name, i) =>
+        element([0, i + 1], "", name, [16, (scrolled ? 395 : 640) + 48 * i, 110, 24], "XCUIElementTypeStaticText"),
+      ),
+    ]
+    await page.route("**/ios-simulator/snapshot?*", (route) =>
+      route.fulfill({
+        json: {
+          ...size,
+          image: picture().png,
+          hierarchyKind:
+            new URL(route.request().url()).searchParams.get("detail") === "quick" ? "accessibility" : "full",
+          elements: rows(),
+        },
+      }),
+    )
+    if (mode === "Live") {
+      await page.route("**/ios-simulator/live-frame?*", (route) =>
+        route.fulfill({
+          json:
+            new URL(route.request().url()).searchParams.get("after") === cursor()
+              ? { kind: "idle", cursor: cursor() }
+              : {
+                  kind: "frame",
+                  cursor: cursor(),
+                  image: picture().jpeg,
+                  pixelWidth: size.width,
+                  pixelHeight: size.height,
+                  capturedAt: new Date().toISOString(),
+                },
+        }),
+      )
+      await page.route("**/ios-simulator/live-hierarchy?*", (route) =>
+        route.fulfill({
+          json:
+            new URL(route.request().url()).searchParams.get("after") === cursor()
+              ? { kind: "idle", udid: "a", cursor: cursor() }
+              : {
+                  kind: "hierarchy",
+                  udid: "a",
+                  cursor: cursor(),
+                  hierarchyKind: "accessibility",
+                  capturedAt: new Date().toISOString(),
+                  ...size,
+                  elements: rows(),
+                },
+        }),
+      )
+    }
+    await page.route("**/ios-simulator/action", (route) => {
+      expect(route.request().postDataJSON().action.type).toBe("swipe")
+      scrolled = true
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    if (mode === "Live") await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+    const image = panel.getByRole("img", { name: "Simulator screenshot" })
+    const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
+    const properties = panel.getByRole("region", { name: "Properties", exact: true })
+    const encoding = mode === "Live" ? "jpeg" : "png"
+    await expect(image).toHaveAttribute("src", pictures[0][encoding])
+    await chart.click()
+    await expect(properties.getByRole("heading", { name: "Line Chart", exact: true })).toBeVisible()
+    await properties.getByRole("button", { name: "Scroll down", exact: true }).click()
+    await expect(image).toHaveAttribute("src", pictures[1][encoding])
+    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    const box = await image.boundingBox()
+    if (!box) throw new Error("Missing post-scroll stock image")
+    const point = (x: number, y: number) => ({
+      x: box.x + (box.width * x) / size.width,
+      y: box.y + (box.height * y) / size.height,
+    })
+    const padding = point(200, 410)
+    await page.mouse.move(padding.x, padding.y)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          ({ x, y }) => document.elementFromPoint(x, y)?.closest(".sim-hit")?.getAttribute("aria-label"),
+          padding,
+        ),
+      )
+      .not.toBe("Line Chart")
+    await expect(chart).toHaveCount(0)
+    for (const [i, name] of stocks.entries()) {
+      const stock = point(60, 407 + i * 48)
+      await page.mouse.click(stock.x, stock.y)
+      await expect(properties.getByRole("heading", { name, exact: true })).toBeVisible()
+    }
+    const sliver = point(200, 72)
+    await page.mouse.click(sliver.x, sliver.y)
+    await expect(properties.getByRole("heading", { name: "Chart host", exact: true })).toBeVisible()
+  })
+}
+
 test("Inspect clicks the selected element and scrolls in four directions without leaving inspection", async ({
   page,
 }) => {
