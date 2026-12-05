@@ -24,7 +24,7 @@ import {
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { InspectorOverlay, type CommentAnchor } from "./inspector-canvas"
-import { inspectGestures, type InspectAction } from "./inspect-action"
+import { inspectTap, keyboardSwipe } from "./inspect-action"
 import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
@@ -156,6 +156,11 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     () => !visible() || !panel.visible(),
     () => setHandoff(undefined),
   )
+  const [swiping, setSwiping] = createSignal(false)
+  const [scrollUpdate, updateScroll] = createSignal(0)
+  const [scrollPending, setScrollPending] = createSignal(false)
+  const [awaitingScroll, setAwaitingScroll] = createSignal<number>()
+  const [scrollPicture, setScrollPicture] = createSignal<string>()
   let watchSeed: { capture: SceneCapture; index?: number; sessionID: string; scene: number } | undefined
   const live = liveHierarchy(
     () => {
@@ -167,6 +172,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           udid,
           scene: scene(),
           afterScroll: resume.scrolledDevice === udid,
+          scrollUpdate: scrollUpdate(),
+          paused: swiping(),
         }
     },
     (key) => {
@@ -460,13 +467,22 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     () => {
       const udid = deviceId()
 
-      if (!inspect() || draining() || !livePreference().value || watching() || !panel.visible() || !visible() || !udid)
+      if (
+        !inspect() ||
+        swiping() ||
+        draining() ||
+        !livePreference().value ||
+        watching() ||
+        !panel.visible() ||
+        !visible() ||
+        !udid
+      )
         return
 
       // An instrumented 3D scene supplies its own tree. Only capture the 2D fallback if the SDK request fails.
       if (view3D() && bundleId() && !layers.error) return
 
-      return { api: api(), udid, revision: revision(), scene: scene(), detail: detail() }
+      return { api: api(), udid, revision: revision(), scene: scene(), detail: detail(), scrollUpdate: scrollUpdate() }
     },
     async (key, signal) => {
       const cache = resume.capture
@@ -501,8 +517,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             signal,
           )
         : { shot: await read(), metadata: undefined }
+
       // Keep the previous surface painted until the image paired with the new hit targets can paint.
-      if (!signal.aborted && !view3D() && displayedFrame?.()) {
+      if (!signal.aborted && !view3D() && (displayedFrame?.() || scrolled)) {
         const image = new Image()
         image.src = result.shot.image
         await image.decode()
@@ -821,9 +838,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   createKeyed(actionTarget, () => onCleanup(() => actionRequest?.abort()), { equals: sameActionTarget })
   onCleanup(() => actionRequest?.abort())
 
-  async function sendInspectAction(direction: InspectAction) {
+  async function clickSelected() {
     const pressed = actionTarget()
-    if (!pressed || sendingAction()) return
+
+    if (!pressed || sendingAction() || scrollPending()) return
     const { source, index } = pressed
     const original = source.shot.elements[index]
     const client = api()
@@ -904,7 +922,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         element.identifier !== original.identifier
       )
         throw changed()
-      const action = inspectGestures(next, match)?.(direction)
+      const action = inspectTap(next, match)
+
       if (!action) throw changed()
       if (valid()) await client.action({ udid: source.udid, action }, { signal })
     } catch (error) {
@@ -918,7 +937,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         const saved = inspectSidebar()
         batch(() => {
           clearSelection()
-          if (direction !== "click") resume.scrolledDevice = source.udid
           changeScene((v) => v + 1)
           refresh((v) => v + 1)
           retainSidebar(saved && { ...saved, scene: scene(), revision: revision() })
@@ -927,36 +945,255 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     }
   }
 
+  let keyboardSurface: HTMLDivElement | undefined
+  let pointer: { x: number; y: number } | undefined
+  let scrollSession: { controller: AbortController; width: number; height: number } | undefined
+  let lastStep = -Infinity
+
+  const keyboardScope = createMemo(() =>
+    inspect() &&
+    !view3D() &&
+    !draining() &&
+    !drawing() &&
+    !frozen() &&
+    !anchor() &&
+    !liveReview() &&
+    visible() &&
+    panel.visible() &&
+    deviceId()
+      ? {
+          api: api(),
+          udid: deviceId()!,
+          session: props.session.id,
+          scene: scene(),
+          revision: revision(),
+          watch: watching(),
+        }
+      : undefined,
+  )
+
+  createKeyed(keyboardScope, () =>
+    onCleanup(() => {
+      scrollSession?.controller.abort()
+      scrollSession = undefined
+      setSwiping(false)
+      pointer = undefined
+      setAwaitingScroll(undefined)
+      setScrollPending(false)
+      setScrollPicture(undefined)
+    }),
+  )
+
+  function trackPointer(event: PointerEvent) {
+    const screen = event.target instanceof Element && event.target.closest(".sim-screen")
+
+    if (!screen) {
+      pointer = undefined
+
+      return
+    }
+
+    const rect = screen.getBoundingClientRect()
+    pointer = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height }
+  }
+
+  async function scrollWithKey(event: KeyboardEvent) {
+    const scope = keyboardScope()
+
+    if (
+      !scope ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !(event.target instanceof HTMLElement) ||
+      !event.target.matches(".sim-center,.sim-stage,.sim-screen,.sim-inspection-overlay,.sim-hit")
+    )
+      return
+
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+
+    if (sendingAction() || swiping() || (event.repeat && performance.now() - lastStep < 400)) return
+    // Once this viewport is calibrated, subsequent steps use its dimensions while AX catches up.
+    const source = scope.watch ? liveScreen() : current()
+
+    if (!scrollSession && (!source || (!scope.watch && (frame.loading || frame.error)))) return
+
+    const viewport =
+      scrollSession ??
+      (source && { controller: new AbortController(), width: source.shot.width, height: source.shot.height })
+
+    if (!viewport) return
+    const screen = keyboardSurface?.querySelector<HTMLImageElement>(".sim-screen > img")
+
+    if (
+      !screen?.complete ||
+      !screen.naturalWidth ||
+      Math.abs(screen.naturalWidth * viewport.height - screen.naturalHeight * viewport.width) >
+        Math.max(viewport.width, viewport.height)
+    )
+      return
+    const point = pointer ?? { x: 0.5, y: 0.5 }
+    const action = keyboardSwipe(event.key, point.x, point.y, viewport.width, viewport.height)
+
+    if (!action) return
+    keyboardSurface?.focus({ preventScroll: true })
+    scrollSession = viewport
+    const signal = viewport.controller.signal
+    lastStep = performance.now()
+    resume.scrolledDevice = scope.udid
+    resume.received = undefined
+    batch(() => {
+      setAwaitingScroll(undefined)
+      setScrollPending(true)
+      setSwiping(true)
+    })
+
+    try {
+      await scope.api.action({ udid: scope.udid, action }, { signal })
+    } catch (error) {
+      if (!signal.aborted) ctx.toast.show({ title: String(error), variant: "error" })
+    } finally {
+      if (keyboardScope() === scope && !signal.aborted) {
+        batch(() => {
+          setAwaitingScroll(scrollUpdate() + 1)
+          updateScroll((n) => n + 1)
+          setSwiping(false)
+        })
+      }
+    }
+  }
+
+  // If AX fails, fetch the post-gesture frame once even when the error beat the image stream.
+  createKeyed(
+    () => {
+      const scope = keyboardScope()
+
+      return scrollPending() && scope && !scope.watch ? { scope, once: !!frame.error } : undefined
+    },
+    ({ scope, once }) => {
+      const viewport = scrollSession
+
+      if (!viewport) return
+
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void paintScroll(scope, controller.signal, viewport.width, viewport.height, once)
+    },
+  )
+
+  async function paintScroll(
+    scope: NonNullable<ReturnType<typeof keyboardScope>>,
+    signal: AbortSignal,
+    width: number,
+    height: number,
+    once: boolean,
+  ) {
+    let after: string | undefined
+
+    try {
+      while (!signal.aborted && keyboardScope() === scope) {
+        const next = await scope.api.liveFrame({ udid: scope.udid, after, visualOnly: true }, { signal })
+
+        if (signal.aborted || !next.cursor) return
+
+        if (
+          next.kind === "frame" &&
+          next.image.startsWith("data:image/jpeg;base64,") &&
+          Math.abs(next.pixelWidth * height - next.pixelHeight * width) <= Math.max(width, height)
+        ) {
+          const image = new Image()
+          image.src = next.image
+          await image.decode()
+
+          if (!signal.aborted) setScrollPicture(next.image)
+        }
+
+        if (once) return
+        after = next.cursor
+        await new Promise((resolve) => setTimeout(resolve, 32))
+      }
+    } catch {
+      // The paired inspection screenshot replaces the last painted frame if streaming is unavailable.
+    }
+  }
+
+  // Live's hierarchy and JPEG feeds are independent. Check the displayed image against a fresh
+  // frame head before publishing hit boxes; stationary views can legitimately have the same bytes.
+  const postScrollFrame = createLatest(
+    () => {
+      const scope = keyboardScope()
+      const update = awaitingScroll()
+
+      return scope?.watch && update !== undefined ? { scope, update } : undefined
+    },
+    async ({ scope, update }, signal) => {
+      const head = await scope.api.liveFrame(
+        { udid: scope.udid, visualOnly: true },
+        { signal, headers: { Priority: "u=1" } },
+      )
+
+      if (head.kind === "frame") return { update, image: head.image, capturedAt: Date.parse(head.capturedAt) }
+    },
+  )
+
+  createKeyed(
+    () => {
+      const expected = awaitingScroll()
+
+      if (swiping() || !scrollPending() || expected === undefined) return false
+
+      if (watching()) {
+        const head = postScrollFrame.latest
+        const shown = observed()?.()
+
+        return (
+          live.settledUpdate() === expected &&
+          head?.update === expected &&
+          !!shown &&
+          (shown.image === head.image || (shown.capturedAt ?? -Infinity) > head.capturedAt)
+        )
+      }
+
+      return (
+        !frame.loading && !frame.error && resume.scrolledDevice === undefined && unwrap(frame.latest) === resume.capture
+      )
+    },
+    (ready) => {
+      if (ready) finishScroll()
+    },
+  )
+
+  function finishScroll() {
+    scrollSession?.controller.abort()
+    scrollSession = undefined
+    setAwaitingScroll(undefined)
+    setScrollPending(false)
+    setScrollPicture(undefined)
+  }
+
   function InspectActions(actionProps: { children: JSX.Element }) {
-    const controls = [
-      ["click", "clickSelected", "select-element"],
-      ["up", "scrollSelectedUp", "arrow-up"],
-      ["down", "scrollSelectedDown", "arrow-up"],
-      ["left", "scrollSelectedLeft", "arrow-left"],
-      ["right", "scrollSelectedRight", "arrow-right"],
-    ] as const
-    const gestures = createMemo(() => {
-      const t = actionTarget()
-      return t && inspectGestures(t.source, t.index)
+    const tap = createMemo(() => {
+      const target = actionTarget()
+
+      return target && inspectTap(target.source, target.index)
     })
     return (
       <div class="sim-selection-actions">
         {actionProps.children}
         <Show when={inspect() && !view3D() && !liveReview()}>
-          {controls.map(([direction, label, icon]) => (
-            <IconButton
-              variant="ghost"
-              aria-label={ctx.t(label)}
-              title={ctx.t(label)}
-              disabled={sendingAction() || !gestures()?.(direction)}
-              onClick={() => void sendInspectAction(direction)}
-              icon={
-                <span classList={{ "sim-arrow-down": direction === "down" }}>
-                  <ctx.ui.Icon name={icon} />
-                </span>
-              }
-            />
-          ))}
+          <IconButton
+            variant="ghost"
+            aria-label={ctx.t("clickSelected")}
+            title={ctx.t("clickSelected")}
+            disabled={scrollPending() || sendingAction() || !tap()}
+            onClick={() => void clickSelected()}
+            icon={<ctx.ui.Icon name="select-element" />}
+          />
         </Show>
       </div>
     )
@@ -1298,6 +1535,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 <Button
                   size="small"
                   variant="ghost"
+                  disabled={scrollPending()}
                   onClick={() => {
                     draw(!drawing())
                     setSide(undefined)
@@ -1312,7 +1550,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                   <Button
                     size="small"
                     variant="ghost"
-                    disabled={attached() || !props.screen.composer.quotable()}
+                    disabled={scrollPending() || attached() || !props.screen.composer.quotable()}
                     onClick={() => attach(row())}
                   >
                     {ctx.t(attached() ? "attached" : "attach")}
@@ -1473,7 +1711,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 native={historical()?.native ?? !!current()?.native}
                 selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
                 onSelect={(index) => {
-                  if (!inspect()) return
+                  if (!inspect() || scrollPending()) return
+
                   if (!watching()) return pick(index)
                   pickLive(index)
                 }}
@@ -1483,7 +1722,17 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             )}
           </Show>
         </aside>
-        <div class="sim-center" inert={!!side()}>
+        <div
+          class="sim-center"
+          inert={!!side()}
+          ref={keyboardSurface}
+          tabindex={-1}
+          onKeyDown={(event) => void scrollWithKey(event)}
+          onPointerMove={trackPointer}
+          onPointerLeave={() => {
+            pointer = undefined
+          }}
+        >
           <Show when={inspect() && view3D() && deviceId()}>
             <details class="sim-layer-source">
               <summary>
@@ -1592,7 +1841,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     }}
                     onObserved={(read) => setObserved(() => read)}
                     overlay={
-                      <Show when={liveScreen()}>
+                      <Show when={!scrollPending() && liveScreen()}>
                         {(screen) => (
                           <InspectorOverlay
                             capture={screen()}
@@ -1647,6 +1896,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     fallback={
                       <InspectorCanvas
                         capture={f()}
+                        scrollPicture={scrollPicture()}
+                        scrollPending={scrollPending()}
                         layout={layout()}
                         selected={selection()?.index}
                         hover={hover()}
@@ -1750,6 +2001,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                                   variant="ghost"
                                   aria-label={ctx.t("commentElement")}
                                   title={ctx.t("commentElement")}
+                                  disabled={scrollPending()}
                                   icon={<ctx.ui.Icon name="comment" />}
                                   onClick={(event) => {
                                     const trigger = event.currentTarget
@@ -1821,7 +2073,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                               aria-label={ctx.t("commentElement")}
                               title={ctx.t("commentElement")}
                               icon={<ctx.ui.Icon name="comment" />}
-                              disabled={!liveScreen() || liveReviewLoading()}
+                              disabled={scrollPending() || !liveScreen() || liveReviewLoading()}
                               onClick={(event) => {
                                 const index = live.selected()
 

@@ -313,7 +313,9 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
   )
 }
 
-export default function InspectorCanvas(props: InspectorOverlayProps) {
+export default function InspectorCanvas(
+  props: InspectorOverlayProps & { scrollPicture?: string; scrollPending?: boolean },
+) {
   const ctx = usePlugin<typeof Simulator>()
   const [tools, setTools] = createSignal<JSX.Element>()
   const shot = () => props.capture.shot
@@ -327,8 +329,10 @@ export default function InspectorCanvas(props: InspectorOverlayProps) {
       tools={tools()}
     >
       <div class="sim-screen" tabindex={-1} dir="ltr">
-        <img src={shot().image} draggable={false} alt={ctx.t("screenshot")} />
-        <InspectorOverlay {...props} onTools={(value) => setTools(() => value)} />
+        <img src={props.scrollPicture ?? shot().image} draggable={false} alt={ctx.t("screenshot")} />
+        <Show when={!props.scrollPending}>
+          <InspectorOverlay {...props} onTools={(value) => setTools(() => value)} />
+        </Show>
       </div>
     </Viewport>
   )

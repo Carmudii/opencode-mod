@@ -2,7 +2,21 @@ import { accessibilityTargets, accessibilityVisibleRects } from "./ax-screen-tar
 import { intersect, screenTargets, type SceneCapture } from "./debugger-scene"
 import type { Point } from "./view-debugger-model"
 
-export type InspectAction = "click" | "up" | "down" | "left" | "right"
+export function keyboardSwipe(key: string, x: number, y: number, width: number, height: number) {
+  const dx = Number(key === "ArrowLeft") - Number(key === "ArrowRight")
+  const dy = Number(key === "ArrowUp") - Number(key === "ArrowDown")
+
+  if ((!dx && !dy) || width < 4 || height < 4) return
+  const step = Math.min(24, Math.floor((dx ? width : height) - 2))
+
+  const start = (position: number, size: number, delta: number) =>
+    Math.max(1 - Math.min(0, delta), Math.min(size - 1 - Math.max(0, delta), Math.round(position * size)))
+
+  const fromX = start(x, width, dx * step)
+  const fromY = start(y, height, dy * step)
+
+  return { type: "swipe" as const, fromX, fromY, toX: fromX + dx * step, toY: fromY + dy * step, durationMs: 400 }
+}
 
 function rectangle({ x, y, width, height }: { x: number; y: number; width: number; height: number }) {
   return [
@@ -23,7 +37,7 @@ function contains(polygon: readonly Point[], point: Point) {
   )
 }
 
-export function inspectGestures(capture: SceneCapture, index: number) {
+export function inspectTap(capture: SceneCapture, index: number) {
   const { shot } = capture
   const element = shot.elements[index]
   if (!element || element.attributes?.enabled === "false" || element.attributes?.visible === "false") return
@@ -64,16 +78,6 @@ export function inspectGestures(capture: SceneCapture, index: number) {
     contains(polygon, p) &&
     !covered.some((shape) => contains(shape, p))
   const middle = point(center.x, center.y)
-  return (direction: InspectAction) => {
-    if (direction === "click") return visible(middle) ? { type: "tap" as const, ...middle } : undefined
-    const dx = Number(direction === "left") - Number(direction === "right")
-    const dy = Number(direction === "up") - Number(direction === "down")
-    const coords = polygon.map((p) => (dx ? p.x : p.y))
-    for (let span = Math.min(160, (Math.max(...coords) - Math.min(...coords)) * 0.35); span >= 3; span /= 2) {
-      const from = point(center.x - dx * span, center.y - dy * span)
-      const to = point(center.x + dx * span, center.y + dy * span)
-      if (visible(from) && visible(middle) && visible(to))
-        return { type: "swipe" as const, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y }
-    }
-  }
+
+  return visible(middle) ? { type: "tap" as const, ...middle } : undefined
 }

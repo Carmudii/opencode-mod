@@ -10,6 +10,7 @@ import {
 } from "../utils/ios-review"
 import { holdRoute } from "../utils/app"
 import { openSession } from "../utils/workspace"
+import { mockKeyboardScroll } from "../utils/ios-keyboard-scroll"
 
 const content = [0, 0, 0, 0, 0]
 const labelPath = [...content, 1, 0]
@@ -162,97 +163,15 @@ test("the focused hierarchy preserves each raw accessibility target through sear
 })
 
 for (const mode of ["Capture", "Live"] as const) {
-  test(`a scroll-clipped chart host cannot leave a Line Chart overlay on stock rows in ${mode}`, async ({ page }) => {
-    const sessionID = "ses_markets"
-    await openSession(page, { name: "Markets", seed: { panes: { [sessionID]: { review: true } } } })
-    await mockReviewPhones(page)
-    const size = { width: 402, height: 874 }
-    const stocks = ["Alphabet", "META", "AMZN"]
-    const pictures = await page.evaluate(
-      ({ size, stocks }) => {
-        const canvas = Object.assign(document.createElement("canvas"), size)
-        const ctx = canvas.getContext("2d")!
-        const encode = () => ({ png: canvas.toDataURL(), jpeg: canvas.toDataURL("image/jpeg") })
-        ctx.fillStyle = "white"
-        ctx.fillRect(0, 0, size.width, size.height)
-        ctx.fillStyle = "blue"
-        ctx.fillRect(0, 387, 402, 155)
-        const chart = encode()
-        ctx.fillStyle = "white"
-        ctx.fillRect(0, 387, 402, 155)
-        ctx.fillStyle = "blue"
-        ctx.fillRect(0, 62, 402, 19)
-        ctx.fillStyle = "black"
-        ctx.font = "16px sans-serif"
-        stocks.forEach((stock, i) => ctx.fillText(stock, 20, 412 + 48 * i))
-        return [chart, encode()]
-      },
-      { size, stocks },
-    )
-    let scrolled = false
-    const cursor = () => (scrolled ? "stocks" : "chart")
-    const picture = () => pictures[Number(scrolled)]
-    // Full and quick AX can retain this leaf's old rect even though its measured host moved.
-    const rows = () => [
-      element([], "", "Markets", [0, 0, 402, 874], "XCUIElementTypeApplication"),
-      element([0], "", "Market feed", [0, 62, 402, 724], "XCUIElementTypeScrollView"),
-      element([0, 0], "", "Chart host", [0, scrolled ? -74 : 387, 402, 155], "XCUIElementTypeOther"),
-      element([0, 0, 0], "", "Line Chart", [0, 387, 402, 155], "XCUIElementTypeOther"),
-      ...stocks.map((name, i) =>
-        element([0, i + 1], "", name, [16, (scrolled ? 395 : 640) + 48 * i, 110, 24], "XCUIElementTypeStaticText"),
-      ),
-    ]
-    await page.route("**/ios-simulator/snapshot?*", (route) =>
-      route.fulfill({
-        json: {
-          ...size,
-          image: picture().png,
-          hierarchyKind:
-            new URL(route.request().url()).searchParams.get("detail") === "quick" ? "accessibility" : "full",
-          elements: rows(),
-        },
-      }),
-    )
-    if (mode === "Live") {
-      await page.route("**/ios-simulator/live-frame?*", (route) =>
-        route.fulfill({
-          json:
-            new URL(route.request().url()).searchParams.get("after") === cursor()
-              ? { kind: "idle", cursor: cursor() }
-              : {
-                  kind: "frame",
-                  cursor: cursor(),
-                  image: picture().jpeg,
-                  pixelWidth: size.width,
-                  pixelHeight: size.height,
-                  capturedAt: new Date().toISOString(),
-                },
-        }),
-      )
-      await page.route("**/ios-simulator/live-hierarchy?*", (route) =>
-        route.fulfill({
-          json:
-            new URL(route.request().url()).searchParams.get("after") === cursor()
-              ? { kind: "idle", udid: "a", cursor: cursor() }
-              : {
-                  kind: "hierarchy",
-                  udid: "a",
-                  cursor: cursor(),
-                  hierarchyKind: "accessibility",
-                  capturedAt: new Date().toISOString(),
-                  ...size,
-                  elements: rows(),
-                },
-        }),
-      )
-    }
-    await page.route("**/ios-simulator/action", (route) => {
-      expect(route.request().postDataJSON().action.type).toBe("swipe")
-      scrolled = true
-      return route.fulfill({ json: { ok: true } })
-    })
+  test(`keyboard scrolling keeps the image visible and drops stale chart hits on stock rows in ${mode}`, async ({
+    page,
+  }) => {
+    const { size, stocks, pictures, actions, deliver, metadata, reading, pauseMetadata } =
+      await mockKeyboardScroll(page)
+
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
     const panel = page.getByRole("region", { name: "Simulator workspace" })
+
     if (mode === "Live") await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
     const image = panel.getByRole("img", { name: "Simulator screenshot" })
     const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
@@ -261,15 +180,114 @@ for (const mode of ["Capture", "Live"] as const) {
     await expect(image).toHaveAttribute("src", pictures[0][encoding])
     await chart.click()
     await expect(properties.getByRole("heading", { name: "Line Chart", exact: true })).toBeVisible()
-    await properties.getByRole("button", { name: "Scroll down", exact: true }).click()
-    await expect(image).toHaveAttribute("src", pictures[1][encoding])
-    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    const inspect = panel.getByRole("button", { name: "Inspect", exact: true })
     const box = await image.boundingBox()
-    if (!box) throw new Error("Missing post-scroll stock image")
+
+    if (!box) throw new Error("Missing simulator image")
+
     const point = (x: number, y: number) => ({
       x: box.x + (box.width * x) / size.width,
       y: box.y + (box.height * y) / size.height,
     })
+
+    async function pressAndWaitForAck(key: string) {
+      const received = page.waitForResponse(
+        (response) => new URL(response.url()).pathname.endsWith("/ios-simulator/action") && response.ok(),
+      )
+      await page.keyboard.press(key)
+      await (await received).finished()
+    }
+
+    const sample = await panel.evaluateHandle((el) => {
+      let blank = 0
+      let frames = 0
+      let timer = 0
+
+      function paint() {
+        frames++
+        const pictures = el.querySelectorAll<HTMLImageElement>('img[alt="Simulator screenshot"]')
+
+        if (
+          ![...pictures].some(
+            (img) => img.complete && img.naturalWidth && img.getBoundingClientRect().width && img.checkVisibility(),
+          )
+        )
+          blank++
+        timer = requestAnimationFrame(paint)
+      }
+
+      paint()
+
+      return () => {
+        cancelAnimationFrame(timer)
+
+        return { blank, frames }
+      }
+    })
+
+    try {
+      pauseMetadata()
+      await page.keyboard.down("ArrowDown")
+      await expect.poll(() => actions.length).toBe(1)
+
+      for (let i = 0; i < 5; i++) await page.keyboard.down("ArrowDown")
+      await page.keyboard.up("ArrowDown")
+      await expect
+        .poll(() => image.getAttribute("src").then((src) => [pictures[0].jpeg, pictures[0].png].includes(src ?? "")))
+        .toBe(true)
+      await expect(image).toBeVisible()
+      expect(actions).toHaveLength(1)
+      const swipe = actions[0]
+      expect(swipe.type).toBe("swipe")
+      expect(swipe.durationMs).toBeGreaterThanOrEqual(400)
+      expect(swipe.fromX).toBe(swipe.toX)
+      expect(swipe.fromY - swipe.toY).toBeGreaterThan(0)
+      expect(swipe.fromY - swipe.toY).toBeLessThanOrEqual(24)
+      expect([swipe.fromY, swipe.toY].every((y) => y >= 62 && y < 786)).toBe(true)
+      deliver.resolve()
+      await expect
+        .poll(() => image.getAttribute("src").then((src) => [pictures[1].jpeg, pictures[1].png].includes(src ?? "")))
+        .toBe(true)
+      await expect(inspect).toHaveAttribute("aria-pressed", "true")
+      await expect(chart).toHaveCount(0)
+      await expect(page.getByText("Loading simulator…", { exact: true })).toHaveCount(0)
+      await expect(image).toBeVisible()
+      await reading
+      await pressAndWaitForAck("ArrowDown")
+      await expect.poll(() => actions.length).toBe(2)
+      expect(actions[1]).toEqual(swipe)
+      const padding = point(200, 410)
+      await page.mouse.click(padding.x, padding.y)
+      await expect(
+        properties
+          .getByRole("button", { name: "Click selected element", exact: true })
+          .filter({ visible: true })
+          .and(panel.locator("button:enabled")),
+      ).toHaveCount(0)
+      const center = point(170, 590)
+      await page.mouse.move(center.x, center.y)
+      // The selected chart disappeared. Scrolling must still reach the nested carousel under the pointer.
+      await pressAndWaitForAck("ArrowRight")
+      await expect.poll(() => actions.length).toBe(3)
+      const nested = actions[2]
+      expect(nested.type).toBe("swipe")
+      expect(nested.durationMs).toBeGreaterThanOrEqual(400)
+      expect(nested.fromX - nested.toX).toBeGreaterThan(0)
+      expect(nested.fromX - nested.toX).toBeLessThanOrEqual(24)
+      expect(nested.fromY).toBe(nested.toY)
+      expect(nested.fromY).toBeGreaterThanOrEqual(560)
+      expect(nested.fromY).toBeLessThan(622)
+      expect([nested.fromX, nested.toX].every((x) => x >= 30 && x < 350)).toBe(true)
+      await expect(chart).toHaveCount(0)
+    } finally {
+      deliver.resolve()
+      metadata.resolve()
+    }
+
+    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    const observed = await sample.evaluate((stop) => stop())
+    expect(observed.frames).toBeGreaterThan(1)
+    expect(observed.blank).toBe(0)
     const padding = point(200, 410)
     await page.mouse.move(padding.x, padding.y)
     await expect
@@ -281,59 +299,124 @@ for (const mode of ["Capture", "Live"] as const) {
       )
       .not.toBe("Line Chart")
     await expect(chart).toHaveCount(0)
+    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    await pressAndWaitForAck("ArrowLeft")
+    await expect.poll(() => actions.length).toBe(4)
+    expect(actions[3].toX - actions[3].fromX).toBeGreaterThan(0)
+    expect(actions[3].toY).toBe(actions[3].fromY)
+    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    const feed = point(200, 410)
+    await page.mouse.move(feed.x, feed.y)
+    await pressAndWaitForAck("ArrowUp")
+    await expect.poll(() => actions.length).toBe(5)
+    expect(actions[4].toY - actions[4].fromY).toBeGreaterThan(0)
+    expect(actions[4].toX).toBe(actions[4].fromX)
+    await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+
     for (const [i, name] of stocks.entries()) {
       const stock = point(60, 407 + i * 48)
       await page.mouse.click(stock.x, stock.y)
       await expect(properties.getByRole("heading", { name, exact: true })).toBeVisible()
     }
+
     const sliver = point(200, 72)
     await page.mouse.click(sliver.x, sliver.y)
     await expect(properties.getByRole("heading", { name: "Chart host", exact: true })).toBeVisible()
   })
 }
 
-test("Inspect clicks the selected element and scrolls in four directions without leaving inspection", async ({
+test("Live waits for the displayed stock pixels before enabling the refreshed hierarchy's hit targets", async ({
   page,
 }) => {
-  const { actions, target, tree, panel, properties } = await openInspectActionTarget(page)
-  const inspect = panel.getByRole("button", { name: "Inspect", exact: true })
-  const comment = properties.getByRole("button", { name: "Add review comment", exact: true })
-  await expect(comment).toBeVisible()
-  // The selected element moves before its action is validated.
+  const { deliver, pixels, pictures } = await mockKeyboardScroll(page, { delayLivePixels: true })
+  deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
+  const stock = panel.getByRole("button", { name: "Alphabet", exact: true })
+  await expect(image).toHaveAttribute("src", pictures[0].jpeg)
+  await chart.click()
+  const settled = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return url.pathname.endsWith("/ios-simulator/live-hierarchy") && url.searchParams.get("after") === "stocks"
+  })
+  try {
+    await page.keyboard.press("ArrowDown")
+    await settled
+    await expect(image).toHaveAttribute("src", pictures[0].jpeg)
+    await expect(image).toBeVisible()
+    await expect(chart).toHaveCount(0)
+    await expect(stock).toHaveCount(0)
+  } finally {
+    pixels.resolve()
+  }
+  await expect(image).toHaveAttribute("src", pictures[1].jpeg)
+  await stock.click()
+  await expect(
+    panel
+      .getByRole("region", { name: "Properties", exact: true })
+      .getByRole("heading", { name: "Alphabet", exact: true }),
+  ).toBeVisible()
+})
+
+test("Inspect can scroll again after a background Capture hierarchy read fails", async ({ page }) => {
+  const { actions, deliver, pictures } = await mockKeyboardScroll(page, {
+    rejectFirstRefresh: true,
+  })
+  deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
+  await chart.focus()
+  await expect(chart).toHaveAttribute("aria-pressed", "false")
+
+  const failed = page.waitForResponse(
+    (response) => new URL(response.url()).pathname.endsWith("/ios-simulator/snapshot") && response.status() === 503,
+  )
+
+  await page.keyboard.press("ArrowDown")
+  await failed
+  await expect(image).toHaveAttribute("src", pictures[1].jpeg)
+  await expect(chart).toHaveCount(0)
+  await page.keyboard.press("ArrowDown")
+  await expect.poll(() => actions.length).toBe(2)
+  await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+})
+
+test("Inspect keeps arrow navigation in the hierarchy and filter and validates a separate selected click", async ({
+  page,
+}) => {
+  const { actions, panel, tree, target, properties } = await openInspectActionTarget(page)
+  const filter = panel.getByRole("textbox", { name: "Filter by name, identifier or source file" })
+  await filter.fill("Reserve")
+  await filter.press("ArrowLeft")
+  await expect(filter).toBeFocused()
+  await filter.fill("")
+  const row = tree.getByRole("treeitem", { name: /^Reserve/ })
+  await row.press("ArrowDown")
+  await expect(row).not.toBeFocused()
+  const hit = panel.locator(".sim-hit").and(panel.getByRole("button", { name: "Reserve", exact: true }))
+  await hit.focus()
+  await page.keyboard.press("Alt+ArrowRight")
+  await page.keyboard.press("Shift+ArrowLeft")
+  await properties.getByRole("button", { name: "Add review comment", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Review comment", exact: true })
+  const input = dialog.getByRole("textbox", { name: "Review comment" })
+  await input.fill("Market")
+  await input.press("ArrowLeft")
+  await expect(input).toBeFocused()
+  await input.press("X")
+  await expect(input).toHaveValue("MarkeXt")
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(properties.getByRole("button", { name: /^Scroll (up|down|left|right)$/ })).toHaveCount(0)
   target.x = 40
   target.y = 85
-  const labels = ["Click selected element", "Scroll up", "Scroll down", "Scroll left", "Scroll right"]
-  for (const [index, label] of labels.entries()) {
-    const button = properties.getByRole("button", { name: label, exact: true })
-    await button.click()
-    await expect(tree.getByRole("treeitem", { name: new RegExp("^Updates " + (index + 1) + "\\b") })).toBeVisible()
-    await expect(inspect).toHaveAttribute("aria-pressed", "true")
-    expect(actions).toHaveLength(index + 1)
-    const action = actions[index]
-    if (index === 0) {
-      expect(action).toEqual({ type: "tap", x: target.x + target.width / 2, y: target.y + target.height / 2 })
-      continue
-    }
-    if (action.type !== "swipe") throw new Error("Expected swipe from " + label)
-    const dx = action.toX - action.fromX
-    const dy = action.toY - action.fromY
-    expect([Math.sign(dx), Math.sign(dy)]).toEqual(
-      [
-        [0, 1],
-        [0, -1],
-        [1, 0],
-        [-1, 0],
-      ][index - 1],
-    )
-    for (const x of [action.fromX, action.toX]) {
-      expect(x).toBeGreaterThanOrEqual(target.x)
-      expect(x).toBeLessThan(target.x + target.width)
-    }
-    for (const y of [action.fromY, action.toY]) {
-      expect(y).toBeGreaterThanOrEqual(target.y)
-      expect(y).toBeLessThan(target.y + target.height)
-    }
-  }
+  await properties.getByRole("button", { name: "Click selected element", exact: true }).click()
+  await expect(tree.getByRole("treeitem", { name: /^Updates 1/ })).toBeVisible()
+  expect(actions).toEqual([{ type: "tap", x: target.x + target.width / 2, y: target.y + target.height / 2 }])
 })
 
 test("Inspect guards the selected action when fresh geometry belongs to a replacement", async ({ page }) => {

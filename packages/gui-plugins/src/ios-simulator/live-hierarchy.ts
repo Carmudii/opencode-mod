@@ -6,7 +6,17 @@ import type { Capture } from "./resume"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 type Tree = Extract<Awaited<ReturnType<Api["liveHierarchy"]>>, { kind: "hierarchy" }>
-type Device = { api: Api; sessionID: string; udid: string; scene: number; afterScroll: boolean }
+
+type Device = {
+  api: Api
+  sessionID: string
+  udid: string
+  scene: number
+  afterScroll: boolean
+  scrollUpdate?: number
+  paused?: boolean
+}
+
 type Observation = Pick<Tree, "udid" | "capturedAt" | "elements" | "width" | "height"> & {
   hierarchyKind: NonNullable<Capture["shot"]["hierarchyKind"]>
   cursor?: string
@@ -21,6 +31,7 @@ export function liveHierarchy(
   const [selected, select] = createSignal<number>()
   const [unavailable, setUnavailable] = createSignal(false)
   const [checking, setChecking] = createSignal(false)
+  const [settledUpdate, setSettledUpdate] = createSignal<number>()
   let previous: Device | undefined
 
   createKeyed(device, (key) => {
@@ -47,15 +58,19 @@ export function liveHierarchy(
         setUnavailable(false)
       })
     }
+
+    const refreshed = key.scrollUpdate !== previous?.scrollUpdate && key.afterScroll
     previous = key
     setChecking(!!tree())
+
+    if (key.paused) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
-    let settling = key.afterScroll && !tree()?.cursor
+    let settling = key.afterScroll && (refreshed || !tree()?.cursor)
     let observed: Tree | undefined
     let settlingReads = 0
     let failures = 0
-    let cursor = tree()?.cursor
+    let cursor = refreshed ? undefined : tree()?.cursor
     onCleanup(() => {
       controller.abort()
       clearTimeout(timer)
@@ -98,6 +113,8 @@ export function liveHierarchy(
           }
           cursor = next.cursor
           setChecking(false)
+
+          if (next.kind === "hierarchy") setSettledUpdate(key.scrollUpdate)
         }
         setUnavailable(false)
         failures = 0
@@ -129,5 +146,6 @@ export function liveHierarchy(
     select,
     unavailable,
     checking,
+    settledUpdate,
   }
 }
