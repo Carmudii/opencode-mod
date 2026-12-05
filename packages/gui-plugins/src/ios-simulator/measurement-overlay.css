@@ -30,6 +30,12 @@
   font: 550 10px/14px var(--font-family-mono, monospace);
   font-variant-numeric: tabular-nums;
 }
+@media (any-hover: hover) {
+  .sim-screen:not(:hover) .sim-measurements,
+  .sim-screen:not(:hover) .sim-hit[aria-pressed="true"]::after {
+    display: none;
+  }
+}
 .sim-measurements > svg {
   overflow: visible;
 }

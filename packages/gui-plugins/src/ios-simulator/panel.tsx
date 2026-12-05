@@ -4,6 +4,7 @@ import { createKeyed, createLatest, Style, usePanel, usePlugin, type PanelProps 
 import { Button } from "@opencode/ui/button"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Popover } from "@opencode/ui/popover"
+import { ResizeHandle } from "@opencode/ui/resize-handle"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
@@ -65,6 +66,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [layerRevision, recaptureLayers] = createSignal(resume.layerRevision ?? 0)
   const [lastLayers, setLastLayers] = createSignal(resume.layers?.capture)
   const [side, setSide] = createSignal<Side>()
+  const [treeWidth, setTreeWidth] = createSignal<number>()
+  const [propertiesWidth, setPropertiesWidth] = createSignal<number>()
   let treePane: HTMLElement | undefined
   let propertiesPane: HTMLElement | undefined
   let paneTrigger: HTMLElement | undefined
@@ -1075,6 +1078,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           observer.observe(el)
           onCleanup(() => observer.disconnect())
         }}
+        style={{
+          "--sim-tree-width": treeWidth() === undefined ? undefined : treeWidth() + "px",
+          "--sim-properties-width": propertiesWidth() === undefined ? undefined : propertiesWidth() + "px",
+        }}
         data-side={side()}
         onKeyDown={(event) => {
           if (event.key === "Escape" && side() && !event.defaultPrevented) {
@@ -1083,6 +1090,24 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           }
         }}
       >
+        <ResizeHandle
+          class="sim-tree-resize"
+          direction="horizontal"
+          edge="end"
+          size={treePane?.offsetWidth ?? 126}
+          min={126}
+          max={(treePane?.parentElement?.clientWidth ?? 0) * 0.4}
+          onResize={setTreeWidth}
+        />
+        <ResizeHandle
+          class="sim-properties-resize"
+          direction="horizontal"
+          edge="start"
+          size={propertiesPane?.offsetWidth ?? 155}
+          min={155}
+          max={(propertiesPane?.parentElement?.clientWidth ?? 0) * 0.4}
+          onResize={setPropertiesWidth}
+        />
         <Show when={side()}>
           <button
             type="button"

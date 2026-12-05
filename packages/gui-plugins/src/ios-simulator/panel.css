@@ -64,7 +64,9 @@
   min-inline-size: 0;
   position: relative;
   display: grid;
-  grid-template-columns: clamp(126px, 20%, 245px) minmax(0, 1fr) clamp(155px, 28%, 350px);
+  grid-template-columns:
+    clamp(126px, var(--sim-tree-width, min(20%, 245px)), 40%) minmax(0, 1fr)
+    clamp(155px, var(--sim-properties-width, min(28%, 350px)), 40%);
   grid-template-rows: minmax(0, 1fr);
 }
 .sim-side {
@@ -78,6 +80,12 @@
 }
 .sim-tree-pane {
   border-inline-end: 1px solid var(--v2-border-border-muted);
+}
+.sim-tree-resize {
+  grid-area: 1 / 1 / 2 / 2;
+}
+.sim-properties-resize {
+  grid-area: 1 / 3 / 2 / 4;
 }
 .sim-tree-detail {
   padding: 0 8px 6px;
@@ -191,6 +199,13 @@
   flex: 1 1 0;
   min-inline-size: 0;
   min-block-size: 0;
+}
+:where(.sim-stage) {
+  cursor: default;
+}
+.sim-screen > [contenteditable],
+.sim-screen .sim-hit {
+  cursor: inherit;
 }
 .sim-stage {
   display: flex;
@@ -425,6 +440,8 @@
   .sim-center {
     grid-area: 1 / 1;
   }
+  .sim-tree-resize,
+  .sim-properties-resize,
   .sim-side {
     display: none;
   }
