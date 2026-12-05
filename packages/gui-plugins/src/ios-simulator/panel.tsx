@@ -36,6 +36,7 @@ import {
   elementLocator,
   matchingElement,
   measuredForeground,
+  conflictingApplications,
   thumbnail,
   type Component,
   type ElementLocator,
@@ -216,8 +217,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   createKeyed(
     () =>
       watching() &&
-      panel.visible() &&
-      visible() &&
       !!deviceId() && {
         api: api(),
         session: props.session.id,
@@ -240,7 +239,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const origin = liveScreen()
     const displayed = observed()?.()
 
-    if (!origin || !displayed || liveReviewLoading()) return
+    if (!origin || !displayed || liveReview()) return
 
     if (selected !== undefined && origin.shot.elements[selected] !== original) return
     closeLiveReview()
@@ -273,7 +272,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       })
       // Identified elements can match across projections. Anonymous elements require the original AX path.
 
-      const detail = original.identifier ? "full" : "quick"
+      const detail = original.identifier || origin.shot.hierarchyKind !== "accessibility" ? "full" : "quick"
 
       const [, shot] = await Promise.all([
         preview,
@@ -290,23 +289,28 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       const now = liveScreen()
 
       if (
+        ("udid" in shot && shot.udid !== origin.udid) ||
+        (now && now.udid !== origin.udid) ||
+        pressed.shot.width !== shot.width ||
+        pressed.shot.height !== shot.height ||
+        (now && (now.shot.width !== pressed.shot.width || now.shot.height !== pressed.shot.height)) ||
+        conflictingApplications(pressed.shot, shot) ||
+        (orientation && nextOrientation && orientation !== nextOrientation)
+      )
+        throw new Error(ctx.t("liveReviewChanged"))
+
+      // A fresh projection can omit or recycle the pressed row. Keep the original pixels and AX facts.
+      if (
+        !now ||
         !element ||
         element.label !== original.label ||
         element.role !== original.role ||
         element.x !== original.x ||
         element.y !== original.y ||
         element.width !== original.width ||
-        element.height !== original.height ||
-        ("udid" in shot && shot.udid !== origin.udid) ||
-        !now ||
-        now.udid !== origin.udid ||
-        pressed.shot.width !== shot.width ||
-        pressed.shot.height !== shot.height ||
-        now.shot.width !== pressed.shot.width ||
-        now.shot.height !== pressed.shot.height ||
-        (orientation && nextOrientation && orientation !== nextOrientation)
+        element.height !== original.height
       )
-        throw new Error(ctx.t("liveReviewChanged"))
+        return
       setLiveEvidence({ capture: { ...pressed, detail, shot }, element, index })
     } catch (cause) {
       if (!controller.signal.aborted) setLiveReviewError(cause instanceof Error ? cause.message : String(cause))
@@ -1471,6 +1475,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         commentAt={liveReview()?.point ?? anchor()}
                         commentPreview={livePreview()}
                         foregroundBundleId={liveReview() ? measuredForeground(row.capture.shot)?.bundleId : undefined}
+                        pinnedOnly={!!liveReview() && !liveEvidence()}
                         commentPending={!!liveReview() && liveReviewLoading()}
                         commentError={liveReviewError()}
                         onCommentClose={() => (watching() ? closeLiveReview() : closeComment())}

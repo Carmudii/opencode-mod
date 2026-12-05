@@ -152,6 +152,27 @@ function foregroundApplication(shot: MeasuredTree, element: Component) {
   }
 }
 
+// Read the foreground identity independently of whether the pressed row survived this sample.
+export function conflictingApplications(before: Snapshot, after: Snapshot) {
+  function identity(shot: Snapshot) {
+    const root =
+      shot.elements[0]?.path?.length === 0 && applicationRole.test(shot.elements[0].role)
+        ? shot.elements[0]
+        : shot.elements.find((row) => row.path?.length === 1 && row.path[0] === 0)
+
+    return root && foregroundApplication(shot, root)
+  }
+
+  const a = identity(before)
+  const b = identity(after)
+
+  return (
+    !!a &&
+    !!b &&
+    (["label", "identifier", "pid", "bundleIdentifier"] as const).some((key) => a[key] && b[key] && a[key] !== b[key])
+  )
+}
+
 export function elementLocator(shot: MeasuredTree, element: Component): ElementLocator {
   const { identifier, label, role, path } = element
   const candidates = shot.elements.filter((row) => row.identifier === identifier)

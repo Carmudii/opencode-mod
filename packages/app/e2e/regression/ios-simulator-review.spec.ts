@@ -973,8 +973,24 @@ async function openPendingInspectorCards(page: Page, status: "idle" | "running",
   const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
 
   const targets = [
-    { label: "Reserve", note: "Move the button.", edit: "Raise the reservation button.", width: 92, height: 38 },
-    { label: "Available", note: "Align the badge.", edit: "Center the availability badge.", width: 23, height: 20 },
+    {
+      label: "Reserve",
+      note: "Move the button.",
+      edit: "Raise the reservation button.",
+      width: 92,
+      height: 38,
+      x: 28,
+      y: 110,
+    },
+    {
+      label: "Available",
+      note: "Align the badge.",
+      edit: "Center the availability badge.",
+      width: 23,
+      height: 20,
+      x: 105,
+      y: 134,
+    },
   ]
 
   const crops: string[] = []
@@ -1071,6 +1087,8 @@ for (const status of ["idle", "running"] as const) {
       const save = dialog.getByRole("button", { name: "Save", exact: true })
       await expect(save).toBeInViewport({ ratio: 1 })
       await expect(dialog).toContainText(target.label)
+      await expect(dialog.getByText(`${target.width} × ${target.height} pt`, { exact: true })).toBeVisible()
+      await expect(dialog.getByText(`X ${target.x} pt · Y ${target.y} pt`, { exact: true })).toBeVisible()
       const dialogBox = await dialog.boundingBox()
       const fieldBox = await field.boundingBox()
       expect(fieldBox!.width).toBeGreaterThan(dialogBox!.width / 2)

@@ -6,8 +6,17 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { createStore } from "solid-js/store"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
 import { IosReview } from "@opencode/schema/ios-review"
+import { IosSimulator } from "@opencode/schema/ios-simulator"
+import { Option, Schema } from "effect"
+import { ReviewMeasurements } from "./review-measurements"
 import css from "./edit-comment.css?inline"
 import type Simulator from "./index"
+
+const readAXFrame = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ ax: Schema.Struct({ frame: IosSimulator.ViewLayerOutput.fields.layer.fields.bounds }) }),
+  ),
+)
 
 export default function EditComment(props: Pick<PanelProps, "session" | "screen"> & { id: string; onClose(): void }) {
   const ctx = usePlugin<typeof Simulator>()
@@ -43,6 +52,11 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
   }
 
   const target = createMemo(() => IosReview.composerDraft(card()))
+  const frame = createMemo(() => {
+    const row = target()
+    if (row?.viewHierarchy) return row.viewHierarchy.frame
+    return row?.properties ? Option.getOrUndefined(readAXFrame(row.properties))?.ax.frame : undefined
+  })
   const path = () => target()?.viewHierarchy?.path ?? target()?.accessibilityPath?.path ?? target()?.path
   const delivery = () => props.screen.composer.delivery()
   const sendLabels = { send: "sendComment", steer: "steerComment", queue: "queueComment" } as const
@@ -114,6 +128,7 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
               </Show>
             </div>
             <strong>{card()?.label}</strong>
+            <ReviewMeasurements frame={frame()} />
             <Show when={target()?.target && target()?.target !== "element" && card()?.subtitle}>
               {(subject) => <p>{subject()}</p>}
             </Show>
@@ -130,9 +145,6 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
                   {ctx.t("path")} · {value()}
                 </p>
               )}
-            </Show>
-            <Show when={target()?.viewHierarchy?.frame}>
-              {(frame) => <p>{ctx.t("measureSize", { value: `${frame().width} × ${frame().height} pt` })}</p>}
             </Show>
           </div>
         </section>

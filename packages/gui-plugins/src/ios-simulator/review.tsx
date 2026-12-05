@@ -197,6 +197,7 @@ export function ReviewTarget(
       pending: readonly IosReview.Draft[]
       commentAt?: CommentAnchor
       commentPreview?: string
+      pinnedOnly?: boolean
       commentPending?: boolean
       commentError?: string
       foregroundBundleId?: string
@@ -228,6 +229,7 @@ export function ReviewTarget(
 
   const query = () => {
     if (
+      props.pinnedOnly ||
       props.commentPending ||
       props.commentError ||
       (props.foregroundBundleId && bundle() !== props.foregroundBundleId)
@@ -690,7 +692,9 @@ export function ReviewTarget(
         }),
       })
 
-      const bundleId = view?.bundleId ?? (props.identifier ? (props.foregroundBundleId ?? bundle().trim()) : undefined)
+      const bundleId = props.pinnedOnly
+        ? undefined
+        : (view?.bundleId ?? (props.identifier ? (props.foregroundBundleId ?? bundle().trim()) : undefined))
 
       const record: IosReview.Draft = {
         ...(expected && { expected }),
@@ -952,6 +956,8 @@ export function ReviewTarget(
         {(point) => (
           <ReviewPopup
             at={point}
+            title={props.title}
+            frame={props.viewHierarchy ? props.viewHierarchy.frame : props.element}
             selection={props.title + " · " + reviewTargetLabel(target())}
             preview={preview()}
             pending={props.commentPending}

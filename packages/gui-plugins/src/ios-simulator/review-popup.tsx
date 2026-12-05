@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { usePlugin, type ComposerDelivery } from "@opencode/plugin/gui"
 import type Simulator from "./index"
+import { ReviewMeasurements, type ReviewFrame } from "./review-measurements"
 import { Portal } from "solid-js/web"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
 
@@ -10,6 +11,8 @@ const sendLabels = { send: "sendComment", steer: "steerComment", queue: "queueCo
 
 export function ReviewPopup(props: {
   at: CommentAnchor
+  title: string
+  frame?: ReviewFrame
   selection: string
   preview?: string
   pending?: boolean
@@ -37,25 +40,19 @@ export function ReviewPopup(props: {
       setTop(Math.max(8, Math.min(props.at.y, window.innerHeight - rect.height - 8)))
     }
 
-    const outside = (event: PointerEvent) => {
-      if (props.saving || event.composedPath().includes(popup)) return
-      props.onClose()
-    }
-
     const observer = new ResizeObserver(position)
     observer.observe(popup)
     position()
     window.addEventListener("resize", position)
-    document.addEventListener("pointerdown", outside, true)
     onCleanup(() => {
       observer.disconnect()
       window.removeEventListener("resize", position)
-      document.removeEventListener("pointerdown", outside, true)
     })
   })
 
   return (
     <Portal>
+      <div aria-hidden="true" class="fixed inset-0 z-50" onPointerDown={(event) => event.preventDefault()} />
       <div
         ref={popup}
         role="dialog"
@@ -76,9 +73,19 @@ export function ReviewPopup(props: {
           props.onClose()
         }}
       >
-        <Show when={props.preview}>
-          {(image) => <img class="mx-3 mt-2 max-h-16 max-w-[90%] object-contain" src={image()} alt={props.selection} />}
-        </Show>
+        <figure class="m-0 flex min-w-0 items-center gap-3 px-3 py-2">
+          <Show when={props.preview}>
+            {(image) => (
+              <img class="max-h-16 max-w-[30%] shrink-0 object-contain" src={image()} alt={props.selection} />
+            )}
+          </Show>
+          <figcaption class="min-w-0">
+            <p class="truncate text-13-medium" title={props.title}>
+              {props.title}
+            </p>
+            <ReviewMeasurements frame={props.frame} />
+          </figcaption>
+        </figure>
         <LineCommentEditor
           label={ctx.t("note")}
           rows={3}

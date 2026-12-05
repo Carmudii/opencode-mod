@@ -457,13 +457,20 @@ test("live inspection keeps measuring the moving screen while its review stays o
     // The frame and hierarchy cursors remain parked while the user verifies one target.
     const fresh = await holdRoute(page, "**/ios-simulator/snapshot?*")
     const text = popup.getByRole("textbox", { name: "Review comment" })
-    const preview = popup.getByRole("img", { name: /Gate 1/ })
+    const preview = popup.getByRole("figure")
+    const caption = preview.locator("figcaption")
+    async function expectGatePreview() {
+      await expect(preview.getByRole("img", { name: /Gate 1/ })).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+      await expect(caption.getByText("Gate 1", { exact: true })).toBeVisible()
+      await expect(caption.getByText("56 × 30 pt", { exact: true })).toBeVisible()
+      await expect(caption.getByText("X 8 pt · Y 22 pt", { exact: true })).toBeVisible()
+    }
     const save = popup.getByRole("button", { name: "Comment", exact: true })
 
     try {
       await gate.click({ button: "right" })
       await fresh.arrived
-      await expect(preview).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+      await expectGatePreview()
       await text.fill("Move this gate")
       await expect(save).toBeDisabled()
     } finally {
@@ -476,7 +483,7 @@ test("live inspection keeps measuring the moving screen while its review stays o
     await simulator.photo.evaluate((image: HTMLImageElement) => image.decode())
     await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
     await expect(text).toHaveValue("Move this gate")
-    await expect(preview).toHaveAttribute("src", simulator.pictures[0].liveBadge)
+    await expectGatePreview()
     await text.press("End")
     await text.pressSequentially(" left.")
     const instruction = "Move this gate left."
@@ -843,3 +850,116 @@ test("switching sessions on the same phone isolates live rows from the previous 
     simulator.stop()
   }
 })
+
+test("Live can comment on the pinned anonymous toolbar after its AX path changes", async ({ page }) => {
+  const simulator = await openStation(page)
+  const toolbar = { identifier: "", label: "", role: "XCUIElementTypeToolbar", x: 0, y: 0, width: 100, height: 200 }
+  const rows = [
+    { ...toolbar, path: [0, 0] },
+    { ...toolbar, path: [1] },
+  ]
+  const draft = "Align this toolbar"
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    simulator.publishHierarchy("a", rows)
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    const pinned = await simulator.photo.evaluate(async (image: HTMLImageElement) => {
+      await image.decode()
+      const canvas = document.createElement("canvas")
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      canvas.getContext("2d")!.drawImage(image, 0, 0)
+      return canvas.toDataURL("image/png")
+    })
+    await simulator.tree
+      .getByRole("treeitem", { name: /Toolbar/i })
+      .last()
+      .click()
+    await page.route("**/ios-simulator/snapshot?*", (route) =>
+      route.fulfill({
+        json: {
+          udid: "a",
+          width: 100,
+          height: 200,
+          hierarchyKind: "accessibility",
+          image: simulator.pictures[0].png,
+          elements: [rows[0], { ...toolbar, path: [2] }],
+        },
+      }),
+    )
+    await simulator.properties.getByRole("button", { name: "Add review comment" }).click()
+    const popup = page.getByRole("dialog", { name: "Review comment" })
+    await popup.getByRole("textbox").fill(draft)
+    const save = popup.getByRole("button", { name: "Comment", exact: true })
+    const preview = popup.getByRole("figure")
+    const caption = preview.locator("figcaption")
+    await expect(preview.getByRole("img")).toHaveAttribute("src", pinned)
+    await expect(caption.getByText(toolbar.role, { exact: true })).toBeVisible()
+    await expect(caption.getByText("100 × 200 pt", { exact: true })).toBeVisible()
+    await expect(caption.getByText("X 0 pt · Y 0 pt", { exact: true })).toBeVisible()
+    await expect(save).toBeEnabled()
+    await save.click()
+    const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
+    await expect(composer.getByText(draft, { exact: true })).toBeVisible()
+    const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
+    await composer.getByRole("button", { name: "Send", exact: true }).click()
+    const { metadata, files } = (await sent).postDataJSON()
+    expect(files).toEqual([expect.objectContaining({ uri: pinned, name: metadata.comments[0].imageName })])
+    expect(IosReview.composerDraft(metadata.comments[0])).toMatchObject({
+      note: draft,
+      accessibilityPath: { kind: "accessibility", path: [1] },
+    })
+  } finally {
+    simulator.stop()
+  }
+})
+
+for (const interruption of ["switching browser tabs", "clicking outside"] as const) {
+  test(`Live keeps an unsaved review while ${interruption} until Cancel`, async ({ page }) => {
+    const simulator = await openStation(page)
+    const popup = page.getByRole("dialog", { name: "Review comment" })
+    const draft = "Keep my unfinished note"
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+      await simulator.watch.click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+      await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
+      const pending =
+        interruption === "switching browser tabs" ? await holdRoute(page, "**/ios-simulator/snapshot?*") : undefined
+      await simulator.properties.getByRole("button", { name: "Add review comment" }).click()
+      await popup.getByRole("textbox").fill(draft)
+      const save = popup.getByRole("button", { name: "Comment", exact: true })
+      if (pending) {
+        await pending.arrived
+        await expect(save).toBeDisabled()
+        for (const hidden of [true, false]) {
+          await page.evaluate((hidden) => {
+            Object.defineProperty(document, "hidden", { configurable: true, value: hidden })
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              value: hidden ? "hidden" : "visible",
+            })
+            document.dispatchEvent(new Event("visibilitychange"))
+          }, hidden)
+          if (hidden) {
+            pending.release()
+            await expect(save).toBeEnabled()
+          }
+        }
+      } else {
+        await expect(save).toBeEnabled()
+        await page.mouse.click(2, 2)
+      }
+      await expect(popup.getByRole("textbox")).toHaveValue(draft)
+      await popup.getByRole("button", { name: "Cancel", exact: true }).click()
+      await expect(popup).toHaveCount(0)
+      await expect(page.locator('[data-component="composer"]').getByText(draft)).toHaveCount(0)
+      expect(simulator.prompts).toHaveLength(0)
+    } finally {
+      simulator.stop()
+    }
+  })
+}
