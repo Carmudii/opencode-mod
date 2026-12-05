@@ -957,7 +957,15 @@ export function ReviewTarget(
           <ReviewPopup
             at={point}
             title={props.title}
-            frame={props.viewHierarchy ? props.viewHierarchy.frame : props.element}
+            facts={{
+              frame: props.viewHierarchy ? props.viewHierarchy.frame : props.element,
+              screen: props.shot,
+              source: props.viewHierarchy?.kind === "sdk" ? "UIKit SDK" : "Accessibility snapshot",
+              role: props.viewHierarchy?.kind === "sdk" ? props.viewHierarchy.className : props.element?.role,
+              identifier: props.identifier,
+              label: props.element?.label !== props.title ? props.element?.label : undefined,
+              path: props.viewHierarchy?.path ?? props.element?.path,
+            }}
             selection={props.title + " · " + reviewTargetLabel(target())}
             preview={preview()}
             pending={props.commentPending}

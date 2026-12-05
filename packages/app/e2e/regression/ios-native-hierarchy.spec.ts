@@ -78,6 +78,43 @@ test("2D Inspect shows the foreground UIKit hierarchy on the captured screenshot
   expect(layers.requests).toHaveLength(1)
 })
 
+test("UIKit review retains the measured target facts when editing a saved note", async ({ page }) => {
+  const { launcher, panel, images } = await foregroundFixture(page)
+  await launcher.click()
+  await expect(panel.getByText("UIKit view hierarchy", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Review", exact: true }).click()
+  await panel.getByRole("button", { name: "Add review comment", exact: true }).click()
+  const note = "Check the Review button"
+  for (const mode of ["Review comment", "Edit review comment"]) {
+    const dialog = page.getByRole("dialog", { name: mode, exact: true })
+    const preview =
+      mode === "Review comment"
+        ? dialog.getByRole("figure")
+        : dialog.getByRole("region", { name: "Comment target", exact: true })
+    await expect(preview.getByRole("img")).toHaveAttribute("src", images.front)
+    for (const [label, value] of Object.entries({
+      Size: "100 × 52 pt",
+      Position: "X 30 pt · Y 102 pt",
+      Screen: "160 × 256 pt",
+      Source: "UIKit SDK",
+      Class: "UIButton",
+      Identifier: "demo.tile",
+      "Hierarchy path": "root / 0 / 0 / 0",
+    })) {
+      await expect(preview.getByRole("term").filter({ hasText: label }).locator("+ dd")).toHaveText(value)
+    }
+    await expect(preview.getByText("Coverage", { exact: true })).toHaveCount(0)
+    if (mode === "Review comment") {
+      await dialog.getByRole("textbox").fill(note)
+      await dialog.getByRole("button", { name: "Comment", exact: true }).click()
+      await page.locator('[data-component="composer"]').getByText(note, { exact: true }).click()
+    } else {
+      await expect(dialog.getByRole("textbox")).toHaveValue(note)
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+    }
+  }
+})
+
 test("opening 3D from a measured UIKit tree captures textures for that app", async ({ page }) => {
   const { panel, launcher, captures, sessionID, udid, bundleId } = await foregroundFixture(page)
   await launcher.click()

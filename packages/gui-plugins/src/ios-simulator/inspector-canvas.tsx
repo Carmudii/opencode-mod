@@ -44,6 +44,7 @@ export type InspectorOverlayProps = {
   layout?: LayoutState
   region?: Component
   drawing: boolean
+  onDeselect: () => void
   onSelect: (index: number) => void
   onComment: (index: number, anchor: CommentAnchor) => void
   pending: readonly IosReview.Draft[]
@@ -192,7 +193,10 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     }
 
     setComparing(undefined)
-    props.onSelect(index)
+    if (selected === index) {
+      props.onHover(undefined)
+      props.onDeselect()
+    } else props.onSelect(index)
   }
 
   const selectedHit = createSelector(() => props.selected)

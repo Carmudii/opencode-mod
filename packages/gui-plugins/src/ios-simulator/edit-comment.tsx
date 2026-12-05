@@ -12,9 +12,15 @@ import { ReviewMeasurements } from "./review-measurements"
 import css from "./edit-comment.css?inline"
 import type Simulator from "./index"
 
-const readAXFrame = Schema.decodeUnknownOption(
+const readAX = Schema.decodeUnknownOption(
   Schema.fromJsonString(
-    Schema.Struct({ ax: Schema.Struct({ frame: IosSimulator.ViewLayerOutput.fields.layer.fields.bounds }) }),
+    Schema.Struct({
+      ax: Schema.Struct({
+        frame: IosSimulator.ViewLayerOutput.fields.layer.fields.bounds,
+        role: Schema.optionalKey(Schema.String),
+        label: Schema.optionalKey(Schema.String),
+      }),
+    }),
   ),
 )
 
@@ -52,12 +58,25 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
   }
 
   const target = createMemo(() => IosReview.composerDraft(card()))
-  const frame = createMemo(() => {
+  const facts = createMemo(() => {
     const row = target()
-    if (row?.viewHierarchy) return row.viewHierarchy.frame
-    return row?.properties ? Option.getOrUndefined(readAXFrame(row.properties))?.ax.frame : undefined
+    const view = row?.viewHierarchy
+    const ax = row?.properties ? Option.getOrUndefined(readAX(row.properties))?.ax : undefined
+    return {
+      frame: view ? view.frame : ax?.frame,
+      screen: row?.screen,
+      source:
+        view?.kind === "sdk"
+          ? "UIKit SDK"
+          : ax || view || row?.accessibilityPath
+            ? "Accessibility snapshot"
+            : undefined,
+      role: view?.kind === "sdk" ? view.className : ax?.role,
+      identifier: row?.identifier,
+      label: ax?.label !== card()?.label ? ax?.label : undefined,
+      path: view?.path ?? row?.accessibilityPath?.path ?? row?.path,
+    }
   })
-  const path = () => target()?.viewHierarchy?.path ?? target()?.accessibilityPath?.path ?? target()?.path
   const delivery = () => props.screen.composer.delivery()
   const sendLabels = { send: "sendComment", steer: "steerComment", queue: "queueComment" } as const
 
@@ -128,23 +147,9 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
               </Show>
             </div>
             <strong>{card()?.label}</strong>
-            <ReviewMeasurements frame={frame()} />
+            <ReviewMeasurements {...facts()} />
             <Show when={target()?.target && target()?.target !== "element" && card()?.subtitle}>
               {(subject) => <p>{subject()}</p>}
-            </Show>
-            <Show when={target()?.identifier}>
-              {(id) => (
-                <p>
-                  {ctx.t("identifier")} · {id()}
-                </p>
-              )}
-            </Show>
-            <Show when={path()?.join("/")}>
-              {(value) => (
-                <p>
-                  {ctx.t("path")} · {value()}
-                </p>
-              )}
             </Show>
           </div>
         </section>

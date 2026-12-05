@@ -431,6 +431,26 @@ test("watching a moving screen is passive and a review keeps the frame measured 
   }
 })
 
+test("clicking a selected Inspect element clears its measurements in Capture and Live", async ({ page }) => {
+  const simulator = await openStation(page)
+  const viewport = simulator.panel.getByRole("region", { name: "Simulator image viewport" })
+  const gate = viewport.getByRole("button", { name: "Gate 1", exact: true })
+  const measurements = viewport.getByRole("group", { name: "Element measurements" })
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    for (const mode of ["Capture", "Live"]) {
+      if (mode === "Live") await simulator.watch.click()
+      await gate.click()
+      await expect(gate).toHaveAttribute("aria-pressed", "true")
+      await gate.click()
+      await expect(gate).toHaveAttribute("aria-pressed", "false")
+      await expect(measurements).toHaveCount(0)
+    }
+  } finally {
+    simulator.stop()
+  }
+})
+
 test("live inspection keeps measuring the moving screen while its review stays on the selected target", async ({
   page,
 }) => {
@@ -893,16 +913,31 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
     const popup = page.getByRole("dialog", { name: "Review comment" })
     await popup.getByRole("textbox").fill(draft)
     const save = popup.getByRole("button", { name: "Comment", exact: true })
-    const preview = popup.getByRole("figure")
-    const caption = preview.locator("figcaption")
-    await expect(preview.getByRole("img")).toHaveAttribute("src", pinned)
-    await expect(caption.getByText(toolbar.role, { exact: true })).toBeVisible()
-    await expect(caption.getByText("100 × 200 pt", { exact: true })).toBeVisible()
-    await expect(caption.getByText("X 0 pt · Y 0 pt", { exact: true })).toBeVisible()
+    const expectTarget = async (preview: typeof popup) => {
+      await expect(preview.getByRole("img")).toHaveAttribute("src", pinned)
+      await expect(preview.locator("p[title], strong").filter({ hasText: toolbar.role })).toBeVisible()
+      for (const [label, value] of Object.entries({
+        Size: "100 × 200 pt",
+        Position: "X 0 pt · Y 0 pt",
+        Screen: "100 × 200 pt",
+        Coverage: "Matches screen bounds",
+        Source: "Accessibility snapshot",
+        Role: toolbar.role,
+        Identifier: "No identifier",
+        "Hierarchy path": "root / 1",
+      })) {
+        await expect(preview.getByRole("term").filter({ hasText: label }).locator("+ dd")).toHaveText(value)
+      }
+    }
+    await expectTarget(popup.getByRole("figure"))
     await expect(save).toBeEnabled()
     await save.click()
     const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
     await expect(composer.getByText(draft, { exact: true })).toBeVisible()
+    await composer.getByText(draft, { exact: true }).click()
+    const editing = page.getByRole("dialog", { name: "Edit review comment" })
+    await expectTarget(editing.getByRole("region", { name: "Comment target", exact: true }))
+    await editing.getByRole("button", { name: "Cancel", exact: true }).click()
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
     await composer.getByRole("button", { name: "Send", exact: true }).click()
     const { metadata, files } = (await sent).postDataJSON()

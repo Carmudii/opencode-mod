@@ -1294,6 +1294,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                             hover={hover()}
                             drawing={drawing()}
                             onTools={(tools) => setLiveTools(() => tools)}
+                            onDeselect={() => live.select(undefined)}
                             onSelect={pickLive}
                             onHover={setHover}
                             onComment={(index, point) => {
@@ -1345,6 +1346,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         hover={hover()}
                         drawing={drawing()}
                         region={selection()?.index === undefined ? selection()?.element : undefined}
+                        onDeselect={clearSelection}
                         onSelect={pick}
                         onComment={startComment}
                         onHover={setHover}

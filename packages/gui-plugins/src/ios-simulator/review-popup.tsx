@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { usePlugin, type ComposerDelivery } from "@opencode/plugin/gui"
 import type Simulator from "./index"
-import { ReviewMeasurements, type ReviewFrame } from "./review-measurements"
+import { ReviewMeasurements, type ReviewFacts } from "./review-measurements"
 import { Portal } from "solid-js/web"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
 
@@ -12,7 +12,7 @@ const sendLabels = { send: "sendComment", steer: "steerComment", queue: "queueCo
 export function ReviewPopup(props: {
   at: CommentAnchor
   title: string
-  frame?: ReviewFrame
+  facts: ReviewFacts
   selection: string
   preview?: string
   pending?: boolean
@@ -63,7 +63,7 @@ export function ReviewPopup(props: {
         style={{
           left: left() + "px",
           top: top() + "px",
-          width: "min(24rem, calc(100vw - 16px))",
+          width: "min(30rem, calc(100vw - 16px))",
           "max-height": "calc(100dvh - 16px)",
         }}
         onKeyDown={(event) => {
@@ -79,11 +79,11 @@ export function ReviewPopup(props: {
               <img class="max-h-16 max-w-[30%] shrink-0 object-contain" src={image()} alt={props.selection} />
             )}
           </Show>
-          <figcaption class="min-w-0">
+          <figcaption class="min-w-0 flex-1">
             <p class="truncate text-13-medium" title={props.title}>
               {props.title}
             </p>
-            <ReviewMeasurements frame={props.frame} />
+            <ReviewMeasurements {...props.facts} />
           </figcaption>
         </figure>
         <LineCommentEditor
