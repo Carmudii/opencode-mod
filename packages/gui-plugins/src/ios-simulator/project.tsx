@@ -111,65 +111,77 @@ export default function Project(props: {
         </Show>
       </div>
       <Show when={catalog()}>
-        <div class="flex flex-wrap gap-2">
-          <select
-            aria-label="Xcode project"
-            disabled={!!pending()}
-            value={project()}
-            onChange={(e) => {
-              const path = e.currentTarget.value
-              setInspect(false)
-              setProject(path)
-              setScheme("")
-              setSchemes([])
+        <div class="sim-project-fields">
+          <label>
+            Project or workspace
+            <select
+              aria-label="Xcode project"
+              disabled={!!pending()}
+              value={project()}
+              onChange={(e) => {
+                const path = e.currentTarget.value
+                setInspect(false)
+                setProject(path)
+                setScheme("")
+                setSchemes([])
 
-              if (path) void run({ action: "schemes", project: path })
-            }}
-          >
-            <option value="">Select project or workspace</option>
-            <For each={catalog()?.projects}>
-              {(path) => (
-                <option value={path} selected={project() === path}>
-                  {path}
-                </option>
-              )}
-            </For>
-          </select>
-          <select
-            aria-label="Xcode scheme"
-            disabled={!!pending() || !schemes().length}
-            value={scheme()}
-            onChange={(e) => setScheme(e.currentTarget.value)}
-          >
-            <For each={schemes()}>{(name) => <option selected={scheme() === name}>{name}</option>}</For>
-          </select>
-          <select
-            aria-label="Project simulator"
-            disabled={!!pending()}
-            value={udid()}
-            onChange={(e) => {
-              setDevice(e.currentTarget.value)
+                if (path) void run({ action: "schemes", project: path })
+              }}
+            >
+              <option value="">Select project or workspace</option>
+              <For each={catalog()?.projects}>
+                {(path) => (
+                  <option value={path} selected={project() === path}>
+                    {path}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+          <label>
+            Scheme
+            <select
+              aria-label="Xcode scheme"
+              disabled={!!pending() || !schemes().length}
+              value={scheme()}
+              onChange={(e) => setScheme(e.currentTarget.value)}
+            >
+              <Show when={!schemes().length}>
+                <option value="">Select scheme</option>
+              </Show>
+              <For each={schemes()}>{(name) => <option selected={scheme() === name}>{name}</option>}</For>
+            </select>
+          </label>
+          <label>
+            Simulator
+            <select
+              aria-label="Project simulator"
+              disabled={!!pending()}
+              value={udid()}
+              onChange={(e) => {
+                setDevice(e.currentTarget.value)
 
-              if (device()?.state === "Booted") props.onDevice?.(udid())
-            }}
-          >
-            <option value="">Select simulator</option>
-            <For each={catalog()?.devices}>
-              {(d) => (
-                <option value={d.udid} selected={udid() === d.udid}>
-                  {d.name} · {d.runtime.split(".").pop()} · {d.state}
-                </option>
-              )}
-            </For>
-          </select>
+                if (device()?.state === "Booted") props.onDevice?.(udid())
+              }}
+            >
+              <option value="">Select simulator</option>
+              <For each={catalog()?.devices}>
+                {(d) => (
+                  <option value={d.udid} selected={udid() === d.udid}>
+                    {d.name} · {d.runtime.split(".").pop()} · {d.state}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
         </div>
-        <label>
+        <label class="sim-project-inspect">
           <input
             type="checkbox"
             disabled={!!pending()}
             checked={inspect()}
             onChange={(e) => setInspect(e.currentTarget.checked)}
-          />{" "}
+          />
           Enable inspector on relaunch
         </label>
         <div class="flex flex-wrap gap-2">

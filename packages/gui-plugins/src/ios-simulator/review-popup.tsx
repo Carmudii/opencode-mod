@@ -1,8 +1,9 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
-import { usePlugin, type ComposerDelivery } from "@opencode/plugin/gui"
+import { Style, usePlugin, type ComposerDelivery } from "@opencode/plugin/gui"
 import type Simulator from "./index"
 import { ReviewMeasurements, type ReviewFacts } from "./review-measurements"
 import { Portal } from "solid-js/web"
+import editorCss from "./review-editor.css?inline"
 import { LineCommentEditor } from "@opencode/ui/line-comment"
 
 export type CommentAnchor = { x: number; y: number; trigger: HTMLElement }
@@ -28,6 +29,7 @@ export function ReviewPopup(props: {
   children: JSX.Element
 }) {
   const ctx = usePlugin<typeof Simulator>()
+  ctx.add(Style, editorCss)
   let popup!: HTMLDivElement
   const [top, setTop] = createSignal(props.at.y)
   const [left, setLeft] = createSignal(props.at.x)
@@ -86,24 +88,26 @@ export function ReviewPopup(props: {
             <ReviewMeasurements {...props.facts} />
           </figcaption>
         </figure>
-        <LineCommentEditor
-          label={ctx.t("note")}
-          rows={3}
-          cancelLabel={ctx.t("cancelReview")}
-          value={props.value}
-          selection={props.selection}
-          submitting={props.saving}
-          submitDisabled={props.blocked}
-          onInput={props.onInput}
-          onCancel={props.onClose}
-          onSubmit={props.onSave}
-          alternateSubmit={{
-            label: ctx.t(sendLabels[props.delivery ?? "send"]),
-            keys: [/(Mac|iPhone|iPad)/.test(navigator.platform) ? "⌘" : "Ctrl", "⏎"],
-            disabled: !props.delivery || props.blocked,
-            onSubmit: props.onSend,
-          }}
-        />
+        <div class="sim-review-editor mx-3 mb-2">
+          <LineCommentEditor
+            label={ctx.t("note")}
+            rows={3}
+            cancelLabel={ctx.t("cancelReview")}
+            value={props.value}
+            selection={props.selection}
+            submitting={props.saving}
+            submitDisabled={props.blocked}
+            onInput={props.onInput}
+            onCancel={props.onClose}
+            onSubmit={props.onSave}
+            alternateSubmit={{
+              label: ctx.t(sendLabels[props.delivery ?? "send"]),
+              keys: [/(Mac|iPhone|iPad)/.test(navigator.platform) ? "⌘" : "Ctrl", "⏎"],
+              disabled: !props.delivery || props.blocked,
+              onSubmit: props.onSend,
+            }}
+          />
+        </div>
         <details class="px-3 pb-2 text-12-regular" onToggle={(event) => setExpanded(event.currentTarget.open)}>
           <summary>Target and criteria</summary>
           <Show when={expanded()}>

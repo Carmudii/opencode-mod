@@ -1,7 +1,7 @@
 .sim-hierarchy {
   --sim-tree-indent: 10px;
   min-inline-size: 0;
-  padding: 2px 12px 12px;
+  padding: 0 12px 12px;
 }
 .sim-hierarchy [role="tree"] {
   margin: 8px -5px 0;
@@ -9,6 +9,7 @@
 .sim-tree-filter {
   position: sticky;
   inset-block-start: 38px;
+  padding-block: 3px;
   z-index: 1;
   background: var(--v2-background-bg-base);
 }

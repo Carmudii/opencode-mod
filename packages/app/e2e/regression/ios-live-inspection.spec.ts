@@ -929,13 +929,37 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
         await expect(preview.getByRole("term").filter({ hasText: label }).locator("+ dd")).toHaveText(value)
       }
     }
-    await expectTarget(popup.getByRole("figure"))
+    const shellSelector = '[data-slot="line-comment-v2-shell"]'
+    const composerColor = () =>
+      simulator.editor.evaluate((el) => getComputedStyle(el.closest('[data-component="composer"]')!).backgroundColor)
+    const figure = popup.getByRole("figure")
+    const shell = popup.locator(shellSelector)
+    for (const [width, scheme] of [
+      [480, "dark"],
+      [390, "light"],
+    ] as const) {
+      await popup.evaluate((el, width) => {
+        el.style.width = width + "px"
+      }, width)
+      await page.emulateMedia({ colorScheme: scheme })
+      await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
+      const insets = await shell.evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        const dialog = el.closest('[role="dialog"]')!.getBoundingClientRect()
+        return [box.left - dialog.left, dialog.right - box.right]
+      })
+      expect(Math.abs(insets[0] - insets[1])).toBeLessThan(2)
+      expect(insets[0]).toBeGreaterThan(0)
+      await expect(shell).toHaveCSS("background-color", await composerColor())
+    }
+    await expectTarget(figure)
     await expect(save).toBeEnabled()
     await save.click()
     const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
     await expect(composer.getByText(draft, { exact: true })).toBeVisible()
     await composer.getByText(draft, { exact: true }).click()
     const editing = page.getByRole("dialog", { name: "Edit review comment" })
+    await expect(editing.locator(shellSelector)).toHaveCSS("background-color", await composerColor())
     await expectTarget(editing.getByRole("region", { name: "Comment target", exact: true }))
     await editing.getByRole("button", { name: "Cancel", exact: true }).click()
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")

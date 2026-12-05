@@ -374,6 +374,7 @@
 }
 .sim-tools-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .sim-disclosure > summary,
@@ -407,6 +408,30 @@
 .sim-flyout label {
   display: grid;
   gap: 4px;
+}
+.sim-project-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 8px;
+}
+.sim-project-fields > label {
+  min-inline-size: 0;
+}
+.sim-project-fields > label:first-child {
+  grid-column: 1 / -1;
+}
+.sim-project-fields select {
+  inline-size: 100%;
+}
+.sim-flyout label.sim-project-inspect {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+.sim-project-inspect input {
+  flex: none;
 }
 .sim-flyout article {
   display: grid;

@@ -1,3 +1,5 @@
+@import "./review-editor.css";
+
 [data-component="dialog-v2"] [data-slot="dialog-container"] .sim-edit-comment [data-slot="dialog-body"] {
   min-height: 0;
   overflow-y: auto;
@@ -42,18 +44,6 @@
 .sim-edit-target p {
   margin: 3px 0 0;
   color: var(--v2-text-text-muted);
-}
-
-.sim-edit-comment [data-component="line-comment-v2"] {
-  max-width: none;
-}
-
-.sim-edit-comment
-  [data-component="line-comment-v2"][data-variant="editor"]
-  [data-slot="line-comment-v2-footer-actions"] {
-  max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: flex-end;
 }
 
 .sim-edit-comment [data-component="line-comment-v2"] [data-slot="line-comment-v2-textarea"]:focus-visible {
