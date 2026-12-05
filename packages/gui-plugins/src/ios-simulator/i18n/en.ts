@@ -59,6 +59,7 @@ export default {
   valueNo: "No",
   tools: "Tools",
   closePane: "Close panel",
+  lastInspected: "Last inspected",
   inspectHierarchy: "Select Inspect to view the hierarchy.",
   readingTree: "Reading hierarchy…",
   readingProperties: "Loading properties…",

@@ -186,12 +186,18 @@ export type ReviewPreviewProps = Pick<PanelProps, "session"> & {
   match: ExperimentalIosSimulatorSourceMapOutput["matches"][number]
 }
 
+export type ReviewMeasurements = Pick<
+  Parameters<typeof InspectorDetails>[0],
+  "mapping" | "match" | "modifiers" | "constraints"
+>
+
 export function ReviewTarget(
   props: PanelProps &
     (
       | { element: Component; viewHierarchy?: IosReview.ViewHierarchy }
       | { element?: undefined; viewHierarchy: Extract<IosReview.ViewHierarchy, { kind: "sdk" }> }
     ) & {
+      onMeasurements?: (read: (() => ReviewMeasurements) | undefined) => void
       onLayout?: (value: LayoutState | undefined) => void
       renderPreview?: (selection: ReviewPreviewProps) => JSX.Element
       pending: readonly IosReview.Draft[]
@@ -362,6 +368,14 @@ export function ReviewTarget(
         ...(match()?.bindings ?? []).filter((b) => b.kind === "modifier").map((b) => "modifier:" + b.name),
       ]),
     )
+
+  props.onMeasurements?.(() => ({
+    mapping: mapping(),
+    match: match(),
+    modifiers: modifiers(),
+    constraints: fieldTargets(),
+  }))
+  onCleanup(() => props.onMeasurements?.(undefined))
 
   const [sourceIndex, setSourceIndex] = createSignal<number>()
 

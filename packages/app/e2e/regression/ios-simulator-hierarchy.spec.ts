@@ -7,6 +7,7 @@ import {
   mockTimetableCapture,
   mockViewHierarchy,
 } from "../utils/ios-review"
+import { holdRoute } from "../utils/app"
 import { openSession } from "../utils/workspace"
 
 const content = [0, 0, 0, 0, 0]
@@ -157,6 +158,51 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   expect(text.split(note)).toHaveLength(2)
   await expect.poll(() => prompts).toEqual([sessionID])
   await expect(cards).toHaveCount(0)
+})
+
+test("Interact keeps the filtered hierarchy and selected properties until the simulator changes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 620 })
+  const { panel, hierarchy, tree, filter } = await openHierarchy(page, 80)
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  const selected = tree.getByRole("treeitem", { name: /^Row 24\b/ })
+  const detail = properties.getByRole("heading", { name: "Row 24", exact: true })
+  const bounds = properties
+    .getByRole("region", { name: "Element details", exact: true })
+    .locator(":scope > section")
+    .filter({ has: page.getByRole("heading", { name: "Bounds", exact: true }) })
+    .getByRole("definition")
+  const port = hierarchy.locator(".sim-tree-scroll")
+  await filter.fill("Row")
+  await selected.click()
+  await expect(selected).toHaveAttribute("aria-selected", "true")
+  await expect(detail).toBeVisible()
+  await expect(bounds).toHaveText(["0 pt", "24 pt", "10 pt", "1 pt"])
+  await expect.poll(() => port.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  const treeTop = await port.evaluate((el) => el.scrollTop)
+  await properties.evaluate((el) => el.scrollTo({ top: 160, behavior: "instant" }))
+  await expect.poll(() => properties.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  const propertiesTop = await properties.evaluate((el) => el.scrollTop)
+  await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  await expect(panel.getByRole("region", { name: "Control simulator screen" })).toBeVisible()
+  await expect(filter).toHaveValue("Row")
+  await expect(selected).toHaveAttribute("aria-selected", "true")
+  await expect(detail).toBeVisible()
+  await expect(bounds).toHaveText(["0 pt", "24 pt", "10 pt", "1 pt"])
+  await expect(port).toHaveJSProperty("scrollTop", treeTop)
+  await expect(properties).toHaveJSProperty("scrollTop", propertiesTop)
+
+  const held = await holdRoute(page, /\/ios-simulator\/(?:frame|snapshot)\?/)
+  try {
+    const device = panel.getByRole("button", { name: /^Simulator device/ })
+    await device.click()
+    await page.getByRole("option", { name: "Phone B", exact: true }).click()
+    await expect(device).toContainText("Phone B")
+    await expect.poll(() => held.requests.some((r) => new URL(r.url()).searchParams.get("udid") === "b")).toBe(true)
+    await expect(selected).toHaveCount(0)
+    await expect(detail).toHaveCount(0)
+  } finally {
+    held.release()
+  }
 })
 
 test("Inspect publishes the complete hierarchy together and retries a failed capture without showing quick rows", async ({

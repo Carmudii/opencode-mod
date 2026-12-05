@@ -725,6 +725,37 @@ test("watching follows the selected phone and stops reading when its tab closes"
   }
 })
 
+test("Interact keeps Live's selected sidebar item until fresh inspection observes a recycled cell", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const original = { ...gateRow(0), label: "Harbor East", path: [0, 1] }
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    simulator.publishHierarchy("a", [gateRow(0), original])
+    await simulator.watch.click()
+    const row = simulator.tree.getByRole("treeitem", { name: /Harbor East/ })
+    const detail = simulator.properties.getByRole("heading", { name: "Harbor East", exact: true })
+    await row.click()
+    await expect(row).toHaveAttribute("aria-selected", "true")
+    await expect(detail).toBeVisible()
+    await simulator.panel.getByRole("button", { name: "Interact", exact: true }).click()
+    await expect(simulator.panel.getByRole("region", { name: "Control simulator screen" })).toBeVisible()
+    await expect(row).toHaveAttribute("aria-selected", "true")
+    await expect(detail).toBeVisible()
+
+    simulator.publishHierarchy("a", [gateRow(0), { ...original, label: "River West" }])
+    await simulator.panel.getByRole("button", { name: "Inspect", exact: true }).click()
+    const replacement = simulator.tree.getByRole("treeitem", { name: /River West/ })
+    await expect(replacement).toBeVisible()
+    await expect(replacement).not.toHaveAttribute("aria-selected", "true")
+    await expect(row).toHaveCount(0)
+    await expect(detail).toHaveCount(0)
+  } finally {
+    simulator.stop()
+  }
+})
+
 test("a recycled Live item clears selection when its identifier and path now name another record", async ({ page }) => {
   const simulator = await openStation(page)
   const original = { ...gateRow(0), identifier: "reusable.item", label: "Harbor East", path: [1] }
