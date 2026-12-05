@@ -69,27 +69,9 @@ export default function Hierarchy(props: {
   const tabKey = createMemo(() => (indexes().has(focused()) ? focused() : rows()[Math.max(0, firstMatch())]?.node.key))
   const virtualized = () => rows().length > 200
   const [pane, setPane] = createSignal<HTMLElement>()
-  const [inset, setInset] = createSignal(0)
+  let scroll!: HTMLDivElement
   let container: HTMLDivElement | undefined
-  onMount(() => {
-    const list = container
-    const scroll = list?.closest<HTMLElement>(".sim-tree-pane")
-
-    if (!list || !scroll) return
-
-    const measure = () => {
-      if (scroll.clientHeight)
-        setInset(Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop))
-    }
-
-    measure()
-    setPane(scroll)
-    const observer = new ResizeObserver(measure)
-    observer.observe(scroll)
-
-    if (list.parentElement) observer.observe(list.parentElement)
-    onCleanup(() => observer.disconnect())
-  })
+  onMount(() => setPane(scroll))
 
   const virtualizer = createVirtualizer<HTMLElement, HTMLDivElement>({
     get enabled() {
@@ -101,12 +83,6 @@ export default function Hierarchy(props: {
     getScrollElement: () => pane() ?? null,
     estimateSize: () => 36,
     overscan: 8,
-    get scrollMargin() {
-      return inset()
-    },
-    get scrollPaddingStart() {
-      return inset()
-    },
     get getItemKey() {
       const list = rows()
 
@@ -276,147 +252,149 @@ export default function Hierarchy(props: {
           onInput={(event) => setQuery(event.currentTarget.value)}
         />
       </div>
-      <div
-        role="tree"
-        aria-label={ctx.t("simTreeTitle")}
-        ref={container}
-        tabindex={-1}
-        onKeyDown={keys}
-        style={virtualized() ? { position: "relative", height: virtualizer.getTotalSize() + "px" } : undefined}
-      >
-        <For
-          each={rendered()}
-          fallback={
-            <Show when={!rows().length}>
-              <p>{ctx.t("simTreeNoMatch")}</p>
-            </Show>
-          }
+      <div class="sim-tree-scroll" ref={scroll}>
+        <div
+          role="tree"
+          aria-label={ctx.t("simTreeTitle")}
+          ref={container}
+          tabindex={-1}
+          onKeyDown={keys}
+          style={virtualized() ? { position: "relative", height: virtualizer.getTotalSize() + "px" } : undefined}
         >
-          {(key) => {
-            const initial = tree().nodes.get(key)!
-            const node = () => tree().nodes.get(key) ?? initial
-            const index = () => indexes().get(key) ?? -1
-            const position = () => virtualized() && placed().get(key)
-            const siblings = () => node().parent?.children ?? tree().roots
-            let row: HTMLDivElement | undefined
-            createKeyed(virtualized, () => {
-              queueMicrotask(() => {
-                if (row?.isConnected) virtualizer.measureElement(row)
+          <For
+            each={rendered()}
+            fallback={
+              <Show when={!rows().length}>
+                <p>{ctx.t("simTreeNoMatch")}</p>
+              </Show>
+            }
+          >
+            {(key) => {
+              const initial = tree().nodes.get(key)!
+              const node = () => tree().nodes.get(key) ?? initial
+              const index = () => indexes().get(key) ?? -1
+              const position = () => virtualized() && placed().get(key)
+              const siblings = () => node().parent?.children ?? tree().roots
+              let row: HTMLDivElement | undefined
+              createKeyed(virtualized, () => {
+                queueMicrotask(() => {
+                  if (row?.isConnected) virtualizer.measureElement(row)
+                })
+                onCleanup(() => queueMicrotask(() => virtualizer.measureElement(null)))
               })
-              onCleanup(() => queueMicrotask(() => virtualizer.measureElement(null)))
-            })
-            onCleanup(() => {
-              if (row && document.activeElement === row) container?.focus({ preventScroll: true })
-            })
-            const isOpen = () => !!query().trim() || expanded().has(node().key)
+              onCleanup(() => {
+                if (row && document.activeElement === row) container?.focus({ preventScroll: true })
+              })
+              const isOpen = () => !!query().trim() || expanded().has(node().key)
 
-            const count = () => {
-              const index = node().index
+              const count = () => {
+                const index = node().index
 
-              return index === undefined ? 0 : (props.reviewCount?.(index) ?? 0)
-            }
+                return index === undefined ? 0 : (props.reviewCount?.(index) ?? 0)
+              }
 
-            const source = () => {
-              const index = node().index
+              const source = () => {
+                const index = node().index
 
-              return index === undefined ? undefined : props.sourceFile?.(index)
-            }
+                return index === undefined ? undefined : props.sourceFile?.(index)
+              }
 
-            return (
-              <div
-                ref={row}
-                role="treeitem"
-                data-index={index()}
-                data-row={index()}
-                data-node-kind={node().kind ?? "element"}
-                data-node-key={node().key}
-                aria-label={[
-                  label(node()),
-                  node().role !== label(node()) && node().role,
-                  node().kind === "instances" && String(node().children.length),
-                  node().occurrence && node().key,
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                aria-description={
-                  node().identifier && node().identifier !== label(node()) ? node().identifier : undefined
-                }
-                aria-level={rows()[index()]?.depth}
-                aria-setsize={virtualized() ? siblings().length : undefined}
-                aria-posinset={virtualized() ? siblings().indexOf(node()) + 1 : undefined}
-                aria-expanded={node().children.length ? isOpen() : undefined}
-                aria-selected={node().index !== undefined && props.selected === node().index}
-                tabIndex={tabKey() === node().key ? 0 : -1}
-                style={{
-                  "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6),
-                  position: virtualized() ? "absolute" : undefined,
-                  top: virtualized() ? "0" : undefined,
-                  "inset-inline": virtualized() ? "0" : undefined,
-                  transform: (() => {
-                    const item = position()
+              return (
+                <div
+                  ref={row}
+                  role="treeitem"
+                  data-index={index()}
+                  data-row={index()}
+                  data-node-kind={node().kind ?? "element"}
+                  data-node-key={node().key}
+                  aria-label={[
+                    label(node()),
+                    node().role !== label(node()) && node().role,
+                    node().kind === "instances" && String(node().children.length),
+                    node().occurrence && node().key,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-description={
+                    node().identifier && node().identifier !== label(node()) ? node().identifier : undefined
+                  }
+                  aria-level={rows()[index()]?.depth}
+                  aria-setsize={virtualized() ? siblings().length : undefined}
+                  aria-posinset={virtualized() ? siblings().indexOf(node()) + 1 : undefined}
+                  aria-expanded={node().children.length ? isOpen() : undefined}
+                  aria-selected={node().index !== undefined && props.selected === node().index}
+                  tabIndex={tabKey() === node().key ? 0 : -1}
+                  style={{
+                    "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6),
+                    position: virtualized() ? "absolute" : undefined,
+                    top: virtualized() ? "0" : undefined,
+                    "inset-inline": virtualized() ? "0" : undefined,
+                    transform: (() => {
+                      const item = position()
 
-                    if (item) return "translateY(" + (item.start - inset()) + "px)"
-                  })(),
-                }}
-                title={[node().identifier, node().role, node().key, source()].filter(Boolean).join(" · ")}
-                onFocus={() => {
-                  focus(node().key)
-                  props.onFocusElement?.(node().index)
-                }}
-                onBlur={() => props.onFocusElement?.(undefined)}
-                onPointerEnter={() => props.onHover?.(node().index)}
-                onPointerLeave={() => props.onHover?.(undefined)}
-                onClick={() => activate(node())}
-              >
-                <span
-                  aria-hidden="true"
-                  class="sim-node-toggle"
-                  onClick={(event) => {
-                    if (node().children.length) {
-                      event.stopPropagation()
-                      toggle(node())
-                    }
+                      if (item) return "translateY(" + item.start + "px)"
+                    })(),
                   }}
+                  title={[node().identifier, node().role, node().key, source()].filter(Boolean).join(" · ")}
+                  onFocus={() => {
+                    focus(node().key)
+                    props.onFocusElement?.(node().index)
+                  }}
+                  onBlur={() => props.onFocusElement?.(undefined)}
+                  onPointerEnter={() => props.onHover?.(node().index)}
+                  onPointerLeave={() => props.onHover?.(undefined)}
+                  onClick={() => activate(node())}
                 >
-                  <Show when={node().children.length}>
-                    <ctx.ui.Icon name={isOpen() ? "chevron-down" : "chevron-right"} />
-                  </Show>
-                </span>
-                <span class="sim-node-text">
-                  <span class="sim-node-label">{label(node())}</span>
-                  <Show
-                    when={
-                      node().identifier && node().identifier !== label(node()) && node().parent?.kind !== "instances"
-                    }
+                  <span
+                    aria-hidden="true"
+                    class="sim-node-toggle"
+                    onClick={(event) => {
+                      if (node().children.length) {
+                        event.stopPropagation()
+                        toggle(node())
+                      }
+                    }}
                   >
-                    <span class="sim-node-identifier">{node().identifier}</span>
+                    <Show when={node().children.length}>
+                      <ctx.ui.Icon name={isOpen() ? "chevron-down" : "chevron-right"} />
+                    </Show>
+                  </span>
+                  <span class="sim-node-text">
+                    <span class="sim-node-label">{label(node())}</span>
+                    <Show
+                      when={
+                        node().identifier && node().identifier !== label(node()) && node().parent?.kind !== "instances"
+                      }
+                    >
+                      <span class="sim-node-identifier">{node().identifier}</span>
+                    </Show>
+                    <Show when={node().occurrence}>
+                      <span class="sim-node-path">
+                        #{node().occurrence}
+                        <Show when={instanceSize(node())}>{(size) => " · " + size()}</Show>
+                      </span>
+                    </Show>
+                  </span>
+                  <Show when={node().role && node().role !== label(node())}>
+                    <span class="sim-node-role">{node().role}</span>
                   </Show>
-                  <Show when={node().occurrence}>
-                    <span class="sim-node-path">
-                      #{node().occurrence}
-                      <Show when={instanceSize(node())}>{(size) => " · " + size()}</Show>
-                    </span>
+                  <Show when={node().kind === "instances"}>
+                    <span class="sim-node-count">{node().children.length}</span>
                   </Show>
-                </span>
-                <Show when={node().role && node().role !== label(node())}>
-                  <span class="sim-node-role">{node().role}</span>
-                </Show>
-                <Show when={node().kind === "instances"}>
-                  <span class="sim-node-count">{node().children.length}</span>
-                </Show>
-                <Show when={count()}>
-                  <span>{count()}</span>
-                </Show>
-              </div>
-            )
-          }}
-        </For>
+                  <Show when={count()}>
+                    <span>{count()}</span>
+                  </Show>
+                </div>
+              )
+            }}
+          </For>
+        </div>
+        <Show when={differs() && !query().trim()}>
+          <Button class="sim-hierarchy-mode" size="small" variant="ghost" onClick={() => setShowAll(!full())}>
+            {full() ? ctx.t("simTreeFocused") : ctx.t("simTreeAll")}
+          </Button>
+        </Show>
       </div>
-      <Show when={differs() && !query().trim()}>
-        <Button class="sim-hierarchy-mode" size="small" variant="ghost" onClick={() => setShowAll(!full())}>
-          {full() ? ctx.t("simTreeFocused") : ctx.t("simTreeAll")}
-        </Button>
-      </Show>
     </div>
   )
 }

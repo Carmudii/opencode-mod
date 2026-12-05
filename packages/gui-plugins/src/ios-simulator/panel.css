@@ -79,7 +79,15 @@
   background: var(--v2-background-bg-base);
 }
 .sim-tree-pane {
+  display: flex;
+  flex-direction: column;
   border-inline-end: 1px solid var(--v2-border-border-muted);
+}
+.sim-tree-pane > :not(.sim-hierarchy) {
+  flex: none;
+}
+.sim-tree-pane > .sim-pane-heading {
+  position: static;
 }
 .sim-tree-resize {
   grid-area: 1 / 1 / 2 / 2;
@@ -478,6 +486,9 @@
     z-index: 4;
     inline-size: min(85%, 310px);
     box-shadow: var(--v2-elevation-raised);
+  }
+  .sim-workarea[data-side="hierarchy"] .sim-tree-pane {
+    display: flex;
   }
   .sim-tree-pane {
     inset-inline-start: 0;

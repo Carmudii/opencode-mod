@@ -25,7 +25,7 @@ function element(
   return { path, identifier, label, role, x, y, width, height }
 }
 
-async function openHierarchy(page: Page) {
+async function openHierarchy(page: Page, extraRows = 0) {
   const sessionID = "ses_hierarchyfixture"
   const prompts: string[] = []
   const { editor } = await openSession(page, {
@@ -45,6 +45,7 @@ async function openHierarchy(page: Page) {
     element([...content, 4, 0], "demo.action", "More", [2, 118, 26, 14], "Button"),
     element([...content, 4, 1], "demo.action", "More", [40, 118, 26, 14], "Button"),
     element([...content, 4, 2], "demo.link", "More", [2, 140, 26, 14], "Link"),
+    ...Array.from({ length: extraRows }, (_, i) => element([0, i + 1], "", "Row " + i, [0, i, 10, 1])),
     element(deepPath, "fixture.deep.element", "Nested indicator", [16, 2, 9, 4], "StaticText"),
   ]
   await page.route("**/ios-simulator/snapshot?*", (route) =>
@@ -345,6 +346,55 @@ for (const theme of ["light", "dark"] as const) {
     await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
     await expect(panel.getByRole("region", { name: "Properties", exact: true })).toBeHidden()
     await checkGutters("drawer")
+  })
+}
+
+for (const view of ["desktop", "drawer"] as const) {
+  test(`scrolled hierarchy rows stay outside the focused filter in the ${view}`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 1280, height: 850 })
+    const { panel, hierarchy, tree, filter } = await openHierarchy(page, view === "desktop" ? 260 : 60)
+    if (view === "drawer") {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.getByRole("tab", { name: "More...", exact: true }).click()
+      await page
+        .getByRole("dialog", { name: "More options" })
+        .getByRole("button", { name: /^iOS Simulator/ })
+        .click()
+      await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
+    }
+    const row = tree.getByRole("treeitem").first()
+    await expect(row).toBeVisible()
+    await filter.focus()
+    const start = (await row.boundingBox())!
+    const field = (await filter.boundingBox())!
+    await page.mouse.move(field.x + field.width / 2, start.y + 48)
+    await page.mouse.wheel(0, 180)
+    await expect.poll(async () => start.y - (await row.boundingBox())!.y).toBeGreaterThan(100)
+    await expect(filter).toBeFocused()
+    await hierarchy.screenshot({ path: info.outputPath("scrolled-filter.png") })
+    const hits = await filter.evaluate((input) => {
+      const box = input.getBoundingClientRect()
+      const pane = input.closest('[role="region"], section, aside')!.getBoundingClientRect()
+      const rows = new Set<string>()
+      for (let y = Math.ceil(box.top); y < box.bottom; y++) {
+        for (let x = Math.ceil(pane.left); x < pane.right; x++) {
+          const hit = document.elementFromPoint(x, y)?.closest('[role="treeitem"]')
+          if (hit) rows.add(hit.textContent ?? "")
+        }
+      }
+      return [...rows]
+    })
+    expect(hits).toEqual([])
+    if (view === "desktop") {
+      await row.focus()
+      await page.keyboard.press("End")
+      const last = tree.getByRole("treeitem", { name: /Nested indicator/ })
+      await expect(last).toBeFocused()
+      await expect(last).toBeInViewport({ ratio: 1 })
+      await page.keyboard.press("Home")
+      await expect(row).toBeFocused()
+      expect((await row.boundingBox())!.y).toBeGreaterThan(field.y + field.height)
+    }
   })
 }
 
