@@ -287,6 +287,10 @@ import type {
   ExperimentalIosSimulatorCapabilitiesOutput,
   ExperimentalIosSimulatorSystemInput,
   ExperimentalIosSimulatorSystemOutput,
+  ExperimentalIosSimulatorInspectionFrameInput,
+  ExperimentalIosSimulatorInspectionFrameOutput,
+  ExperimentalIosSimulatorInspectionFramesInput,
+  ExperimentalIosSimulatorInspectionFramesOutput,
   ExperimentalIosSimulatorViewSceneInput,
   ExperimentalIosSimulatorViewSceneOutput,
   ExperimentalIosSimulatorSourceMapInput,
@@ -1919,6 +1923,38 @@ const EndpointExperimentalIosSimulatorSystem =
       ),
     )
 
+const EndpointExperimentalIosSimulatorInspectionFrame =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorInspectionFrameInput) =>
+    preserveEffect<ExperimentalIosSimulatorInspectionFrameOutput>()(
+      raw["iosSimulator.inspectionFrame"]({
+        payload: {
+          udid: input["udid"],
+          bundleId: input["bundleId"],
+          after: input["after"],
+          fresh: input["fresh"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIosSimulatorInspectionFrames =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorInspectionFramesInput) =>
+    preserveStream<ExperimentalIosSimulatorInspectionFramesOutput>()(
+      Stream.unwrap(
+        raw["iosSimulator.inspectionFrames"]({
+          query: {
+            sessionID: input["sessionID"],
+            udid: input["udid"],
+            bundleId: input["bundleId"],
+            after: input["after"],
+          },
+        }).pipe(
+          Effect.mapError(mapClientError),
+          Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+        ),
+      ),
+    )
+
 const EndpointExperimentalIosSimulatorViewScene =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorViewSceneInput) =>
     preserveEffect<ExperimentalIosSimulatorViewSceneOutput>()(
@@ -2264,6 +2300,8 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     action: EndpointExperimentalIosSimulatorAction(raw),
     capabilities: EndpointExperimentalIosSimulatorCapabilities(raw),
     system: EndpointExperimentalIosSimulatorSystem(raw),
+    inspectionFrame: EndpointExperimentalIosSimulatorInspectionFrame(raw),
+    inspectionFrames: EndpointExperimentalIosSimulatorInspectionFrames(raw),
     viewScene: EndpointExperimentalIosSimulatorViewScene(raw),
     sourceMap: EndpointExperimentalIosSimulatorSourceMap(raw),
     sourceCandidates: EndpointExperimentalIosSimulatorSourceCandidates(raw),

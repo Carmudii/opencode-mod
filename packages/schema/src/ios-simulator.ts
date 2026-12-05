@@ -83,6 +83,13 @@ const nativeIdentity = {
   buildId: identityString,
 }
 const sceneTarget = { udid: Schema.NonEmptyString, bundleId }
+const inspectionCursor = Schema.NonEmptyString.check(Schema.isMaxLength(300))
+export interface InspectionFrameInput extends Schema.Schema.Type<typeof InspectionFrameInput> {}
+export const InspectionFrameInput = Schema.Struct({
+  ...sceneTarget,
+  after: optional(inspectionCursor),
+  fresh: optional(Schema.Boolean.annotate({ description: "Require a sample captured after this request begins." })),
+})
 export const ViewSceneInput = Schema.Struct({
   ...sceneTarget,
   includeTextures: optional(
@@ -139,6 +146,28 @@ const sceneIdentity = {
   buildId: identityString,
   capturedAt: Schema.NonEmptyString,
 }
+const pixelDimension = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 }))
+export interface InspectionFrame extends Schema.Schema.Type<typeof InspectionFrame> {}
+export const InspectionFrame = Schema.Struct({
+  ...sceneIdentity,
+  sequence: Schema.Int.check(Schema.isGreaterThan(0)),
+  screen: Screen,
+  pixelWidth: pixelDimension,
+  pixelHeight: pixelDimension,
+  image: Schema.String.check(Schema.isMaxLength(4 * 1024 * 1024), Schema.isPattern(/^data:image\/jpeg;base64,/)),
+  nodes: Schema.Array(
+    Schema.Struct({
+      ...layerFields,
+      clip: optional(Schema.Array(point).check(Schema.isMinLength(3), Schema.isMaxLength(64))),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+})
+export type InspectionFrameOutput = typeof InspectionFrameOutput.Type
+export const InspectionFrameOutput = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("frame"), cursor: inspectionCursor, ...InspectionFrame.fields }),
+  Schema.Struct({ kind: Schema.Literal("idle"), cursor: inspectionCursor }),
+  Schema.Struct({ kind: Schema.Literal("unavailable") }),
+])
 export const ViewSceneOutput = Schema.Struct({
   ...sceneIdentity,
   screen: Screen,
@@ -303,6 +332,7 @@ export const RuntimeExport = Schema.Struct({
       nonce: Schema.optionalKey(Schema.String),
       componentCapture: Schema.optionalKey(Schema.Boolean),
       viewHierarchy: Schema.optionalKey(Schema.Boolean),
+      inspectionFrame: optional(Schema.Boolean),
     }),
   ),
   schemaVersion: Schema.Literal(1),

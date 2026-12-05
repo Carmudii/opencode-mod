@@ -5364,6 +5364,103 @@ export type ExperimentalIosSimulatorSystemInput = {
 
 export type ExperimentalIosSimulatorSystemOutput = { text?: string; path?: string }
 
+export type ExperimentalIosSimulatorInspectionFrameInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly after?: string | undefined
+  readonly fresh?: boolean | undefined
+  readonly sessionID: string
+}
+
+export type ExperimentalIosSimulatorInspectionFrameOutput =
+  | {
+      kind: "frame"
+      cursor: string
+      bundleId: string
+      runtimeSessionId: string
+      buildId: string
+      capturedAt: string
+      sequence: number
+      screen: {
+        contentSizeCategory?: string
+        userInterfaceStyle?: "light" | "dark"
+        interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+        width: number
+        height: number
+      }
+      pixelWidth: number
+      pixelHeight: number
+      image: string
+      nodes: Array<{
+        instanceId: string
+        path: Array<number>
+        className: string
+        identifier?: string
+        parentId?: string
+        label?: string
+        effectivelyHidden?: boolean
+        windowLevel?: number
+        quad?: Array<{ x: number; y: number }>
+        bounds: { x: number; y: number; width: number; height: number }
+        siblingIndex: number
+        zPosition: number
+        hidden: boolean
+        alpha: number
+        clipsToBounds: boolean
+        clip?: Array<{ x: number; y: number }>
+      }>
+    }
+  | { kind: "idle"; cursor: string }
+  | { kind: "unavailable" }
+
+export type ExperimentalIosSimulatorInspectionFramesInput = {
+  readonly sessionID: string
+  readonly udid: string
+  readonly bundleId: string
+  readonly after?: string | undefined
+}
+
+export type ExperimentalIosSimulatorInspectionFramesOutput =
+  | {
+      kind: "frame"
+      cursor: string
+      bundleId: string
+      runtimeSessionId: string
+      buildId: string
+      capturedAt: string
+      sequence: number
+      screen: {
+        contentSizeCategory?: string
+        userInterfaceStyle?: "light" | "dark"
+        interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+        width: number
+        height: number
+      }
+      pixelWidth: number
+      pixelHeight: number
+      image: string
+      nodes: Array<{
+        instanceId: string
+        path: Array<number>
+        className: string
+        identifier?: string
+        parentId?: string
+        label?: string
+        effectivelyHidden?: boolean
+        windowLevel?: number
+        quad?: Array<{ x: number; y: number }>
+        bounds: { x: number; y: number; width: number; height: number }
+        siblingIndex: number
+        zPosition: number
+        hidden: boolean
+        alpha: number
+        clipsToBounds: boolean
+        clip?: Array<{ x: number; y: number }>
+      }>
+    }
+  | { kind: "idle"; cursor: string }
+  | { kind: "unavailable" }
+
 export type ExperimentalIosSimulatorViewSceneInput = {
   readonly udid: string
   readonly bundleId: string

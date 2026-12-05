@@ -7,11 +7,13 @@ struct RefreshStamp: Encodable {
     let nonce: UUID?
     let componentCapture: Bool
     let viewHierarchy: Bool
+    let inspectionFrame: Bool
 }
 
 /// Retain this handle while the app wants to serve local refresh requests.
 @MainActor public final class InspectorRefresh {
     private struct Request: Decodable { let version: Int; let sessionId, nonce: UUID }
+    private var frames: InspectorFrameProducer?
     private var preview: InspectorPreviewChannel?
     private let listener: DispatchSourceFileSystemObject
 
@@ -22,17 +24,20 @@ struct RefreshStamp: Encodable {
         var lastNonce: UUID?
         @MainActor func capture() throws {
             let stamp = RefreshStamp(sessionId: sessionId, nonce: lastNonce, componentCapture: enableComponentCapture,
-                                     viewHierarchy: enableViewHierarchy)
+                                     viewHierarchy: enableViewHierarchy, inspectionFrame: enableViewHierarchy)
             try OpenCodeInspector.capture(windows: windows(), refresh: stamp,
                                           previewEnabled: enablePreview && InspectorPreviewChannel.enabled)
         }
         let directory = try OpenCodeInspector.directory()
+        let frames = enableViewHierarchy ? InspectorFrameProducer(directory: directory, session: sessionId, windows: windows) : nil
+        self.frames = frames
         let requestURL = directory.appendingPathComponent("request.json")
         let fd = open(directory.path, O_EVTONLY)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         listener = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
         listener.setCancelHandler { close(fd) }
-        listener.setEventHandler {
+        listener.setEventHandler { [weak frames] in
+            frames?.renew()
             do {
                 let file = try FileHandle(forReadingFrom: requestURL)
                 defer { try? file.close() }
@@ -68,6 +73,7 @@ struct RefreshStamp: Encodable {
 
     public func stop() {
         listener.cancel()
+        frames?.stop()
         preview?.stop()
         preview = nil
     }

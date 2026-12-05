@@ -32,6 +32,7 @@ it.live(
       "frame?udid=any",
       "live-frame?udid=any",
       "live-hierarchy?udid=any",
+      "inspection-frames",
       "snapshot?udid=any",
       "capabilities?udid=any",
       "source-map",
@@ -45,11 +46,14 @@ it.live(
     )
     expect(conflict.status).toBe(400)
     expect(yield* Effect.promise(() => conflict.text())).toContain("Choose one live display mode")
+    expect((yield* request("inspection-frames?udid=any&bundleId=test.inspector", true)).status).toBe(400)
     for (const [path, body] of [
       ["action", { udid: "device", action: { type: "tap", x: -2, y: 4 } }],
       ["system", { udid: "device", command: { action: "location", latitude: 100, longitude: 0 } }],
       ["view-scene", { udid: "device" }],
       ["view-scene", { udid: "device", bundleId: "test.inspector", sessionID: "ses_test", includeTextures: "false" }],
+      ["inspection-frame", { udid: "device", bundleId: "test.inspector" }],
+      ["inspection-frame", { udid: "device", bundleId: "test.inspector", sessionID: "ses_test", after: "" }],
       ["pointer", { udid: "device", phase: "move" }],
     ] as const) {
       expect((yield* request(path, false, body)).status).toBe(401)
@@ -363,6 +367,10 @@ it.live(
         ],
       })
       const common = { sessionID: session.id, udid, bundleId }
+      await expect(client.experimental.iosSimulator.inspectionFrame(common)).rejects.toThrow(/permission denied/i)
+      await expect(
+        client.experimental.iosSimulator.inspectionFrames(common)[Symbol.asyncIterator]().next(),
+      ).rejects.toThrow(/permission denied/i)
       await expect(client.experimental.iosSimulator.viewScene(common)).rejects.toThrow(/permission denied/i)
       await expect(client.experimental.iosSimulator.viewScene({ ...common, includeTextures: false })).rejects.toThrow(
         /permission denied/i,
@@ -447,6 +455,52 @@ if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_VIEW_SC
       })
     }),
     60000,
+  )
+
+if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_PAIRED_FRAMES)
+  it.live(
+    "streams newer UIKit samples after a fresh authenticated frame",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      yield* Effect.promise(async () => {
+        const session = await defaultSession(client, fixtureDirectory)
+        const scope = { sessionID: session.id, udid: device, bundleId: fixtureBundle }
+        const api = client.experimental.iosSimulator
+        const signal = AbortSignal.timeout(10000)
+        const issued = Date.now()
+        let first = await api.inspectionFrame({ ...scope, fresh: true }, { signal })
+        while (first.kind === "unavailable") {
+          await Bun.sleep(50)
+          first = await api.inspectionFrame({ ...scope, fresh: true }, { signal })
+        }
+        if (first.kind !== "frame") throw new Error("A fresh request requires a new SDK sample")
+        expect(Date.parse(first.capturedAt)).toBeGreaterThanOrEqual(issued)
+        let sequence = first.sequence
+        let count = 0
+        for await (const sample of api.inspectionFrames({ ...scope, after: first.cursor }, { signal })) {
+          if (sample.kind === "idle") continue
+          if (sample.kind === "unavailable") break
+          expect(sample.bundleId).toBe(fixtureBundle)
+          expect(sample.runtimeSessionId).toBe(first.runtimeSessionId)
+          expect(sample.buildId).toBe(first.buildId)
+          expect(sample.sequence).toBeGreaterThan(sequence)
+          expect(sample.nodes.length).toBeGreaterThan(0)
+          const jpg = await new Bun.Image(Buffer.from(sample.image.split(",")[1], "base64")).metadata()
+          expect([jpg.width, jpg.height]).toEqual([sample.pixelWidth, sample.pixelHeight])
+          sequence = sample.sequence
+          if (++count === 6) break
+        }
+        expect(count).toBe(6)
+      })
+    }),
+    20000,
   )
 
 const liveDevice = process.env.OPENCODE_LIVE_AX_TEST_UDID

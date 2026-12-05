@@ -28,6 +28,14 @@ import { inspectTap, keyboardSwipe } from "./inspect-action"
 import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
+import {
+  prefetchInspection,
+  finishInspection,
+  type PairedInspection,
+  type InspectionHandoff,
+  type InspectionScope,
+} from "./inspection-prefetch"
+import { inspectionFrames, packetCapture } from "./inspection-frames"
 import { liveHierarchy } from "./live-hierarchy"
 import type { Picture } from "./live-frame"
 import type { LayoutState } from "./layout-overlay"
@@ -62,7 +70,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const inspect = () => mode() === "Inspect"
   const [view3D, setView3D] = createSignal(resume.view3D ?? false)
   const livePreference = () => ctx.stores.watchLive(props.session)
-  const watching = () => inspect() && !view3D() && livePreference().value?.enabled === true
+  const liveMode = () => inspect() && !view3D() && livePreference().value?.enabled === true
   const [requestedApp, requestApp] = createSignal<{ udid: string; value: string }>()
   const [editingApp, editApp] = createSignal<string>()
   const [layerRevision, recaptureLayers] = createSignal(resume.layerRevision ?? 0)
@@ -128,12 +136,51 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return stored.udid ? devices().find((item) => item.udid === stored.udid) : devices()[0]
   })
   const deviceId = createMemo(() => device()?.udid)
+  const [foreground, setForeground] = createSignal<{ udid: string; bundleId?: string }>()
+
+  function observeForeground(udid: string, tree: Pick<SceneCapture["shot"], "elements">) {
+    const measured = measuredForeground(tree)
+
+    if (udid !== deviceId() || !measured) return
+    setForeground((previous) =>
+      previous?.udid === udid && previous.bundleId === measured.bundleId
+        ? previous
+        : { udid, bundleId: measured.bundleId },
+    )
+  }
+
+  const [foregroundRevision, discoverForeground] = createSignal(0)
+  const [obsoleteCapture, invalidateCapture] = createSignal<SimulatorResume["capture"]>()
+
+  const sdkFrames = inspectionFrames(
+    () => {
+      const udid = deviceId()
+
+      if (!udid || view3D() || !visible() || !panel.visible()) return
+      const measured = foreground()
+      const bundleId = measured?.udid === udid ? measured.bundleId : ctx.stores.bundles(props.session).value?.[udid]
+
+      if (bundleId) return { api: api(), udid, session: props.session, bundleId }
+    },
+    () => {
+      // Dropping a paired foreground cannot revive hits from before that app, rotation or input.
+      discoverForeground((value) => value + 1)
+
+      if (!frozen()) changeScene((value) => value + 1)
+      resume.received = undefined
+    },
+  )
+
+  const packet = sdkFrames.latest
+  const watching = () => liveMode() && !packet() && !frozen()?.native
   const [scrollDrain, setScrollDrain] = createSignal<{ udid: string; promise: Promise<void> }>()
   const draining = createMemo(() => {
     const drain = scrollDrain()
     return inspect() && !!drain && drain.udid === deviceId()
   })
-  let displayedFrame: (() => DisplayFrame | undefined) | undefined
+
+  const [displayReader, setDisplayReader] = createSignal<() => DisplayFrame | undefined>()
+  const displayedFrame = () => displayReader()?.()
   const [handoff, setHandoff] = createSignal<{
     udid: string
     api: ReturnType<typeof api>
@@ -159,8 +206,72 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [swiping, setSwiping] = createSignal(false)
   const [scrollUpdate, updateScroll] = createSignal(0)
   const [scrollPending, setScrollPending] = createSignal(false)
+  let scrollPacket: ReturnType<typeof packet>
   const [awaitingScroll, setAwaitingScroll] = createSignal<number>()
   const [scrollPicture, setScrollPicture] = createSignal<string>()
+
+  const warm = prefetchInspection(
+    () => {
+      const udid = deviceId()
+      const displayed = !inspect() && !packet() && !scrollDrain() && visible() && panel.visible() && displayedFrame()
+
+      if (!udid || !displayed) return
+
+      return {
+        api: api(),
+        session: props.session,
+        udid,
+        scene: scene(),
+        revision: revision(),
+        displayed,
+        afterScroll: resume.scrolledDevice === udid,
+      }
+    },
+    (pair) => observeForeground(pair.udid, pair.capture.shot),
+  )
+
+  const [preview, setPreview] = createSignal<PairedInspection>()
+
+  const [inspectionRequest, requestInspection] = createSignal<
+    InspectionScope & InspectionHandoff & { afterScroll: boolean }
+  >()
+
+  createKeyed(
+    () => !visible() || !panel.visible(),
+    () => {
+      requestInspection(undefined)
+      setPreview(undefined)
+    },
+  )
+
+  createKeyed(
+    () => !!packet(),
+    () => {
+      invalidateCapture(resume.capture)
+      resume.received = undefined
+      requestInspection(undefined)
+      setPreview(undefined)
+    },
+  )
+
+  const switchPreview = () => {
+    const saved = preview()
+
+    if (
+      inspect() &&
+      !view3D() &&
+      !draining() &&
+      visible() &&
+      panel.visible() &&
+      saved &&
+      saved.session === props.session &&
+      saved.api === api() &&
+      saved.capture.udid === deviceId() &&
+      saved.capture.revision === revision() &&
+      saved.capture.scene === scene()
+    )
+      return saved
+  }
   let watchSeed: { capture: SceneCapture; index?: number; sessionID: string; scene: number } | undefined
   const live = liveHierarchy(
     () => {
@@ -182,6 +293,114 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       if (seed?.capture.udid === key.udid && seed.sessionID === key.sessionID && seed.scene === key.scene) return seed
     },
   )
+
+  createKeyed(
+    () => {
+      const request = inspectionRequest()
+
+      return request &&
+        inspect() &&
+        !view3D() &&
+        !draining() &&
+        visible() &&
+        panel.visible() &&
+        request.session === props.session &&
+        request.api === api() &&
+        request.udid === deviceId() &&
+        request.scene === scene() &&
+        request.revision === revision()
+        ? request
+        : undefined
+    },
+    (request) => {
+      const controller = new AbortController()
+      onCleanup(() => {
+        controller.abort()
+        request.flight?.controller.abort()
+      })
+      void finishInspection(request, request.flight, controller.signal, request.afterScroll)
+        .then((result) => {
+          if (controller.signal.aborted || !result) return
+          batch(() => {
+            setPreview(result)
+
+            if (watching()) live.offer(result.capture)
+          })
+        })
+        .catch(() => {
+          // The regular Capture or Live observation remains authoritative when pairing fails.
+        })
+    },
+  )
+  createKeyed(
+    () => live.tree(),
+    (tree) => {
+      if (tree.cursor) observeForeground(tree.udid, tree)
+    },
+  )
+
+  let identityProbe: { udid: string; session: typeof props.session; probe: number } | undefined
+  // A directly opened Interact panel may have neither a Capture nor a Watch tree.
+  // Probe identity once per scope/withdrawal, after input settles. Pixels always
+  // come from the verified SDK packet, never from this discovery read.
+  createKeyed(
+    () => {
+      const udid = deviceId()
+      const probe = foregroundRevision()
+
+      if (!udid || inspect() || view3D() || scrollDrain() || packet() || !visible() || !panel.visible()) return
+
+      if (!probe && foreground()?.udid === udid) return
+
+      return { api: api(), udid, session: props.session, probe }
+    },
+    (key) => {
+      const controller = new AbortController()
+
+      const timer = setTimeout(async () => {
+        if (
+          identityProbe?.session === key.session &&
+          identityProbe.udid === key.udid &&
+          identityProbe.probe === key.probe
+        )
+          return
+
+        try {
+          const tree = await key.api.liveHierarchy({ udid: key.udid }, { signal: controller.signal })
+
+          if (controller.signal.aborted) return
+
+          if (tree.kind === "hierarchy" && tree.udid === key.udid && measuredForeground(tree)) {
+            identityProbe = key
+            observeForeground(key.udid, tree)
+
+            return
+          }
+        } catch {
+          // The quick snapshot can still supply the app root on older devices.
+        }
+
+        if (controller.signal.aborted) return
+
+        try {
+          const shot = await capture(key.api, key.udid, controller.signal, "quick")
+
+          if (!controller.signal.aborted) observeForeground(key.udid, shot)
+        } catch {
+          // Discovery is optional. The normal AX inspector remains available.
+        } finally {
+          if (!controller.signal.aborted) identityProbe = key
+        }
+      }, 300)
+
+      onCleanup(() => {
+        clearTimeout(timer)
+        controller.abort()
+      })
+    },
+    { equals: (a, b) => a.api === b.api && a.udid === b.udid && a.session === b.session && a.probe === b.probe },
+  )
+
   const liveElement = createMemo(() => {
     const index = live.selected()
     return index === undefined ? undefined : live.tree()?.elements[index]
@@ -219,6 +438,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const liveScreen = createMemo<SceneCapture | undefined>(() => {
     const tree = live.tree()
 
+    if (!tree?.cursor && !live.unavailable()) {
+      const saved = switchPreview()
+      const shown = displayedFrame()
+
+      if (saved && shown?.image === saved.displayed.image && tree?.elements === saved.capture.shot.elements)
+        return saved.capture
+    }
     if (!aligned() || !tree) return
 
     return {
@@ -356,6 +582,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
 
   function pickLive(index: number) {
+    retainSidebar(undefined)
     live.select(index)
 
     if (side() === "hierarchy") closeSide()
@@ -472,6 +699,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         swiping() ||
         draining() ||
         !livePreference().value ||
+        packet() ||
         watching() ||
         !panel.visible() ||
         !visible() ||
@@ -537,8 +765,44 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const sameDevice = () => {
     // Each response replaces the whole capture, so track that replacement once for the hierarchy.
     const shot = unwrap(frame.latest) ?? resume.capture
-    return shot?.udid === deviceId() ? shot : undefined
+
+    return shot !== obsoleteCapture() && shot?.udid === deviceId() ? shot : undefined
   }
+
+  createKeyed(sameDevice, (base) => {
+    // A completed full tree is also useful negative discovery evidence.
+    // Existing AX-only sessions should not take a second quick shot just to look for a bundle.
+    if (base.detail === "full") identityProbe = { udid: base.udid, session: props.session, probe: foregroundRevision() }
+
+    observeForeground(base.udid, base.shot)
+  })
+
+  const sdkCapture = createMemo((previous: SceneCapture | undefined): SceneCapture | undefined => {
+    const next = packet()
+    const udid = deviceId()
+
+    if (!next || !udid || !inspect() || view3D()) return
+    const pinned = previous?.native?.scene
+
+    if (
+      !liveMode() &&
+      !scrollPending() &&
+      previous &&
+      previous.udid === udid &&
+      previous.scene === scene() &&
+      previous.revision === revision() &&
+      pinned &&
+      pinned.bundleId === next.bundleId &&
+      pinned.buildId === next.buildId &&
+      pinned.runtimeSessionId === next.runtimeSessionId &&
+      pinned.screen.width === next.screen.width &&
+      pinned.screen.height === next.screen.height &&
+      pinned.screen.interfaceOrientation === next.screen.interfaceOrientation
+    )
+      return previous
+
+    return packetCapture(next, udid, scene(), revision())
+  })
 
   const screenLayers = createLatest(
     () => {
@@ -547,6 +811,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       if (
         !inspect() ||
         view3D() ||
+        packet() ||
         watching() ||
         !panel.visible() ||
         !visible() ||
@@ -604,7 +869,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         ? paired.capture
         : undefined
 
-    const shot = frozen() ?? native ?? screen ?? base
+    const shot =
+      frozen() ?? native ?? sdkCapture() ?? screen ?? (base?.scene === scene() ? base : switchPreview()?.capture)
 
     return inspect() && !watching() && shot?.scene === scene() && shot.udid === device()?.udid ? shot : undefined
   })
@@ -626,6 +892,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (now?.native && now !== before?.capture) {
       const index = nativeIndex()
       const element = index === undefined ? undefined : now.shot.elements[index]
+
+      if (
+        before &&
+        element &&
+        (before.element.label !== element.label ||
+          before.element.identifier !== element.identifier ||
+          before.element.role !== element.role)
+      )
+        return
       return element && { capture: now, index, element }
     }
     if (!now || !before || now.udid !== before.capture.udid || now.scene !== before.capture.scene) return
@@ -807,7 +1082,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const actionTarget = createMemo(() => {
     if (!inspect() || view3D() || !visible() || !panel.visible() || frozen() || anchor() || liveReview() || draining())
       return
-    const source = watching() ? liveScreen() : !frame.loading && !frame.error && current()
+
+    const source = watching()
+      ? liveScreen()
+      : sdkCapture() || ((!frame.loading || current() === switchPreview()?.capture) && !frame.error && current())
     const index = watching() ? live.selected() : selectedIndex()
     if (!source || source.revision !== revision() || index === undefined || !source.shot.elements[index]) return
     return { source, index, watch: watching() }
@@ -819,6 +1097,33 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const second = b.source
     const old = first.shot.elements[a.index]
     const row = second.shot.elements[b.index]
+
+    if (first.presented && second.presented && first.native && second.native) {
+      const left = first.native.layers[a.index]
+      const right = second.native.layers[b.index]
+
+      return (
+        first.udid === second.udid &&
+        first.scene === second.scene &&
+        first.revision === second.revision &&
+        first.native.scene.runtimeSessionId === second.native.scene.runtimeSessionId &&
+        first.native.scene.buildId === second.native.scene.buildId &&
+        first.native.scene.bundleId === second.native.scene.bundleId &&
+        first.native.scene.screen.interfaceOrientation === second.native.scene.screen.interfaceOrientation &&
+        first.shot.width === second.shot.width &&
+        first.shot.height === second.shot.height &&
+        left.instanceId === right.instanceId &&
+        left.path.join("/") === right.path.join("/") &&
+        old.role === row.role &&
+        old.identifier === row.identifier &&
+        old.label === row.label &&
+        old.x === row.x &&
+        old.y === row.y &&
+        old.width === row.width &&
+        old.height === row.height &&
+        left.quad?.every((pt, i) => pt.x === right.quad?.[i]?.x && pt.y === right.quad[i].y) === true
+      )
+    }
     return (
       a.watch &&
       b.watch &&
@@ -922,7 +1227,19 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         element.identifier !== original.identifier
       )
         throw changed()
-      const action = inspectTap(next, match)
+      const pairedPoint = source.presented ? inspectTap(source, index) : undefined
+
+      if (
+        source.presented &&
+        (!pairedPoint ||
+          element.x !== original.x ||
+          element.y !== original.y ||
+          element.width !== original.width ||
+          element.height !== original.height)
+      )
+        throw changed()
+
+      const action = inspectTap(next, match, pairedPoint)
 
       if (!action) throw changed()
       if (valid()) await client.action({ udid: source.udid, action }, { signal })
@@ -936,6 +1253,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       if (reload) {
         const saved = inspectSidebar()
         batch(() => {
+          if (source.presented) sdkFrames.invalidate()
           clearSelection()
           changeScene((v) => v + 1)
           refresh((v) => v + 1)
@@ -967,7 +1285,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           session: props.session.id,
           scene: scene(),
           revision: revision(),
-          watch: watching(),
+          watch: liveMode(),
         }
       : undefined,
   )
@@ -1019,9 +1337,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     if (sendingAction() || swiping() || (event.repeat && performance.now() - lastStep < 400)) return
     // Once this viewport is calibrated, subsequent steps use its dimensions while AX catches up.
-    const source = scope.watch ? liveScreen() : current()
+    const source = sdkCapture() ?? (scope.watch ? liveScreen() : current())
 
-    if (!scrollSession && (!source || (!scope.watch && (frame.loading || frame.error)))) return
+    if (
+      !scrollSession &&
+      (!source ||
+        (!scope.watch &&
+          source !== sdkCapture() &&
+          ((frame.loading && source !== switchPreview()?.capture) || frame.error)))
+    )
+      return
 
     const viewport =
       scrollSession ??
@@ -1043,6 +1368,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (!action) return
     keyboardSurface?.focus({ preventScroll: true })
     scrollSession = viewport
+    scrollPacket = packet()
+    requestInspection(undefined)
     const signal = viewport.controller.signal
     lastStep = performance.now()
     resume.scrolledDevice = scope.udid
@@ -1060,6 +1387,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     } finally {
       if (keyboardScope() === scope && !signal.aborted) {
         batch(() => {
+          if (scrollPacket || packet()) sdkFrames.invalidate()
           setAwaitingScroll(scrollUpdate() + 1)
           updateScroll((n) => n + 1)
           setSwiping(false)
@@ -1097,6 +1425,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     try {
       while (!signal.aborted && keyboardScope() === scope) {
+        const nextFrameAt = performance.now() + 1000 / 30
         const next = await scope.api.liveFrame({ udid: scope.udid, after, visualOnly: true }, { signal })
 
         if (signal.aborted || !next.cursor) return
@@ -1115,7 +1444,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
         if (once) return
         after = next.cursor
-        await new Promise((resolve) => setTimeout(resolve, 32))
+        const remaining = nextFrameAt - performance.now()
+
+        if (remaining > 0 && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, remaining))
       }
     } catch {
       // The paired inspection screenshot replaces the last painted frame if streaming is unavailable.
@@ -1146,6 +1477,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       const expected = awaitingScroll()
 
       if (swiping() || !scrollPending() || expected === undefined) return false
+
+      const next = packet()
+
+      if (next && next !== scrollPacket && sdkCapture()) return true
 
       if (watching()) {
         const head = postScrollFrame.latest
@@ -1232,7 +1567,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   function toggleLive() {
     if (frozen()) return
-    const watch = !watching()
+    const watch = !liveMode()
     const tree = live.tree()
     const element = liveElement()
     const displayed = watch ? current() : undefined
@@ -1265,6 +1600,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
   function changeMode(value: Mode) {
     if (value === mode()) return
+    const transfer = value === "Inspect" && !packet() && !scrollDrain() ? warm() : undefined
+    const ready = transfer?.ready
     const udid = deviceId()
     const sidebarContext = value === "Interact" ? inspectSidebar() : scopedSidebar()
     const shot = !view3D() && current()?.shot
@@ -1280,6 +1617,24 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       if (value === "Inspect" && resume.scrolledDevice === deviceId()) changeScene((v) => v + 1)
       setHandoff(udid && pixels ? { udid, api: api(), scene: scene(), revision: revision(), frame: pixels } : undefined)
       retainSidebar(sidebarContext && { ...sidebarContext, scene: scene() })
+      const saved = ready && { ...ready, capture: { ...ready.capture, scene: scene() } }
+      setPreview(saved)
+      requestInspection(
+        value === "Inspect" && !packet() && !saved && udid && (resume.scrolledDevice !== udid || !scrollDrain())
+          ? {
+              ...transfer,
+              api: api(),
+              udid,
+              scene: scene(),
+              revision: revision(),
+              session: props.session,
+              afterScroll: resume.scrolledDevice === udid,
+            }
+          : undefined,
+      )
+
+      if (saved && livePreference().value?.enabled)
+        watchSeed = { capture: saved.capture, sessionID: props.session.id, scene: scene() }
       setMode(value)
     })
   }
@@ -1310,6 +1665,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const shot = current()
     const element = shot?.shot.elements[index]
     if (!shot || (!element && !shot.native?.layers[index])) return
+    retainSidebar(undefined)
     if (selectedIndex() !== index || (selection()?.capture ?? metadataRow()?.capture) !== shot) {
       setAnchor(undefined)
       setAttached(false)
@@ -1495,13 +1851,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             <Button
               size="small"
               variant="ghost"
-              aria-pressed={watching()}
+              aria-pressed={liveMode()}
               disabled={!!frozen() || draining()}
-              aria-label={ctx.t(watching() ? "captureToInspect" : "watchLive")}
-              title={ctx.t(watching() ? "captureToInspect" : "watchLive")}
+              aria-label={ctx.t(liveMode() ? "captureToInspect" : "watchLive")}
+              title={ctx.t(liveMode() ? "captureToInspect" : "watchLive")}
               onClick={toggleLive}
             >
-              {ctx.t(watching() ? "takeCapture" : "liveDisplay")}
+              {ctx.t(liveMode() ? "takeCapture" : "liveDisplay")}
             </Button>
             <Button
               size="small"
@@ -1821,22 +2177,29 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 fallback={
                   <Controls
                     udid={udid}
+                    paired={inspect() ? undefined : packet()}
                     api={api()}
                     revision={revision()}
                     interactive={!inspect() || draining()}
                     draining={draining()}
                     handoff={handoffFrame()}
                     onHandoffReady={() => setHandoff(undefined)}
-                    onDisplayed={(read) => (displayedFrame = read)}
+                    onDisplayed={(read) => setDisplayReader(() => read)}
                     watching={watching()}
                     drawing={drawing()}
                     tools={watching() ? liveTools() : undefined}
-                    onScroll={(drained) => {
+                    onScroll={() => {
                       resume.scrolledDevice = udid
+                    }}
+                    onInputQueue={(drained) => {
                       if (scrollDrain()?.promise === drained) return
+                      sdkFrames.invalidate()
                       setScrollDrain({ udid, promise: drained })
                       void drained.then(() => {
-                        if (scrollDrain()?.promise === drained) setScrollDrain(undefined)
+                        if (scrollDrain()?.promise === drained) {
+                          sdkFrames.invalidate()
+                          setScrollDrain(undefined)
+                        }
                       })
                     }}
                     onObserved={(read) => setObserved(() => read)}
@@ -1845,6 +2208,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         {(screen) => (
                           <InspectorOverlay
                             capture={screen()}
+                            pairedImage={screen() === switchPreview()?.capture ? screen().shot.image : undefined}
                             selected={live.selected()}
                             hover={hover()}
                             drawing={drawing()}
@@ -1896,8 +2260,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     fallback={
                       <InspectorCanvas
                         capture={f()}
-                        scrollPicture={scrollPicture()}
-                        scrollPending={scrollPending()}
+                        scrollPicture={sdkCapture() ? undefined : scrollPicture()}
+                        scrollPending={scrollPending() && (!sdkCapture() || swiping() || packet() === scrollPacket)}
                         layout={layout()}
                         selected={selection()?.index}
                         hover={hover()}

@@ -39,6 +39,7 @@ function sameHit(a: Target, b: Target) {
 
 export type InspectorOverlayProps = {
   capture: SceneCapture
+  pairedImage?: string
   selected?: number
   hover?: number
   layout?: LayoutState
@@ -253,7 +254,17 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
   })
 
   return (
-    <div class="sim-inspection-overlay" ref={screen} tabindex={-1} dir="ltr">
+    <div
+      class="sim-inspection-overlay"
+      style={
+        props.pairedImage
+          ? { "background-image": `url("${props.pairedImage}")`, "background-size": "100% 100%" }
+          : undefined
+      }
+      ref={screen}
+      tabindex={-1}
+      dir="ltr"
+    >
       <For each={hits().ordered}>
         {({ element, index, clip }) => {
           const style = { ...bounds(element), "clip-path": clip }
@@ -329,7 +340,19 @@ export default function InspectorCanvas(
       tools={tools()}
     >
       <div class="sim-screen" tabindex={-1} dir="ltr">
-        <img src={props.scrollPicture ?? shot().image} draggable={false} alt={ctx.t("screenshot")} />
+        <Show
+          when={!props.scrollPicture && props.capture.presented}
+          keyed
+          fallback={<img src={props.scrollPicture ?? shot().image} draggable={false} alt={ctx.t("screenshot")} />}
+        >
+          {(image) => {
+            image.draggable = false
+            image.className = ""
+            image.alt = ctx.t("screenshot")
+
+            return image
+          }}
+        </Show>
         <Show when={!props.scrollPending}>
           <InspectorOverlay {...props} onTools={(value) => setTools(() => value)} />
         </Show>

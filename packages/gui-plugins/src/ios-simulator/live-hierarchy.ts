@@ -142,6 +142,19 @@ export function liveHierarchy(
         ? snapshot
         : undefined
     },
+    offer(capture: Capture) {
+      const key = device()
+
+      if (!key || key.udid !== capture.udid || key.scene !== capture.scene || tree()?.cursor) return
+      replace({
+        udid: capture.udid,
+        capturedAt: capture.at,
+        width: capture.shot.width,
+        height: capture.shot.height,
+        elements: capture.shot.elements,
+        hierarchyKind: capture.shot.hierarchyKind ?? "accessibility",
+      })
+    },
     selected,
     select,
     unavailable,

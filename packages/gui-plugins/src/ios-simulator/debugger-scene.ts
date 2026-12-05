@@ -9,7 +9,11 @@ type Scene = Awaited<ReturnType<ServerRef["client"]["experimental"]["iosSimulato
 
 type Layer = Scene["nodes"][number]
 
-export type SceneCapture = Capture & { native?: { scene: Scene; layers: Layer[]; navigator: HierarchyElement[] } }
+export type SceneCapture = Capture & {
+  presentationClips?: ReadonlyMap<string, readonly Point[]>
+  presented?: HTMLImageElement
+  native?: { scene: Scene; layers: Layer[]; navigator: HierarchyElement[] }
+}
 
 export function captureLayers(
   scene: Scene,
@@ -214,8 +218,11 @@ export function screenTargets(capture: SceneCapture) {
 
     const inherited = parent === undefined ? undefined : clips.get(parent)
     const quad = corners(row)
-    const polygon = inherited && quad ? intersect(quad, inherited) : quad
-    const clip = capture.native?.layers[row.index].clipsToBounds && polygon ? polygon : inherited
+    const bounds = inherited && quad ? intersect(quad, inherited) : quad
+    const node = capture.native?.layers[row.index]
+    const own = node && capture.presentationClips?.get(node.instanceId)
+    const polygon = own && bounds ? intersect(bounds, own) : bounds
+    const clip = (own || node?.clipsToBounds) && polygon ? polygon : inherited
 
     if (clip) clips.set(row.index, clip)
 

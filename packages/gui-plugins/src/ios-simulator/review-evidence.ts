@@ -94,7 +94,7 @@ const applicationRole = /^(?:AX|XCUIElementType)?Application$/
 
 const validBundleId = Schema.is(IosSimulator.ViewSceneInput.fields.bundleId)
 
-export function measuredForeground(shot: Snapshot) {
+export function measuredForeground(shot: Pick<Snapshot, "elements">) {
   const root = shot.elements[0]
 
   if (root?.path?.length !== 0 || !applicationRole.test(root.role)) return

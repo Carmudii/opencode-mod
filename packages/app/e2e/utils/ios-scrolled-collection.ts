@@ -181,7 +181,28 @@ export async function scrollingCollection(page: Page) {
   }
 }
 
-export async function holdInteractFrames(page: Page, image: string, onRequest: () => void, release: Promise<void>) {
+export async function holdInteractFrames(page: Page, portrait: string) {
+  const landscape = await page.evaluate(async (src) => {
+    const image = new Image()
+    image.src = src
+    await image.decode()
+    const canvas = document.createElement("canvas")
+    canvas.width = image.height
+    canvas.height = image.width
+    const ctx = canvas.getContext("2d")!
+    ctx.translate(canvas.width, 0)
+    ctx.rotate(Math.PI / 2)
+    ctx.drawImage(image, 0, 0)
+
+    return canvas.toDataURL("image/jpeg")
+  }, portrait)
+
+  const requested = Promise.withResolvers<void>()
+  const motion = Promise.withResolvers<void>()
+  const previous = Promise.withResolvers<void>()
+  const current = Promise.withResolvers<void>()
+  const captured = Date.now()
+  let measurements = 0
   await page.route("**/ios-simulator/capabilities?*", (route) =>
     route.fulfill({ json: { capabilities: { frame: true } } }),
   )
@@ -191,23 +212,43 @@ export async function holdInteractFrames(page: Page, image: string, onRequest: (
     return route.fulfill({ json: { status: "accepted", ok: true } })
   })
   await page.route("**/ios-simulator/live-frame?*", async (route) => {
-    onRequest()
-    await release
-    return route.fulfill({ json: { kind: "idle", cursor: "carousel" } })
-  })
-  await page.route("**/ios-simulator/frame?*", async (route) => {
-    onRequest()
-    await release
+    await motion.promise
+    const cursor = "carousel"
+
+    if (new URL(route.request().url()).searchParams.get("after") === cursor) {
+      await current.promise
+
+      return route.fulfill({ json: { kind: "idle", cursor } })
+    }
+
     return route.fulfill({
       json: {
-        image,
-        pixelWidth: screen.width,
-        pixelHeight: screen.height,
-        logicalWidth: screen.width,
-        logicalHeight: screen.height,
-        capturedAt: new Date().toISOString(),
+        kind: "frame",
+        cursor,
+        image: landscape,
+        pixelWidth: screen.height,
+        pixelHeight: screen.width,
+        capturedAt: new Date(captured + 1).toISOString(),
       },
     })
   })
-  return inputs
+  await page.route("**/ios-simulator/frame?*", async (route) => {
+    const stale = ++measurements === 1
+    requested.resolve()
+    await (stale ? previous.promise : current.promise)
+    const width = stale ? screen.width : screen.height
+    const height = stale ? screen.height : screen.width
+    return route.fulfill({
+      json: {
+        image: stale ? portrait : landscape,
+        pixelWidth: width,
+        pixelHeight: height,
+        logicalWidth: width,
+        logicalHeight: height,
+        capturedAt: new Date(captured + (stale ? 0 : 2)).toISOString(),
+      },
+    })
+  })
+
+  return { inputs, landscape, motion, previous, current, requested, measurements: () => measurements }
 }

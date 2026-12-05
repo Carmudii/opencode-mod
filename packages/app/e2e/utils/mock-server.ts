@@ -387,6 +387,14 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
       return route.fulfill({ status: 500, headers: corsHeaders, json: { name: "InvalidDirectory" } })
     }
 
+    if (route.request().method() === "POST" && url.pathname === "/api/experimental/ios-simulator/inspection-frame") {
+      return route.fulfill({ headers: corsHeaders, json: { kind: "unavailable" } })
+    }
+
+    if (route.request().method() === "GET" && url.pathname === "/api/experimental/ios-simulator/inspection-frames") {
+      return route.fulfill({ status: 404, headers: corsHeaders, json: { message: "Inspection stream unavailable" } })
+    }
+
     const body = route.request().postDataBuffer()
 
     const response = await transport.handler(

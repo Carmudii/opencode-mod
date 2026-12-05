@@ -3312,6 +3312,107 @@ export type ExperimentalIosSimulatorSystemOperation<E = never> = (
   input: ExperimentalIosSimulatorSystemInput,
 ) => Effect.Effect<ExperimentalIosSimulatorSystemOutput, E>
 
+export type ExperimentalIosSimulatorInspectionFrameInput = {
+  readonly udid: string
+  readonly bundleId: string
+  readonly after?: string | undefined
+  readonly fresh?: boolean | undefined
+  readonly sessionID: Session.ID
+}
+export type ExperimentalIosSimulatorInspectionFrameOutput =
+  | {
+      readonly kind: "frame"
+      readonly cursor: string
+      readonly bundleId: string
+      readonly runtimeSessionId: string
+      readonly buildId: string
+      readonly capturedAt: string
+      readonly sequence: number
+      readonly screen: {
+        readonly contentSizeCategory?: string
+        readonly userInterfaceStyle?: "light" | "dark"
+        readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+        readonly width: number
+        readonly height: number
+      }
+      readonly pixelWidth: number
+      readonly pixelHeight: number
+      readonly image: string
+      readonly nodes: ReadonlyArray<{
+        readonly instanceId: string
+        readonly path: ReadonlyArray<number>
+        readonly className: string
+        readonly identifier?: string
+        readonly parentId?: string
+        readonly label?: string
+        readonly effectivelyHidden?: boolean
+        readonly windowLevel?: number
+        readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+        readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        readonly siblingIndex: number
+        readonly zPosition: number
+        readonly hidden: boolean
+        readonly alpha: number
+        readonly clipsToBounds: boolean
+        readonly clip?: ReadonlyArray<{ readonly x: number; readonly y: number }> | undefined
+      }>
+    }
+  | { readonly kind: "idle"; readonly cursor: string }
+  | { readonly kind: "unavailable" }
+export type ExperimentalIosSimulatorInspectionFrameOperation<E = never> = (
+  input: ExperimentalIosSimulatorInspectionFrameInput,
+) => Effect.Effect<ExperimentalIosSimulatorInspectionFrameOutput, E>
+
+export type ExperimentalIosSimulatorInspectionFramesInput = {
+  readonly sessionID: Session.ID
+  readonly udid: string
+  readonly bundleId: string
+  readonly after?: string | undefined
+}
+export type ExperimentalIosSimulatorInspectionFramesOutput =
+  | {
+      readonly kind: "frame"
+      readonly cursor: string
+      readonly bundleId: string
+      readonly runtimeSessionId: string
+      readonly buildId: string
+      readonly capturedAt: string
+      readonly sequence: number
+      readonly screen: {
+        readonly contentSizeCategory?: string
+        readonly userInterfaceStyle?: "light" | "dark"
+        readonly interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
+        readonly width: number
+        readonly height: number
+      }
+      readonly pixelWidth: number
+      readonly pixelHeight: number
+      readonly image: string
+      readonly nodes: ReadonlyArray<{
+        readonly instanceId: string
+        readonly path: ReadonlyArray<number>
+        readonly className: string
+        readonly identifier?: string
+        readonly parentId?: string
+        readonly label?: string
+        readonly effectivelyHidden?: boolean
+        readonly windowLevel?: number
+        readonly quad?: ReadonlyArray<{ readonly x: number; readonly y: number }>
+        readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+        readonly siblingIndex: number
+        readonly zPosition: number
+        readonly hidden: boolean
+        readonly alpha: number
+        readonly clipsToBounds: boolean
+        readonly clip?: ReadonlyArray<{ readonly x: number; readonly y: number }> | undefined
+      }>
+    }
+  | { readonly kind: "idle"; readonly cursor: string }
+  | { readonly kind: "unavailable" }
+export type ExperimentalIosSimulatorInspectionFramesOperation<E = never> = (
+  input: ExperimentalIosSimulatorInspectionFramesInput,
+) => Stream.Stream<ExperimentalIosSimulatorInspectionFramesOutput, E>
+
 export type ExperimentalIosSimulatorViewSceneInput = {
   readonly udid: string
   readonly bundleId: string
@@ -3836,6 +3937,8 @@ export interface ExperimentalApi<E = never> {
     readonly action: ExperimentalIosSimulatorActionOperation<E>
     readonly capabilities: ExperimentalIosSimulatorCapabilitiesOperation<E>
     readonly system: ExperimentalIosSimulatorSystemOperation<E>
+    readonly inspectionFrame: ExperimentalIosSimulatorInspectionFrameOperation<E>
+    readonly inspectionFrames: ExperimentalIosSimulatorInspectionFramesOperation<E>
     readonly viewScene: ExperimentalIosSimulatorViewSceneOperation<E>
     readonly sourceMap: ExperimentalIosSimulatorSourceMapOperation<E>
     readonly sourceCandidates: ExperimentalIosSimulatorSourceCandidatesOperation<E>

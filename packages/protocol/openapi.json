@@ -15581,6 +15581,796 @@
         }
       }
     },
+    "/api/experimental/ios-simulator/inspection-frame": {
+      "post": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.iosSimulator.inspectionFrame",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["frame"]
+                        },
+                        "cursor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "bundleId": {
+                          "type": "string",
+                          "maxLength": 255
+                        },
+                        "runtimeSessionId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "buildId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "capturedAt": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "sequence": {
+                          "type": "integer",
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": 0
+                        },
+                        "screen": {
+                          "type": "object",
+                          "properties": {
+                            "contentSizeCategory": {
+                              "type": "string"
+                            },
+                            "userInterfaceStyle": {
+                              "type": "string",
+                              "enum": ["light", "dark"]
+                            },
+                            "interfaceOrientation": {
+                              "type": "string",
+                              "enum": ["portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRight"]
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          },
+                          "required": ["width", "height"],
+                          "additionalProperties": false
+                        },
+                        "pixelWidth": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 4096
+                        },
+                        "pixelHeight": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 4096
+                        },
+                        "image": {
+                          "type": "string",
+                          "maxLength": 4194304
+                        },
+                        "nodes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "instanceId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 65535
+                                },
+                                "minItems": 1,
+                                "maxItems": 4096
+                              },
+                              "className": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 16384
+                              },
+                              "identifier": {
+                                "type": "string",
+                                "maxLength": 1024
+                              },
+                              "parentId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "label": {
+                                "type": "string",
+                                "maxLength": 1024
+                              },
+                              "effectivelyHidden": {
+                                "type": "boolean"
+                              },
+                              "windowLevel": {
+                                "type": "number"
+                              },
+                              "quad": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "x": {
+                                      "type": "number"
+                                    },
+                                    "y": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": ["x", "y"],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 4,
+                                "maxItems": 4
+                              },
+                              "bounds": {
+                                "type": "object",
+                                "properties": {
+                                  "x": {
+                                    "type": "number"
+                                  },
+                                  "y": {
+                                    "type": "number"
+                                  },
+                                  "width": {
+                                    "type": "number"
+                                  },
+                                  "height": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": ["x", "y", "width", "height"],
+                                "additionalProperties": false
+                              },
+                              "siblingIndex": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "zPosition": {
+                                "type": "number"
+                              },
+                              "hidden": {
+                                "type": "boolean"
+                              },
+                              "alpha": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                              },
+                              "clipsToBounds": {
+                                "type": "boolean"
+                              },
+                              "clip": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "x": {
+                                      "type": "number"
+                                    },
+                                    "y": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": ["x", "y"],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 3,
+                                "maxItems": 64
+                              }
+                            },
+                            "required": [
+                              "instanceId",
+                              "path",
+                              "className",
+                              "bounds",
+                              "siblingIndex",
+                              "zPosition",
+                              "hidden",
+                              "alpha",
+                              "clipsToBounds"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 1,
+                          "maxItems": 2048
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "cursor",
+                        "bundleId",
+                        "runtimeSessionId",
+                        "buildId",
+                        "capturedAt",
+                        "sequence",
+                        "screen",
+                        "pixelWidth",
+                        "pixelHeight",
+                        "image",
+                        "nodes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["idle"]
+                        },
+                        "cursor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        }
+                      },
+                      "required": ["kind", "cursor"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["unavailable"]
+                        }
+                      },
+                      "required": ["kind"],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Pass the last cursor to wait for a newer sample. An unavailable result invalidates the previous sample. Coordinates are in screen points.",
+        "summary": "Observe a Debug Inspector image and its UIKit geometry from the same display sample",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "udid": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "bundleId": {
+                    "type": "string",
+                    "maxLength": 255
+                  },
+                  "after": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "fresh": {
+                    "type": "boolean",
+                    "description": "Require a sample captured after this request begins."
+                  },
+                  "sessionID": {
+                    "$ref": "#/components/schemas/Session.ID"
+                  }
+                },
+                "required": ["udid", "bundleId", "sessionID"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/ios-simulator/inspection-frames": {
+      "get": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.iosSimulator.inspectionFrames",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "udid",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true
+          },
+          {
+            "name": "bundleId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "required": true
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": ["frame"]
+                              },
+                              "cursor": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "bundleId": {
+                                "type": "string",
+                                "maxLength": 255
+                              },
+                              "runtimeSessionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "buildId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "capturedAt": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "sequence": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
+                              "screen": {
+                                "type": "object",
+                                "properties": {
+                                  "contentSizeCategory": {
+                                    "type": "string"
+                                  },
+                                  "userInterfaceStyle": {
+                                    "type": "string",
+                                    "enum": ["light", "dark"]
+                                  },
+                                  "interfaceOrientation": {
+                                    "type": "string",
+                                    "enum": ["portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRight"]
+                                  },
+                                  "width": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0
+                                  },
+                                  "height": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0
+                                  }
+                                },
+                                "required": ["width", "height"],
+                                "additionalProperties": false
+                              },
+                              "pixelWidth": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 4096
+                              },
+                              "pixelHeight": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 4096
+                              },
+                              "image": {
+                                "type": "string",
+                                "maxLength": 4194304
+                              },
+                              "nodes": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "instanceId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    },
+                                    "path": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 65535
+                                      },
+                                      "minItems": 1,
+                                      "maxItems": 4096
+                                    },
+                                    "className": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 16384
+                                    },
+                                    "identifier": {
+                                      "type": "string",
+                                      "maxLength": 1024
+                                    },
+                                    "parentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    },
+                                    "label": {
+                                      "type": "string",
+                                      "maxLength": 1024
+                                    },
+                                    "effectivelyHidden": {
+                                      "type": "boolean"
+                                    },
+                                    "windowLevel": {
+                                      "type": "number"
+                                    },
+                                    "quad": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "x": {
+                                            "type": "number"
+                                          },
+                                          "y": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": ["x", "y"],
+                                        "additionalProperties": false
+                                      },
+                                      "minItems": 4,
+                                      "maxItems": 4
+                                    },
+                                    "bounds": {
+                                      "type": "object",
+                                      "properties": {
+                                        "x": {
+                                          "type": "number"
+                                        },
+                                        "y": {
+                                          "type": "number"
+                                        },
+                                        "width": {
+                                          "type": "number"
+                                        },
+                                        "height": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["x", "y", "width", "height"],
+                                      "additionalProperties": false
+                                    },
+                                    "siblingIndex": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "zPosition": {
+                                      "type": "number"
+                                    },
+                                    "hidden": {
+                                      "type": "boolean"
+                                    },
+                                    "alpha": {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 1
+                                    },
+                                    "clipsToBounds": {
+                                      "type": "boolean"
+                                    },
+                                    "clip": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "x": {
+                                            "type": "number"
+                                          },
+                                          "y": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": ["x", "y"],
+                                        "additionalProperties": false
+                                      },
+                                      "minItems": 3,
+                                      "maxItems": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "instanceId",
+                                    "path",
+                                    "className",
+                                    "bounds",
+                                    "siblingIndex",
+                                    "zPosition",
+                                    "hidden",
+                                    "alpha",
+                                    "clipsToBounds"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 1,
+                                "maxItems": 2048
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "cursor",
+                              "bundleId",
+                              "runtimeSessionId",
+                              "buildId",
+                              "capturedAt",
+                              "sequence",
+                              "screen",
+                              "pixelWidth",
+                              "pixelHeight",
+                              "image",
+                              "nodes"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": ["idle"]
+                              },
+                              "cursor": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              }
+                            },
+                            "required": ["kind", "cursor"],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": ["unavailable"]
+                              }
+                            },
+                            "required": ["kind"],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": ["event", "data"],
+                  "additionalProperties": false
+                },
+                "x-effect-stream": {
+                  "encoding": "sse",
+                  "causeSchema": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Fail"]
+                            },
+                            "error": {
+                              "not": {}
+                            }
+                          },
+                          "required": ["_tag", "error"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Die"]
+                            },
+                            "defect": {}
+                          },
+                          "required": ["_tag", "defect"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Interrupt"]
+                            },
+                            "fiberId": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": ["_tag", "fiberId"],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "errorSchema": {
+                    "not": {}
+                  },
+                  "failureEvent": "effect/http-api/stream/failure"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Continue from the last presented cursor. Each frame contains its own image and geometry. The stream ends when inspection becomes unavailable.",
+        "summary": "Stream paired Debug Inspector frames as the app moves"
+      }
+    },
     "/api/experimental/ios-simulator/view-scene": {
       "post": {
         "tags": ["persistentPty"],

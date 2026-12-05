@@ -1,4 +1,5 @@
 import { simulatorLiveHierarchy } from "@opencode/core/ios-simulator-live-hierarchy"
+import { simulatorInspectionFrame } from "@opencode/core/ios-simulator-inspection-frame"
 import { Instance } from "@opencode/core/instance/service"
 import { lookupSourceCandidates } from "@opencode/core/ios-source-candidate-lookup"
 import { nativePointerAvailable } from "@opencode/core/ios-simulator-native-pointer"
@@ -19,7 +20,8 @@ import type { IosSimulator } from "@opencode/schema/ios-simulator"
 import { missingSession } from "./session-error"
 import { Simulator } from "@opencode/core/ios-simulator"
 import { InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
-import { Effect } from "effect"
+import { Effect, Option, Stream } from "effect"
+import { HttpServerResponse } from "effect/http"
 
 const unavailable = (error: { message: string }) =>
   new ServiceUnavailableError({ message: error.message, service: "iOS simulator" })
@@ -93,7 +95,44 @@ export const makeSourceMap = Effect.gen(function* () {
     )
     return session.location.directory
   })
+  type FrameRequest = IosSimulator.InspectionFrameInput & { sessionID: Session.ID }
+  const inspectionFrame = Effect.fn(function* ({ sessionID, ...input }: FrameRequest) {
+    const directory = yield* authorizedDirectory(
+      sessionID,
+      viewScenePermission({ udid: input.udid, bundleId: input.bundleId }),
+    )
+    return yield* simulatorInspectionFrame(directory, input).pipe(Effect.mapError(failed))
+  })
   return {
+    inspectionFrame,
+    inspectionFrames: Effect.fn(function* (input: FrameRequest) {
+      const first = yield* inspectionFrame(input)
+      const more =
+        first.kind === "unavailable"
+          ? Stream.empty
+          : Stream.paginate(first.cursor, (after) =>
+              inspectionFrame({ ...input, after }).pipe(
+                Effect.map(
+                  (sample) =>
+                    [
+                      [sample],
+                      sample.kind === "unavailable" ? Option.none<string>() : Option.some(sample.cursor),
+                    ] as const,
+                ),
+              ),
+            )
+      return HttpServerResponse.stream(
+        Stream.make(first).pipe(
+          Stream.concat(more),
+          Stream.map((sample) => `data: ${JSON.stringify(sample)}\n\n`),
+          Stream.encodeText,
+        ),
+        {
+          contentType: "text/event-stream",
+          headers: { "Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no" },
+        },
+      )
+    }),
     scene: Effect.fn(function* ({
       sessionID,
       ...input

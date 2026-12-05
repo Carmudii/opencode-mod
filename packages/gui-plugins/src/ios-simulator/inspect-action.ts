@@ -37,7 +37,7 @@ function contains(polygon: readonly Point[], point: Point) {
   )
 }
 
-export function inspectTap(capture: SceneCapture, index: number) {
+export function inspectTap(capture: SceneCapture, index: number, requested?: Point) {
   const { shot } = capture
   const element = shot.elements[index]
   if (!element || element.attributes?.enabled === "false" || element.attributes?.visible === "false") return
@@ -77,7 +77,8 @@ export function inspectTap(capture: SceneCapture, index: number) {
     p.y < shot.height &&
     contains(polygon, p) &&
     !covered.some((shape) => contains(shape, p))
-  const middle = point(center.x, center.y)
+
+  const middle = requested ?? point(center.x, center.y)
 
   return visible(middle) ? { type: "tap" as const, ...middle } : undefined
 }

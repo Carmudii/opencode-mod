@@ -524,13 +524,15 @@ async function freshExport(
   }
 }
 const pendingRefresh = new Set<string>()
-async function appContainer(udid: string, bundleId: string, kind: "app" | "data", signal: AbortSignal) {
+export async function appContainer(udid: string, bundleId: string, kind: "app" | "data", signal: AbortSignal) {
   const { stdout } = await run("/usr/bin/xcrun", ["simctl", "get_app_container", udid, bundleId, kind], {
     signal,
     env: simulatorToolEnvironment(),
     timeout: 20000,
   })
-  return realpath(stdout.trim())
+  const path = stdout.trim()
+  if (!isAbsolute(path) || resolve(path) === sep) throw new Error("Invalid simulator app container")
+  return realpath(path)
 }
 
 const sceneDiscovery = Schema.Struct({
@@ -539,7 +541,7 @@ const sceneDiscovery = Schema.Struct({
   refresh: IosSimulator.RuntimeExport.fields.refresh,
 })
 
-async function readSceneDiscovery(container: string) {
+export async function readSceneDiscovery(container: string) {
   const path = join(container, "Library/Caches/OpenCodeInspector/view-scene-info.json")
   const bytes = await scopedBytes(container, path, 8192).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error
@@ -751,21 +753,34 @@ export const viewScene = Effect.fn(function* (
       new SimulatorError({ message: cause instanceof Error ? cause.message : "Unable to capture native view scene" }),
   })
 })
-export function decodeViewScene(raw: unknown) {
-  const scene = Option.getOrUndefined(Schema.decodeUnknownOption(IosSimulator.ViewSceneOutput)(raw))
-  if (!scene) throw new Error("Invalid or oversized native view scene")
-  if (scene.omittedSubtrees !== undefined && scene.truncated !== scene.omittedSubtrees > 0)
-    throw new Error("Invalid native layer truncation count")
+type NativeLayerIdentity = Pick<
+  (typeof IosSimulator.ViewSceneOutput.Type)["nodes"][number],
+  "path" | "instanceId" | "siblingIndex" | "parentId"
+>
+export function validateNativeLayerIdentities(nodes: readonly NativeLayerIdentity[]) {
   const paths = new Map<string, string>()
   const ids = new Set<string>()
-  let total = 0,
-    count = 0
-  for (const node of scene.nodes) {
+  for (const node of nodes) {
     const key = node.path.join("/")
     if (node.path.at(-1) !== node.siblingIndex) throw new Error("Invalid native layer sibling order")
     if (paths.has(key) || ids.has(node.instanceId)) throw new Error("Ambiguous native layer identity")
     ids.add(node.instanceId)
     paths.set(key, node.instanceId)
+  }
+  for (const n of nodes) {
+    const parent = paths.get(n.path.slice(0, -1).join("/"))
+    if ((n.path.length > 1 && !parent) || parent !== n.parentId) throw new Error("Invalid native layer parent")
+  }
+}
+export function decodeViewScene(raw: unknown) {
+  const scene = Option.getOrUndefined(Schema.decodeUnknownOption(IosSimulator.ViewSceneOutput)(raw))
+  if (!scene) throw new Error("Invalid or oversized native view scene")
+  if (scene.omittedSubtrees !== undefined && scene.truncated !== scene.omittedSubtrees > 0)
+    throw new Error("Invalid native layer truncation count")
+  validateNativeLayerIdentities(scene.nodes)
+  let total = 0,
+    count = 0
+  for (const node of scene.nodes) {
     const t = node.texture
     if (t.kind === "isolated") {
       const prefix = "data:image/png;base64,"
@@ -786,10 +801,6 @@ export function decodeViewScene(raw: unknown) {
       )
         throw new Error("Invalid or oversized native layer texture")
     }
-  }
-  for (const n of scene.nodes) {
-    const parent = paths.get(n.path.slice(0, -1).join("/"))
-    if ((n.path.length > 1 && !parent) || parent !== n.parentId) throw new Error("Invalid native layer parent")
   }
   return scene
 }

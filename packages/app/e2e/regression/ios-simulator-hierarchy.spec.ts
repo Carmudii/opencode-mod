@@ -1394,3 +1394,107 @@ test("mobile 3D inspection falls back to accessibility, reconnects to app layers
   await expect(viewport.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", images.screen)
   await expect(viewport.getByRole("button", { name: "Photos", exact: true })).toBeVisible()
 })
+
+for (const mode of ["Capture", "Live"]) {
+  for (const gesture of ["tap", "swipe"] as const) {
+    test(`Inspect can select the new quote after a ${gesture} with the ${mode} hierarchy pending`, async ({ page }) => {
+      const { actions, deliver, pictures } = await mockKeyboardScroll(page)
+      deliver.resolve()
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      const panel = page.getByRole("region", { name: "Simulator workspace" })
+      const button = (name: string) => panel.getByRole("button", { name, exact: true })
+
+      if (mode === "Live") await button("Watch live simulator").click()
+      await expect(button("Line Chart")).toBeVisible()
+      await button("Interact").click()
+      const surface = panel.getByRole("region", { name: "Control simulator screen" })
+      await expect(surface).toHaveAttribute("aria-disabled", "false")
+      const image = panel.getByRole("img", { name: "Simulator screenshot" })
+
+      const bounds = await image.boundingBox()
+
+      if (!bounds) throw new Error("Missing Interact image")
+      const x = bounds.x + bounds.width / 2
+      const y = bounds.y + bounds.height / 2
+
+      if (gesture === "tap") {
+        const quick = page.waitForResponse(async (response) => {
+          const url = new URL(response.url())
+
+          if (!url.pathname.endsWith("/ios-simulator/snapshot") || url.searchParams.get("detail") !== "quick")
+            return false
+
+          return (await response.json()).image === pictures[1].png
+        })
+
+        await page.mouse.click(x, y)
+        await expect(image).toHaveAttribute("src", pictures[1].jpeg)
+        await quick
+        await page.waitForResponse((response) => /\/ios-simulator\/(?:live-)?frame\?/.test(response.url()))
+      } else {
+        const ack = page.waitForResponse(
+          (response) => new URL(response.url()).pathname.endsWith("/ios-simulator/action") && response.ok(),
+        )
+
+        await page.mouse.move(x, y)
+
+        if (mode === "Capture") await page.mouse.wheel(0, 90)
+        else {
+          await page.mouse.down()
+          await page.mouse.move(x, y - 50, { steps: 3 })
+          await page.mouse.up()
+        }
+
+        await (await ack).finished()
+      }
+
+      const held = await holdRoute(
+        page,
+        mode === "Live" ? /\/ios-simulator\/live-hierarchy\?/ : /\/ios-simulator\/snapshot\?.*detail=full/,
+      )
+
+      try {
+        await button("Inspect").click()
+        await button("Alphabet").click()
+        await expect(
+          panel.getByRole("region", { name: "Properties" }).getByRole("heading", { name: "Alphabet", exact: true }),
+        ).toBeVisible()
+        await expect(button("Line Chart")).toHaveCount(0)
+        await held.arrived
+        await panel.locator(".sim-center").focus()
+        await page.keyboard.press("ArrowDown")
+        await expect.poll(() => actions.map((action) => action.type)).toEqual([gesture, "swipe"])
+      } finally {
+        held.release()
+      }
+    })
+  }
+}
+
+test("Inspect finishes the Interact snapshot already in flight before the full hierarchy arrives", async ({ page }) => {
+  const { pictures, deliver } = await mockKeyboardScroll(page)
+  deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const button = (name: string) => panel.getByRole("button", { name, exact: true })
+  await expect(button("Line Chart")).toBeVisible()
+  const quick = await holdRoute(page, /\/ios-simulator\/snapshot\?.*detail=quick/)
+  const full = await holdRoute(page, /\/ios-simulator\/snapshot\?.*detail=full/)
+
+  try {
+    await button("Interact").click()
+    await expect(panel.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute("src", pictures[0].jpeg)
+    await quick.arrived
+    await button("Inspect").click()
+    await full.arrived
+    quick.release()
+    await button("Line Chart").click()
+    await expect(
+      panel.getByRole("region", { name: "Properties" }).getByRole("heading", { name: "Line Chart", exact: true }),
+    ).toBeVisible()
+    expect(quick.requests).toHaveLength(1)
+  } finally {
+    quick.release()
+    full.release()
+  }
+})

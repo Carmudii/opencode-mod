@@ -14,7 +14,7 @@ The JSON object contains `schemaVersion` (1), `bundleId`, `capturedAt` (ISO 8601
 
 [Set up OpenCodeInspector for an iOS app](SETUP.md)
 
-Choose a booted device in the iOS Simulator panel and open **Inspect**. In 2D, Inspect shows the screenshot and XCTest accessibility tree first. If the foreground app provides a compatible native view capture, Inspect automatically switches the tree to UIKit classes and keeps the screenshot visible. The hierarchy source identifies which tree you are viewing. Live mode uses the accessibility tree. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
+Choose a booted device in the iOS Simulator panel and open **Inspect**. In 2D, Inspect shows the screenshot and XCTest accessibility tree first. If the foreground app provides a compatible native view capture, Inspect automatically switches the tree to UIKit classes and keeps the screenshot visible. The hierarchy source identifies which tree you are viewing. Live can use a JPEG and matching UIKit geometry from the same presentation frame. Rebuild and reinstall the Debug app with the updated SDK and evidence manifest, then relaunch with hierarchy inspection enabled. Apps without support and scenes that cannot be captured safely use the accessibility tree. The serving Mac needs full Xcode and an installed simulator runtime. OpenCode builds its bundled XCTest runner on first use.
 
 In **Capture** or **Live**, select an element to see its width and height in iOS points. Select a container to see the measured insets and gaps between its visible children. Hover another element to compare their edges. On a touchscreen, use **Compare distances** and tap the second element. Place the pointer over the simulator and pinch with two fingers on a trackpad to zoom around that point. You can also use Ctrl + mouse wheel or the zoom buttons. Drag the zoomed inspection image to pan. Measurements stay in iOS points at every zoom level. In **Interact**, use the zoom and Pan buttons to adjust the viewer manually.
 
@@ -75,3 +75,33 @@ A reusable factory can accept `file: String = #fileID, line: Int = #line` and fo
 The optional `inspectorPadding`, `inspectorFontSize` and `inspectorFrame` wrappers call the standard explicit-length padding, system font and fixed-frame modifiers. They attach a noninteractive background marker without replacing the content’s accessibility identifier. Its `properties` contains the actual finite arguments in points under `modifier:padding`, `modifier:fontSize`, `modifier:frameWidth` and `modifier:frameHeight` as applicable. Each property has a matching modifier binding at the wrapper call site. `source.valueOrigin` is `appliedConfiguration`. These values describe inputs to SwiftUI. The marker rectangle separately records the resulting layout. Plain `inspectorSource` markers retain source-only provenance. Preview a writable UIKit property locally with `let undo = OpenCodeInspector.preview(button, property: \.isEnabled, value: false)`. Calls to `undo()` restore the prior value only if the preview value is still present.
 
 When all supplied compiler inputs resolve to one readable Git worktree, the packager records its full HEAD as optional `build.gitRevision`. Source hashes still identify the actual input bytes, including uncommitted edits. Mixed worktrees, unavailable Git metadata and non-Git sources omit the revision.
+
+## Live inspection frames
+
+A Debug Simulator app that enables `enableViewHierarchy` and packages a build ID advertises
+`refresh.inspectionFrame` in `view-scene-info.json`. A local reader renews
+`inspection-lease.json` with version 1, the discovery session UUID, bundle ID, build ID
+and an absolute Unix expiry up to five seconds ahead. While the foreground scene is
+eligible, a common-mode display link samples at up to 30 Hz. The producer atomically
+replaces `inspection-latest.json` with one sequence-numbered JPEG and its UIKit layer
+rows from the same presentation-tree sample. A busy encoder skips ticks. Readers
+should validate session, build, timestamp and sequence before enabling hit testing.
+OpenCode streams the newest available packets to the Live viewer over server-sent
+events. The JPEG uses at most one pixel per screen point and at most 960 pixels on
+its longer side. Achievable display rate depends on app rendering, encoding,
+transport and browser decoding.
+
+The image covers the app window in logical screen coordinates. A row’s instance ID
+identifies the UIKit object for its lifetime. Table and collection cells can reuse that
+object for another item; resolve the row’s path and semantics again for each frame.
+Clipping follows the ancestor chain. A clipped circular corner contributes a convex
+screen-space `clip` polygon with up to 64 vertices and at most 0.25 pt of inward
+approximation. For UIKit’s continuous corners, the SDK measures a bounded mask
+rendered by Core Animation and caches its interior polygon. The thin antialiased
+boundary is excluded from that selection. Partial corner masks (whose simulator compositor output can differ from
+Core Animation’s offscreen rendering), unsupported masks or conflicting
+same-depth sublayer order withdraw the frame; ordinary rounded decoration without clipping stays eligible. The producer withdraws the packet
+when the lease expires, the app deactivates or the scene cannot be represented.
+Multiple visible windows, secure fields, unsupported layer renderers, complex view
+transforms and oversized scenes fall back to ordinary inspection. Each packet contains
+at most 2,048 UIKit views, up to 64 levels deep, and at most 4 MiB of JSON.

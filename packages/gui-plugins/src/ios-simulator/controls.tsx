@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } fro
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
+import { matchesSimulatorImage, type PresentedInspection } from "./inspection-frames"
 import { liveFrame, matchesCalibratedSize, type FrameProps, type Picture } from "./live-frame"
 import { simulatorPointer } from "./pointer"
 import { corresponding } from "./gesture-frame"
@@ -18,6 +19,7 @@ export type DisplayFrame = { image: string; width: number; height: number }
 
 export default function Controls(
   props: FrameProps & {
+    paired?: PresentedInspection
     fallback?: DisplayFrame
     handoff?: DisplayFrame
     onHandoffReady?: () => void
@@ -27,6 +29,7 @@ export default function Controls(
     drawing?: boolean
     overlay?: JSX.Element
     tools?: JSX.Element
+    onInputQueue?: (drained: Promise<void>) => void
     onScroll?: (drained: Promise<void>) => void
     onObserved?: (read: (() => Picture | undefined) | undefined) => void
     onLoading: (read: (() => boolean) | undefined) => void
@@ -34,7 +37,7 @@ export default function Controls(
   },
 ) {
   const ctx = usePlugin<typeof Simulator>()
-  const live = liveFrame(props)
+  const live = liveFrame(props, () => !!props.handoff)
   const decoded = new WeakMap<Picture, Promise<HTMLImageElement>>()
 
   const pointerMeasuredAt = createMemo(() => {
@@ -74,6 +77,35 @@ export default function Controls(
   let textRevision = 0
   const [surface, setSurface] = createSignal<HTMLDivElement>()
   const [loaded, setLoaded] = createSignal<{ frame: Picture; udid: string; api: Api }>()
+  const [simulatorImage, setSimulatorImage] = createSignal<HTMLImageElement>()
+
+  const paired = createMemo(() => {
+    const sample = props.paired
+    const physical = loaded()
+    const image = simulatorImage()
+    const basis = live.measured()
+
+    if (
+      !sample ||
+      !physical ||
+      !image ||
+      !basis?.pointer ||
+      props.interactive === false ||
+      props.draining ||
+      !live.active() ||
+      !live.ready() ||
+      physical.api !== props.api ||
+      physical.udid !== props.udid ||
+      image.currentSrc !== physical.frame.image ||
+      !image.complete ||
+      !image.naturalWidth ||
+      basis.width !== sample.screen.width ||
+      basis.height !== sample.screen.height
+    )
+      return
+
+    if (matchesSimulatorImage(sample.bitmap, image)) return sample
+  })
   props.onDisplayed?.(() => {
     const shown = loaded()
     if (shown?.api !== props.api || shown.udid !== props.udid) return
@@ -655,6 +687,7 @@ export default function Controls(
         if (queue.length === 1) {
           const completion = Promise.withResolvers<void>()
           drained = completion
+          props.onInputQueue?.(completion.promise)
           void drain().finally(() => {
             completion.resolve()
             if (drained === completion) drained = undefined
@@ -698,6 +731,7 @@ export default function Controls(
             {(photo) => (
               <>
                 <img
+                  ref={setSimulatorImage}
                   draggable={false}
                   class="block max-w-full max-h-[60vh] w-auto h-auto"
                   style={{ "aspect-ratio": "var(--sim-aspect)" }}
@@ -730,6 +764,16 @@ export default function Controls(
                   }}
                   alt={ctx.t("screenshot")}
                 />
+                <Show when={paired()} keyed>
+                  {(sample) => {
+                    const image = sample.bitmap
+                    image.draggable = false
+                    image.alt = ""
+                    image.className = "absolute inset-0 h-full w-full pointer-events-none"
+
+                    return image
+                  }}
+                </Show>
                 {props.overlay}
                 <Show when={interactive() && !live.staleRevision()}>
                   <div

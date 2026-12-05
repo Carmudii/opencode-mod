@@ -287,6 +287,10 @@ import type {
   ExperimentalIosSimulatorCapabilitiesOutput,
   ExperimentalIosSimulatorSystemInput,
   ExperimentalIosSimulatorSystemOutput,
+  ExperimentalIosSimulatorInspectionFrameInput,
+  ExperimentalIosSimulatorInspectionFrameOutput,
+  ExperimentalIosSimulatorInspectionFramesInput,
+  ExperimentalIosSimulatorInspectionFramesOutput,
   ExperimentalIosSimulatorViewSceneInput,
   ExperimentalIosSimulatorViewSceneOutput,
   ExperimentalIosSimulatorSourceMapInput,
@@ -1953,6 +1957,44 @@ export function make(options: ClientOptions) {
               body: { udid: input["udid"], command: input["command"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        inspectionFrame: (input: ExperimentalIosSimulatorInspectionFrameInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalIosSimulatorInspectionFrameOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/ios-simulator/inspection-frame`,
+              body: {
+                udid: input["udid"],
+                bundleId: input["bundleId"],
+                after: input["after"],
+                fresh: input["fresh"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        inspectionFrames: (
+          input: ExperimentalIosSimulatorInspectionFramesInput,
+          requestOptions?: RequestOptions,
+        ): AsyncIterable<ExperimentalIosSimulatorInspectionFramesOutput> =>
+          sse<ExperimentalIosSimulatorInspectionFramesOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/ios-simulator/inspection-frames`,
+              query: {
+                sessionID: input["sessionID"],
+                udid: input["udid"],
+                bundleId: input["bundleId"],
+                after: input["after"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
               empty: false,
             },
             requestOptions,

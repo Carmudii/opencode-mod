@@ -2,7 +2,7 @@ import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { Session } from "@opencode/schema/session"
 import { Schema, SchemaGetter } from "effect"
-import { HttpApiEndpoint, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
 import { SessionNotFoundError, InvalidRequestError, ServiceUnavailableError } from "../errors.js"
 
 const identity = {
@@ -165,6 +165,35 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.system",
       summary: "Run a supported simulator system command",
+    }),
+  ),
+  HttpApiEndpoint.post("iosSimulator.inspectionFrame", "/api/experimental/ios-simulator/inspection-frame", {
+    payload: Schema.Struct({ ...IosSimulator.InspectionFrameInput.fields, sessionID: Session.ID }),
+    success: IosSimulator.InspectionFrameOutput,
+    error: [SessionNotFoundError, InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.inspectionFrame",
+      summary: "Observe a Debug Inspector image and its UIKit geometry from the same display sample",
+      description:
+        "Pass the last cursor to wait for a newer sample. An unavailable result invalidates the previous sample. Coordinates are in screen points.",
+    }),
+  ),
+  HttpApiEndpoint.get("iosSimulator.inspectionFrames", "/api/experimental/ios-simulator/inspection-frames", {
+    query: {
+      sessionID: Session.ID,
+      udid: IosSimulator.InspectionFrameInput.fields.udid,
+      bundleId: IosSimulator.InspectionFrameInput.fields.bundleId,
+      after: IosSimulator.InspectionFrameInput.fields.after,
+    },
+    success: HttpApiSchema.StreamSse({ data: IosSimulator.InspectionFrameOutput }),
+    error: [SessionNotFoundError, InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.inspectionFrames",
+      summary: "Stream paired Debug Inspector frames as the app moves",
+      description:
+        "Continue from the last presented cursor. Each frame contains its own image and geometry. The stream ends when inspection becomes unavailable.",
     }),
   ),
   HttpApiEndpoint.post("iosSimulator.viewScene", "/api/experimental/ios-simulator/view-scene", {

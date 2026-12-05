@@ -43,7 +43,7 @@ const recentReferenceMs = 1000
 
 const hostReferenceMs = 4000
 
-export function liveFrame(props: FrameProps) {
+export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
   const panel = usePanel()
   const [visible, setVisible] = createSignal(!document.hidden)
   const [last, setLast] = createSignal<{ api: Api; udid: string; revision: number; picture: Picture }>()
@@ -273,6 +273,15 @@ export function liveFrame(props: FrameProps) {
       }
 
       function measure(picture: Picture) {
+        const display = streamPicture()
+
+        // A still taken before rotation may finish after video has shown the new orientation.
+        if (
+          display &&
+          !compatible(display, picture) &&
+          !((picture.capturedAt ?? -Infinity) > (display.capturedAt ?? Infinity))
+        )
+          return false
         const before = measured()
 
         if (!picture.pointer || !picture.pointerGeometry) forgetReference()
@@ -290,34 +299,35 @@ export function liveFrame(props: FrameProps) {
 
         measuredAt = performance.now()
         setMeasured(picture.width && picture.height ? picture : undefined)
+
+        return true
+      }
+
+      function calibrate() {
+        return (confirmation ??= (async () => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const picture = await read("calibrated")
+            signal.throwIfAborted()
+
+            if (picture && measure(picture)) return picture
+          }
+
+          throw new Error("Simulator calibration is unavailable.")
+        })()
+          .catch((cause) => {
+            forgetReference()
+            throw cause
+          })
+          .finally(() => {
+            confirmation = undefined
+          }))
       }
 
       confirm = () => {
         if (pending) return pending.promise
 
-        if (confirmation) return confirmation
-
-        if (streamPicture()) {
-          // Keep the cursor request and its native sender alive during an input check.
-          confirmation = read("calibrated")
-            .then((picture) => {
-              signal.throwIfAborted()
-
-              if (!picture) throw new Error("Simulator calibration is unavailable.")
-              measure(picture)
-
-              return picture
-            })
-            .catch((cause) => {
-              forgetReference()
-              throw cause
-            })
-            .finally(() => {
-              confirmation = undefined
-            })
-
-          return confirmation
-        }
+        // Keep the native sender running during an independent input check.
+        if (confirmation || streamPicture()) return calibrate()
 
         pending = Promise.withResolvers<Picture>()
 
@@ -421,6 +431,13 @@ export function liveFrame(props: FrameProps) {
             signal.throwIfAborted()
 
             if (update?.kind === "idle" || (pending && mode === "passive")) return
+
+            if (!update && mode === "passive" && confirmation && !measured()) {
+              // A host without a live stream can display the still already in flight.
+              await confirmation
+
+              return
+            }
             const frame = update ?? (await key.api.frame({ udid: key.udid, mode }, { signal }))
             signal.throwIfAborted()
 
@@ -433,7 +450,7 @@ export function liveFrame(props: FrameProps) {
             // Use explicit calibrated requests there; passive replies never authorize input.
             if (mode === "passive" && (w !== undefined || h !== undefined)) calibratedOnly = true
 
-            const measured =
+            const calibrated =
               mode === "calibrated" &&
               w !== undefined &&
               h !== undefined &&
@@ -454,7 +471,7 @@ export function liveFrame(props: FrameProps) {
               capturedAt: Date.parse(frame.capturedAt),
               ...(!key.interactive && { visualOnly: true }),
               ...(key.interactive && mode === "passive" && { reference: frame.reference }),
-              ...(measured && {
+              ...(calibrated && {
                 width: w,
                 height: h,
                 pointer: "pointer" in frame && frame.pointer === true,
@@ -496,7 +513,10 @@ export function liveFrame(props: FrameProps) {
 
         const mode =
           interactive &&
-          (pending || (!reconnecting() && (calibratedOnly || (!measured() && started - lastAttempt >= idlePeriod))))
+          (pending ||
+            (!confirmation &&
+              !reconnecting() &&
+              (calibratedOnly || (!measured() && started - lastAttempt >= idlePeriod))))
             ? "calibrated"
             : "passive"
 
@@ -530,7 +550,12 @@ export function liveFrame(props: FrameProps) {
             !legacy
 
           if (!picture.live || mode === "calibrated") {
-            measure(picture)
+            if (!measure(picture)) {
+              pending?.reject(new Error("Simulator geometry changed before input."))
+              pending = undefined
+
+              return
+            }
 
             if (pending) {
               pending.resolve(picture)
@@ -609,6 +634,25 @@ export function liveFrame(props: FrameProps) {
             again = false
           }
         }
+      }
+
+      if (key.interactive && hasHandoff()) {
+        // The prior mode supplies the initial picture. Let motion replace it while
+        // obtaining the new input geometry, which can take longer than many frames.
+        lastAttempt = performance.now()
+        void calibrate().then(
+          (picture) => {
+            if (signal.aborted) return
+
+            if (!streamPicture()) setLast({ ...key, picture })
+            displayedThisActivation = true
+            setReady(true)
+            setError("")
+          },
+          (cause) => {
+            if (!signal.aborted) setError(String(cause))
+          },
+        )
       }
 
       void next()

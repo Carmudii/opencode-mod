@@ -83,7 +83,7 @@ import UIKit
         return surface
     }
 
-    private static func renderable(_ layer: CALayer, budget: inout Int) -> Bool {
+    static func renderable(_ layer: CALayer, budget: inout Int) -> Bool {
         guard budget > 0, !matches(layer, classes: externalLayers), layer.compositingFilter == nil,
               layer.filters?.isEmpty != false, layer.backgroundFilters?.isEmpty != false else { return false }
         budget -= 1

@@ -105,6 +105,7 @@ async function openStation(page: Page) {
       if (path.endsWith("/snapshot")) snapshots.push(device(request) + "/" + url.searchParams.get("detail"))
     }
 
+    if (path === "/api/experimental/ios-simulator/inspection-frame") return
     if (request.method() === "POST" && path.includes("/ios-simulator/")) input.push(path)
   })
 
@@ -286,6 +287,8 @@ test("trackpad pinch zooms Capture and Live without zooming the dashboard", asyn
       await expect(simulator.panel.getByRole("button", { name: "Zoom out", exact: true })).toBeDisabled()
     }
 
+    expect(simulator.snapshots).toEqual(["a/full"])
+
     // Live and Interact share the manual camera for this device.
     const plus = simulator.panel.getByRole("button", { name: "Zoom in", exact: true })
     const pan = simulator.panel.getByRole("button", { name: "Pan", exact: true })
@@ -306,7 +309,7 @@ test("trackpad pinch zooms Capture and Live without zooming the dashboard", asyn
     await expect(reset).toHaveText("250%")
     await expect(pan).toHaveAttribute("aria-pressed", "true")
 
-    expect(simulator.snapshots).toEqual(["a/full"])
+    expect([["a/full"], ["a/full", "a/quick"]]).toContainEqual(simulator.snapshots)
     expect(simulator.input).toEqual([])
   } finally {
     simulator.stop()

@@ -75,7 +75,7 @@ startInspectorIfNeeded()
 
 1. Build the app target in **Debug** for an iOS simulator and install the new build.
 2. In OpenCode, open **iOS Simulator → Tools → Project and build**. Select the same project, scheme, and simulator, check **Enable inspector on relaunch**, then choose **Relaunch**. If you launch from Xcode, enable `--export-inspector` under **Edit Scheme → Run → Arguments → Arguments Passed On Launch** and run the app again.
-3. Bring the app to the foreground and open **Inspect 2D**. The tree may initially show **Accessibility hierarchy**. When the label changes to **UIKit view hierarchy**, select a view and check its class name in **Properties**. **Live** mode uses the accessibility hierarchy.
+3. Bring the app to the foreground and open **Inspect 2D**. The tree may initially show **Accessibility hierarchy**. When the label changes to **UIKit view hierarchy**, select a view and check its class name in **Properties**. **Live** can also pick from UIKit geometry paired with the displayed image while the app scrolls. To enable this after upgrading the SDK, rebuild and reinstall the Debug app with the packaged manifest and relaunch it as above. Unsupported apps or scenes use the accessibility hierarchy.
 
 ### If Inspect still shows XCTest elements
 
@@ -92,5 +92,7 @@ data=$(xcrun simctl get_app_container booted "$bundle_id" data) &&
 - **Missing manifest.** Check the app target, build phase order, input and output paths, and the `DEBUG` compilation condition. Rebuild and reinstall the app.
 - **Manifest present, but missing `v1.json`.** Check that the launch argument is enabled and that the listener starts after the window appears. Look for `OpenCodeInspector` messages in the Xcode console.
 - **Both files exist, but Inspect still shows Accessibility hierarchy.** Check that the app is in the foreground on the selected simulator, that the scene retains the listener, and that `enableViewHierarchy` is `true`. Reopen Inspect 2D for a fresh capture. Cache files can survive an earlier launch. The **UIKit view hierarchy** label confirms that the current capture succeeded.
+
+For paired Live support, check that the current launch’s `view-scene-info.json` in the same directory has `refresh.inspectionFrame` set to `true`. A supported foreground scene publishes `inspection-latest.json` while the viewer holds a lease.
 
 See the [SDK documentation](README.md) for source mapping, SwiftUI capture, and data formats.

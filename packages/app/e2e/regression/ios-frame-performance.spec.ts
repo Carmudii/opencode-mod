@@ -872,13 +872,11 @@ test("Interact keeps its manual zoom and routes ordinary wheel and touch to the 
   }
 })
 
-test("Inspect screenshot stays visible in Interact while its first frames are pending", async ({ page }) => {
+test("Interact keeps the Inspect picture then displays motion while input calibration is pending", async ({ page }) => {
   await openSession(page, { name: "Carousel", seed: { panes: { ses_carousel: { review: true } } } })
   await mockIosReview(page, "ses_carousel")
   await mockReviewPhones(page)
   const collection = await scrollingCollection(page)
-  const pending = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
   const panel = page.getByRole("region", { name: "Simulator workspace" })
   const screenshot = panel.getByRole("img", { name: "Simulator screenshot" })
@@ -888,10 +886,10 @@ test("Inspect screenshot stays visible in Interact while its first frames are pe
   await panel.getByRole("button", { name: "Inspect", exact: true }).click()
   await expect(screenshot).toHaveAttribute("src", collection.images[0].png)
   await expect(panel.getByRole("treeitem", { name: /^Market 0 icon/ })).toBeVisible()
-  const inputs = await holdInteractFrames(page, collection.images[0].jpeg, pending.resolve, release.promise)
+  const frames = await holdInteractFrames(page, collection.images[1].jpeg)
   try {
     await panel.getByRole("button", { name: "Interact", exact: true }).click()
-    await pending.promise
+    await frames.requested.promise
     await expect(screenshot).toBeVisible()
     await expect(screenshot).toHaveAttribute("src", collection.images[0].png)
     await expect(screenshot).toHaveJSProperty("naturalWidth", 402)
@@ -899,15 +897,32 @@ test("Inspect screenshot stays visible in Interact while its first frames are pe
     const bounds = await screenshot.boundingBox()
     if (!bounds) throw new Error("Missing inspection image during Interact handoff")
     await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
-    expect(inputs).toEqual([])
-    release.resolve()
-    await expect(panel.getByRole("region", { name: "Control simulator screen" })).toHaveAttribute(
-      "aria-disabled",
-      "false",
-    )
-    expect(inputs).toEqual([])
+    expect(frames.inputs).toEqual([])
+    frames.motion.resolve()
+    await expect(screenshot).toHaveAttribute("src", frames.landscape)
+    await expect(screenshot).toHaveJSProperty("naturalWidth", 874)
+    await expect(control).toHaveAttribute("aria-disabled", "true")
+    frames.previous.resolve()
+    await expect
+      .poll(async () => {
+        if ((await screenshot.getAttribute("src")) === collection.images[1].jpeg) return "reverted to portrait"
+
+        return frames.measurements() > 1 ? "measuring landscape" : "waiting"
+      })
+      .toBe("measuring landscape")
+    await expect(control).toHaveAttribute("aria-disabled", "true")
+    const rotated = await screenshot.boundingBox()
+
+    if (!rotated) throw new Error("Missing rotated simulator image")
+    await page.mouse.click(rotated.x + rotated.width / 2, rotated.y + rotated.height / 2)
+    frames.current.resolve()
+    await expect(control).toHaveAttribute("aria-disabled", "false")
+    await expect(screenshot).toHaveAttribute("src", frames.landscape)
+    expect(frames.inputs).toEqual([])
   } finally {
-    release.resolve()
+    frames.motion.resolve()
+    frames.previous.resolve()
+    frames.current.resolve()
     collection.release()
   }
 })
