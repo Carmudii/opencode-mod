@@ -387,6 +387,14 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
       return route.fulfill({ status: 500, headers: corsHeaders, json: { name: "InvalidDirectory" } })
     }
 
+    if (
+      route.request().method() === "POST" &&
+      url.pathname === "/api/experimental/ios-project/run" &&
+      route.request().postDataJSON()?.command?.action === "inspectorStatus"
+    ) {
+      return route.fulfill({ headers: corsHeaders, json: { log: "" } })
+    }
+
     if (route.request().method() === "POST" && url.pathname === "/api/experimental/ios-simulator/inspection-frame") {
       return route.fulfill({ headers: corsHeaders, json: { kind: "unavailable" } })
     }
