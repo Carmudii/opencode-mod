@@ -1,4 +1,4 @@
-import { mockIosReview } from "../utils/ios-review"
+import { composerColors, expectSimulatorFieldColors, mockIosReview, openInteractScreen } from "../utils/ios-review"
 import { expect, test } from "@playwright/test"
 import { openSession } from "../utils/workspace"
 
@@ -160,7 +160,10 @@ test("switching simulators discards an older snapshot and restores the session's
   await page.mouse.up()
   await expect.poll(() => actions.length).toBe(3)
   await page.getByLabel("Text for simulator").fill("hello")
-  await page.getByRole("button", { name: "Type text" }).click()
+  await page
+    .getByRole("region", { name: "Simulator workspace" })
+    .getByRole("button", { name: "Send", exact: true })
+    .click()
   await page.getByRole("button", { name: "Home", exact: true }).last().click()
   await page.getByRole("button", { name: "Enter", exact: true }).click()
   await expect
@@ -217,4 +220,63 @@ test("switching simulators discards an older snapshot and restores the session's
   await page.reload()
   await expect(picker).toContainText("device-b")
   await expect(target).toBeVisible()
+})
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`Interact and Tools text fields match the ${scheme} composer`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    const { panel, editor } = await openInteractScreen(page)
+    await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
+    const colors = await composerColors(editor)
+    await expectSimulatorFieldColors(panel.getByLabel("Text for simulator"), colors)
+    await page.route("**/ios-simulator/capabilities?*", (route) =>
+      route.fulfill({ json: { capabilities: { openUrl: true, statusBar: true, pasteboardWrite: true } } }),
+    )
+    await panel.getByRole("button", { name: "Tools", exact: true }).click()
+    const tools = page.getByRole("dialog", { name: "Tools" })
+    await tools.getByText("System controls", { exact: true }).click()
+    const action = tools.getByLabel("System action")
+    for (const [command, label] of [
+      ["openUrl", "URL"],
+      ["statusBar", "Battery level (%)"],
+      ["pasteboardWrite", "Clipboard text"],
+    ]) {
+      await action.selectOption(command)
+      await expectSimulatorFieldColors(tools.getByLabel(label, { exact: true }), colors)
+    }
+  })
+}
+
+test("simulator Send clears only acknowledged text and preserves edits and failed sends", async ({ page }) => {
+  const { panel } = await openInteractScreen(page)
+  const field = panel.getByLabel("Text for simulator")
+  const send = panel.getByRole("button", { name: "Send", exact: true })
+  const requests: string[] = []
+  const ack = Promise.withResolvers<void>()
+  let status = 200
+  await page.route("**/ios-simulator/action", async (route) => {
+    requests.push(route.request().postDataJSON().action.text)
+    await ack.promise
+    await route.fulfill({ status, json: status === 200 ? { ok: true } : { message: "Simulator busy" } })
+  })
+  await field.fill("first")
+  await field.press("Enter")
+  await expect.poll(() => requests).toEqual(["first"])
+  await expect(field).toHaveValue("first")
+  await expect(send).toBeDisabled()
+  await field.press("Enter")
+  await field.fill("second")
+  ack.resolve()
+  await expect(send).toBeEnabled()
+  await expect(field).toHaveValue("second")
+  status = 503
+  await send.click()
+  await expect.poll(() => requests).toEqual(["first", "second"])
+  await expect(send).toBeEnabled()
+  await expect(field).toHaveValue("second")
+  status = 200
+  await send.click()
+  await expect(field).toHaveValue("")
+  await expect(send).toBeDisabled()
+  expect(requests).toEqual(["first", "second", "second"])
 })

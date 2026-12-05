@@ -369,7 +369,7 @@ test("tapping the simulator on mobile leaves host text entry to the explicit fie
     await page.keyboard.insertText("Route 8")
     await expect(field).toHaveValue("Route 8")
     expect(phone.actions).toEqual([])
-    await phone.panel.getByRole("button", { name: "Type text", exact: true }).tap()
+    await phone.panel.getByRole("button", { name: "Send", exact: true }).tap()
     await expect.poll(() => phone.actions).toEqual([{ type: "inputText", text: "Route 8" }])
     expect(phone.prompts).toEqual([])
   } finally {

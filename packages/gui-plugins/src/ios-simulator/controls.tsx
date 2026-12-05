@@ -66,6 +66,8 @@ export default function Controls(
   const [pending, setPending] = createSignal(0)
   const [error, setError] = createSignal("")
   const [text, setText] = createSignal("")
+  const [sendingText, setSendingText] = createSignal(false)
+  let textRevision = 0
   const [surface, setSurface] = createSignal<HTMLDivElement>()
   const [loaded, setLoaded] = createSignal<{ frame: Picture; udid: string; api: Api }>()
   onCleanup(() => {
@@ -203,7 +205,12 @@ export default function Controls(
 
   type Evidence = { size?: NonNullable<ReturnType<typeof geometry>>; targets?: Point[]; field?: AbortController }
 
-  type LegacyInput = Evidence & { action: Action; focusSignal?: AbortSignal; deliverySignal?: AbortSignal }
+  type LegacyInput = Evidence & {
+    action: Action
+    focusSignal?: AbortSignal
+    deliverySignal?: AbortSignal
+    textRevision?: number
+  }
 
   type Input =
     | LegacyInput
@@ -366,6 +373,7 @@ export default function Controls(
       onCleanup(() => {
         controller.abort()
         queue.length = 0
+        setSendingText(false)
         drained?.resolve()
         drained = undefined
         submit = undefined
@@ -499,6 +507,12 @@ export default function Controls(
         live.reveal(confirmed)
       }
 
+      function dequeue() {
+        const input = queue.shift()?.input
+        if (input && "action" in input && input.textRevision !== undefined) setSendingText(false)
+        setPending(queue.length)
+      }
+
       async function drain() {
         while (queue.length && !signal.aborted) {
           const entry = queue[0]
@@ -509,8 +523,7 @@ export default function Controls(
           const deliverySignal = entry.delivery
 
           if (!input || deliverySignal.aborted || input.field?.signal.aborted) {
-            queue.shift()
-            setPending(queue.length)
+            dequeue()
             continue
           }
 
@@ -526,8 +539,7 @@ export default function Controls(
               if (!valid?.()) {
                 input.field?.abort()
                 setError(ctx.t(native ? "gestureUnavailable" : "gestureChanged"))
-                queue.shift()
-                setPending(queue.length)
+                dequeue()
                 continue
               }
             }
@@ -559,6 +571,7 @@ export default function Controls(
             }
 
             deliverySignal.throwIfAborted()
+            if ("action" in input && input.textRevision === textRevision) setText("")
             setError("")
             live.retry()
           } catch (cause) {
@@ -589,8 +602,7 @@ export default function Controls(
             }
           }
 
-          queue.shift()
-          setPending(queue.length)
+          dequeue()
         }
       }
 
@@ -614,6 +626,7 @@ export default function Controls(
         } else if (queue.length >= 8) return
         const delivery = ("action" in input && input.deliverySignal) || AbortSignal.any([signal, windowInput.signal])
         queue.push({ input, delivery })
+        if ("action" in input && input.textRevision !== undefined) setSendingText(true)
         setPending(queue.length)
 
         if (queue.length === 1) {
@@ -793,7 +806,7 @@ export default function Controls(
             onSubmit={(e) => {
               e.preventDefault()
 
-              if (text()) submit?.({ action: { type: "inputText", text: text() } })
+              if (text() && !sendingText()) submit?.({ action: { type: "inputText", text: text() }, textRevision })
             }}
           >
             <input
@@ -802,10 +815,13 @@ export default function Controls(
               maxlength={4096}
               aria-label={ctx.t("text")}
               value={text()}
-              onInput={(e) => setText(e.currentTarget.value)}
+              onInput={(e) => {
+                textRevision++
+                setText(e.currentTarget.value)
+              }}
             />
-            <Button type="submit" size="small" disabled={full() || !text()}>
-              {ctx.t("type")}
+            <Button type="submit" size="small" disabled={full() || sendingText() || !text()}>
+              {ctx.t("send")}
             </Button>
           </form>
           <For each={["Home", "Enter"] as const}>

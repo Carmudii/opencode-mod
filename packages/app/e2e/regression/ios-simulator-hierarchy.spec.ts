@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
-import { mockIosReview, mockReviewPhones, mockTimetableCapture, mockViewHierarchy } from "../utils/ios-review"
+import {
+  composerColors,
+  mockIosReview,
+  mockReviewPhones,
+  mockTimetableCapture,
+  mockViewHierarchy,
+} from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
 const content = [0, 0, 0, 0, 0]
@@ -319,7 +325,8 @@ for (const theme of ["light", "dark"] as const) {
   }, info) => {
     await page.setViewportSize({ width: 1280, height: 850 })
     await page.emulateMedia({ colorScheme: theme })
-    const { panel, hierarchy, tree, filter } = await openHierarchy(page)
+    const { panel, hierarchy, tree, filter, editor } = await openHierarchy(page)
+    const colors = await composerColors(editor)
     const field = hierarchy
       .locator('[data-slot="input-wrapper"]')
       .filter({ has: page.getByRole("textbox", { name: "Filter by name, identifier or source file" }) })
@@ -332,6 +339,9 @@ for (const theme of ["light", "dark"] as const) {
       expect(box.x - side.x).toBeGreaterThanOrEqual(10)
       expect(side.x + side.width - box.x - box.width).toBeGreaterThanOrEqual(10)
       await expect(filter).toHaveAttribute("placeholder", "Filter elements")
+      await expect(field).toHaveCSS("background-color", colors.background)
+      await expect(filter).toHaveCSS("color", colors.text)
+      expect(await filter.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
       await hierarchy.screenshot({ path: info.outputPath(view + "-" + theme + ".png") })
     }
     await expect(page.locator("html")).toHaveAttribute("data-color-scheme", theme)

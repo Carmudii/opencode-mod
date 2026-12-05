@@ -1,0 +1,31 @@
+/* Use the same writing surface as the session composer, including in portaled dialogs. */
+.sim-field-scope {
+  --sim-field-fill: var(--v2-background-bg-base);
+}
+
+[data-color-scheme="dark"] .sim-field-scope {
+  --sim-field-fill: var(--v2-background-bg-layer-01);
+}
+
+.sim-tree-filter [data-component="input"] {
+  --input-base: var(--sim-field-fill);
+  --text-strong: var(--v2-text-text-base);
+  --text-weak: var(--v2-text-text-faint);
+}
+
+.sim-field-scope [data-component="text-input-v2"],
+.sim-field-scope [data-component="line-comment-v2"] [data-slot="line-comment-v2-shell"] {
+  background-color: var(--sim-field-fill);
+}
+
+.sim-field-scope
+  :is(input:not([type]), input[type="text"], input[type="url"], input[type="number"], input[type="time"], textarea):not(
+    [data-slot]
+  ) {
+  background-color: var(--sim-field-fill);
+  color: var(--v2-text-text-base);
+
+  &::placeholder {
+    color: var(--v2-text-text-faint);
+  }
+}

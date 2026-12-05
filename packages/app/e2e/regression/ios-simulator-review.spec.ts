@@ -5,7 +5,13 @@ import { expect, test, type Page } from "@playwright/test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { IosReview } from "@opencode/schema/ios-review"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
-import { mockIosReview, mockReviewPhones, mockTimetableCapture } from "../utils/ios-review"
+import {
+  composerColors,
+  expectSimulatorFieldColors,
+  mockIosReview,
+  mockReviewPhones,
+  mockTimetableCapture,
+} from "../utils/ios-review"
 import { assistantMessage, setupTimeline, toolPart, userMessage } from "../utils/timeline"
 import { fileNode, openSession } from "../utils/workspace"
 
@@ -76,6 +82,9 @@ test("revalidates mapped declarations and sends measured property, constraint an
       content: await readFile(workspaceFile, "utf8"),
     }),
   })
+  await page.emulateMedia({ colorScheme: "dark" })
+  await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark")
+  const colors = await composerColors(editor)
   const draftText = "Keep this for a follow-up."
   await editor.fill(draftText)
   const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
@@ -224,6 +233,7 @@ test("revalidates mapped declarations and sends measured property, constraint an
   await component.click()
   const properties = page.getByRole("region", { name: "Properties", exact: true })
   await properties.getByText("Choose instrumented app", { exact: true }).click()
+  await expectSimulatorFieldColors(properties.getByLabel("App bundle ID"), colors)
   await page.getByLabel("App bundle ID").fill(bundleId)
   await page.getByRole("button", { name: "Find constraints and source" }).click()
   const candidates = page.getByLabel("Mapped component")
@@ -258,6 +268,8 @@ test("revalidates mapped declarations and sends measured property, constraint an
   const target = popup.getByLabel("Comment target")
   await target.selectOption("property:width")
   await page.getByLabel("Expected value type").selectOption("number")
+  await expectSimulatorFieldColors(popup.getByLabel("Expected value", { exact: true }), colors)
+  await expectSimulatorFieldColors(popup.getByLabel("Numeric tolerance"), colors)
   await page.getByLabel("Expected value", { exact: true }).fill("64")
   await page.getByLabel("Numeric tolerance").fill("1")
   await save.click()
@@ -351,6 +363,7 @@ test("revalidates mapped declarations and sends measured property, constraint an
   })
   await page.getByRole("button", { name: "Find simulator components for selection" }).press("Enter")
   const reverse = page.getByRole("region", { name: "Simulator source targets" })
+  await expectSimulatorFieldColors(reverse.getByLabel("App bundle ID"), colors)
   await reverse.getByLabel("App bundle ID").fill(bundleId)
   await reverse.getByRole("button", { name: "Find runtime matches" }).click()
   await expect(reverse.getByRole("button", { name: /root\/0\/2/ })).toBeVisible()

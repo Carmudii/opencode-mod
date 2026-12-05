@@ -1,10 +1,36 @@
-import { expect, type Page } from "@playwright/test"
+import { expect, type Locator, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { IosSimulator } from "@opencode/schema/ios-simulator"
 import { IosSimulatorPointer } from "@opencode/schema/ios-simulator-pointer"
 import { InvalidRequestError } from "../../../protocol/src/errors"
 import { Schema } from "effect"
 import { openSession } from "./workspace"
+
+export async function composerColors(editor: Locator) {
+  return editor.evaluate((el) => ({
+    background: getComputedStyle(el.closest('[data-component="composer"]')!).backgroundColor,
+    text: getComputedStyle(el).color,
+    placeholder: getComputedStyle(el.nextElementSibling!).color,
+  }))
+}
+
+export async function expectSimulatorFieldColors(field: Locator, colors: Awaited<ReturnType<typeof composerColors>>) {
+  await expect(field).toBeVisible()
+  await expect
+    .poll(() =>
+      field.evaluate((el) => {
+        // SDK TextInput paints the field's surface on its wrapper.
+        const wrapper = el.closest('[data-component="text-input-v2"]')
+        const background = getComputedStyle(el).backgroundColor
+        return wrapper && background === "rgba(0, 0, 0, 0)" ? getComputedStyle(wrapper).backgroundColor : background
+      }),
+    )
+    .toBe(colors.background)
+  await expect(field).toHaveCSS("color", colors.text)
+  if (await field.getAttribute("placeholder")) {
+    expect(await field.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
+  }
+}
 
 export async function mockIosReview(page: Page, sessionID: string) {
   const records = new Map<string, IosReview.Comment>()

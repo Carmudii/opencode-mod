@@ -110,7 +110,7 @@ export default function EditComment(props: Pick<PanelProps, "session" | "screen"
   }
 
   return (
-    <Dialog size="normal" fit class="sim-edit-comment" containerClass="sim-edit-surface">
+    <Dialog size="normal" fit class="sim-edit-comment sim-field-scope" containerClass="sim-edit-surface">
       <DialogHeader>
         <DialogTitleGroup title={ctx.t("editNote")} />
       </DialogHeader>

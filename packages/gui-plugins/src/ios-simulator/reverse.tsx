@@ -91,7 +91,7 @@ export default function Reverse(props: PanelProps) {
   )
 
   return (
-    <section aria-label="Simulator source targets" class="grid content-start gap-3 p-3">
+    <section aria-label="Simulator source targets" class="sim-field-scope grid content-start gap-3 p-3">
       <strong>
         {range()?.file} · {range()?.startLine}–{range()?.endLine}
       </strong>

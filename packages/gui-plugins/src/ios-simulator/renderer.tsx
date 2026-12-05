@@ -1,11 +1,13 @@
 import { lazy, onCleanup, Show, Suspense } from "solid-js"
-import { LinkHandler, MenuItem, Panel, type Plugin } from "@opencode/plugin/gui"
+import { LinkHandler, MenuItem, Panel, Style, type Plugin } from "@opencode/plugin/gui"
 import { onIdle } from "@opencode/plugin/gui/builtin"
 import { SimulatorSourceSelection, sourceDigest } from "./contract"
 import type Simulator from "./index"
+import fieldColors from "./field-colors.css?inline"
 import { simulatorResumes } from "./resume"
 
 const setup: Plugin.Setup<typeof Simulator> = (ctx) => {
+  ctx.add(Style, fieldColors)
   const resume = simulatorResumes()
   const Reverse = lazy(() => import("./reverse"))
   const Inspector = lazy(() => import("./panel"))

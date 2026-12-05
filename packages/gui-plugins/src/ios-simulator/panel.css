@@ -403,7 +403,7 @@
 :is(.sim-properties-pane, .sim-flyout) :is(pre, dd) {
   white-space: pre-wrap;
 }
-:is(.sim-panel, .sim-flyout) :is(select, input:not([type="checkbox"]), textarea):not([data-slot]) {
+:is(.sim-panel, .sim-flyout) :where(select, input:not([type="checkbox"]), textarea):not([data-slot]) {
   min-inline-size: 0;
   max-inline-size: 100%;
   padding: 5px 8px;

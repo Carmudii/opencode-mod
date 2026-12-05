@@ -152,7 +152,7 @@ export default {
   inspect: "Inspect",
   gesture: "Control simulator screen",
   text: "Text for simulator",
-  type: "Type text",
+  send: "Send",
   gestureChanged: "The simulator screen changed. Repeat the gesture on the current frame.",
   gestureUnavailable: "The simulator display is updating. Try the gesture again.",
   inputFailed: "Couldn’t send input to the simulator.",

@@ -916,7 +916,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
 
   return (
-    <section class="sim-panel" aria-label={ctx.t("workspace")} data-focus-scope>
+    <section class="sim-panel sim-field-scope" aria-label={ctx.t("workspace")} data-focus-scope>
       <header class="sim-toolbar">
         <div class="sim-device">
           <ctx.ui.Icon name="monitor" />
@@ -987,7 +987,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             open={tools()}
             onOpenChange={setTools}
             placement="bottom-end"
-            class="sim-flyout"
+            class="sim-flyout sim-field-scope"
             title={ctx.t("tools")}
             triggerAs={Button}
             triggerProps={{ size: "small", variant: "ghost", "aria-label": ctx.t("tools") }}

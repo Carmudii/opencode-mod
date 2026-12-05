@@ -3,15 +3,7 @@
 }
 
 :is(.sim-review-editor, .sim-edit-comment) [data-component="line-comment-v2"] [data-slot="line-comment-v2-shell"] {
-  background: var(--v2-background-bg-base);
   border-radius: var(--radius-xl);
-}
-
-[data-color-scheme="dark"]
-  :is(.sim-review-editor, .sim-edit-comment)
-  [data-component="line-comment-v2"]
-  [data-slot="line-comment-v2-shell"] {
-  background: var(--v2-background-bg-layer-01);
 }
 
 :is(.sim-review-editor, .sim-edit-comment)
