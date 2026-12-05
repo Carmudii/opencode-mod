@@ -5,6 +5,7 @@ import type { IosProject } from "@opencode/schema/ios-project"
 export default function Project(props: {
   server: ServerRef
   sessionID: string
+  onBuild?: () => void
   onDevice?: (udid: string) => void
   onRelaunch?: (app: { udid: string; bundleId: string }) => void | Promise<void>
 }) {
@@ -14,7 +15,9 @@ export default function Project(props: {
   const [schemes, setSchemes] = createSignal<readonly string[]>([])
   const [udid, setDevice] = createSignal("")
   const [launched, setLaunched] = createSignal<{ udid: string; bundleId: string }>()
-  const [inspect, setInspect] = createSignal(false)
+  const [override, setOverride] = createSignal<boolean>()
+  const [registration, setRegistration] = createSignal<IosProject.Output["inspector"]>()
+  const inspect = () => override() ?? (registration()?.project === project() && registration()?.scheme === scheme())
   const [pending, setPending] = createSignal("")
   const [log, setLog] = createSignal("")
   const [error, setError] = createSignal("")
@@ -25,7 +28,8 @@ export default function Project(props: {
     current?.abort()
     current = undefined
     setLaunched(undefined)
-    setInspect(false)
+    setOverride(undefined)
+    setRegistration(undefined)
     setCatalog(undefined)
     setProject("")
     setScheme("")
@@ -59,6 +63,8 @@ export default function Project(props: {
       if (controller.signal.aborted) return
       setLog(output.log)
 
+      if (command.action === "build" || command.action === "install" || command.action === "relaunch") props.onBuild?.()
+
       if (command.action === "relaunch" && output.bundleId) {
         const app = { udid: command.udid, bundleId: output.bundleId }
         setLaunched(app)
@@ -66,6 +72,7 @@ export default function Project(props: {
       }
 
       if (command.action === "discover") {
+        setRegistration(output.inspector)
         setCatalog(output)
 
         if (!output.devices?.some((d) => d.udid === udid())) setDevice("")
@@ -78,8 +85,14 @@ export default function Project(props: {
       }
 
       if (command.action === "schemes") {
+        const registered = output.inspector ?? registration()
+        setRegistration(registered)
         setSchemes(output.schemes ?? [])
-        setScheme(output.schemes?.[0] ?? "")
+        setScheme(
+          registered?.project === command.project && output.schemes?.includes(registered.scheme)
+            ? registered.scheme
+            : (output.schemes?.[0] ?? ""),
+        )
       }
 
       if (command.action === "boot" || command.action === "shutdown") {
@@ -120,7 +133,7 @@ export default function Project(props: {
               value={project()}
               onChange={(e) => {
                 const path = e.currentTarget.value
-                setInspect(false)
+                setOverride(undefined)
                 setProject(path)
                 setScheme("")
                 setSchemes([])
@@ -144,7 +157,10 @@ export default function Project(props: {
               aria-label="Xcode scheme"
               disabled={!!pending() || !schemes().length}
               value={scheme()}
-              onChange={(e) => setScheme(e.currentTarget.value)}
+              onChange={(e) => {
+                setScheme(e.currentTarget.value)
+                setOverride(undefined)
+              }}
             >
               <Show when={!schemes().length}>
                 <option value="">Select scheme</option>
@@ -180,7 +196,7 @@ export default function Project(props: {
             type="checkbox"
             disabled={!!pending()}
             checked={inspect()}
-            onChange={(e) => setInspect(e.currentTarget.checked)}
+            onChange={(e) => setOverride(e.currentTarget.checked)}
           />
           Enable inspector on relaunch
         </label>

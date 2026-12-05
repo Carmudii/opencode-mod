@@ -1,17 +1,34 @@
 export * as IosProject from "./ios-project.js"
 
 import { Schema } from "effect"
+import { optional } from "./schema.js"
 import { Session } from "./session.js"
 
 const project = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))
 const udid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i))
 const scheme = Schema.String.check(Schema.isPattern(/^[^-\s\x00-\x1f][^\x00-\x1f\x7f]{0,254}$/))
+const bundleId = Schema.String.check(
+  Schema.isMaxLength(255),
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+$/i),
+)
+const identity = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+export const InspectorState = Schema.Literals([
+  "app-missing",
+  "sdk-missing",
+  "installed",
+  "active",
+  "unknown",
+]).annotate({
+  identifier: "IosProject.InspectorState",
+})
+export type InspectorState = typeof InspectorState.Type
 export const Command = Schema.Union([
   Schema.Struct({ action: Schema.Literal("discover") }),
+  Schema.Struct({ action: Schema.Literal("inspectorStatus"), udid }),
   Schema.Struct({
     action: Schema.Literal("runtimeLogs"),
     udid,
-    bundleId: Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+$/i)),
+    bundleId,
   }),
   Schema.Struct({ action: Schema.Literal("schemes"), project }),
   Schema.Struct({ action: Schema.Literals(["boot", "shutdown"]), udid }),
@@ -36,5 +53,16 @@ export const Output = Schema.Struct({
     ),
   ),
   bundleId: Schema.optionalKey(Schema.String),
+  inspector: optional(
+    Schema.Struct({
+      project,
+      scheme,
+      bundleId,
+      state: optional(InspectorState),
+      buildId: optional(identity),
+      runtimeSessionId: optional(identity),
+      targetFPS: optional(Schema.Literals([30, 60])),
+    }),
+  ),
 })
 export type Output = typeof Output.Type

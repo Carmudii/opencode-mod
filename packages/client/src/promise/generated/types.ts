@@ -337,6 +337,8 @@ export type SessionStatus =
 
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
+export type IosProjectInspectorState = "app-missing" | "sdk-missing" | "installed" | "active" | "unknown"
+
 export type IosReviewViewHierarchy =
   | {
       path: Array<number>
@@ -5002,6 +5004,7 @@ export type ExperimentalIosProjectRunInput = {
   readonly sessionID: string
   readonly command:
     | { readonly action: "discover" }
+    | { readonly action: "inspectorStatus"; readonly udid: string }
     | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
     | { readonly action: "schemes"; readonly project: string }
     | { readonly action: "boot" | "shutdown"; readonly udid: string }
@@ -5026,6 +5029,15 @@ export type ExperimentalIosProjectRunOutput = {
   schemes?: Array<string>
   devices?: Array<{ udid: string; name: string; state: string; runtime: string }>
   bundleId?: string
+  inspector?: {
+    project: string
+    scheme: string
+    bundleId: string
+    state?: IosProjectInspectorState
+    buildId?: string
+    runtimeSessionId?: string
+    targetFPS?: 30 | 60
+  }
 }
 
 export type ExperimentalIosPreviewRunInput = {

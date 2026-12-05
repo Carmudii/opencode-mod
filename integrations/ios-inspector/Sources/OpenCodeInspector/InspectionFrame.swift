@@ -281,6 +281,7 @@ private final class FrameOutput: @unchecked Sendable {
     }
     private let target = Target()
     private let session: UUID
+    private let rate: InspectorRefresh.FrameRate
     private let leaseURL: URL
     private let output: FrameOutput
     private let windows: @MainActor () -> [UIWindow]
@@ -295,10 +296,11 @@ private final class FrameOutput: @unchecked Sendable {
     private var previous: (ObjectIdentifier, UIInterfaceOrientation)?
     private var leaseBytes: Data?
 
-    init(directory: URL, session: UUID, windows: @escaping @MainActor () -> [UIWindow]) {
+    init(directory: URL, session: UUID, rate: InspectorRefresh.FrameRate, windows: @escaping @MainActor () -> [UIWindow]) {
         leaseURL = directory.appendingPathComponent("inspection-lease.json")
         output = FrameOutput(directory)
         self.session = session
+        self.rate = rate
         self.windows = windows
         super.init()
         generation = output.invalidate()
@@ -323,7 +325,7 @@ private final class FrameOutput: @unchecked Sendable {
         lease = next
         guard link == nil else { return }
         let display = CADisplayLink(target: target, selector: #selector(Target.tick))
-        display.preferredFramesPerSecond = 30
+        display.preferredFramesPerSecond = rate.rawValue
         display.add(to: .main, forMode: .common)
         link = display
     }

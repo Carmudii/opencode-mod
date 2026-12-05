@@ -63,6 +63,12 @@ private func startInspectorIfNeeded() {
 #endif
 ```
 
+For a 60 Hz paired-frame target in this Debug app, add `inspectionFrameRate: .fps60,`
+between `enableViewHierarchy` and `onError` above. The default is 30 Hz. After
+rebuilding and relaunching, verify `refresh.inspectionFrameTargetFPS` in the current
+launch’s `view-scene-info.json`. The value records configuration, even while a scene
+is ineligible for capture.
+
 Call the method after presenting the window, for example immediately after your existing `makeKeyAndVisible()` call. If an `AppDelegate` or coordinator owns the window, retain the listener there and adapt the `windowScene` lookup accordingly.
 
 ```swift
@@ -76,6 +82,14 @@ startInspectorIfNeeded()
 1. Build the app target in **Debug** for an iOS simulator and install the new build.
 2. In OpenCode, open **iOS Simulator → Tools → Project and build**. Select the same project, scheme, and simulator, check **Enable inspector on relaunch**, then choose **Relaunch**. If you launch from Xcode, enable `--export-inspector` under **Edit Scheme → Run → Arguments → Arguments Passed On Launch** and run the app again.
 3. Bring the app to the foreground and open **Inspect 2D**. The tree may initially show **Accessibility hierarchy**. When the label changes to **UIKit view hierarchy**, select a view and check its class name in **Properties**. **Live** can also pick from UIKit geometry paired with the displayed image while the app scrolls. To enable this after upgrading the SDK, rebuild and reinstall the Debug app with the packaged manifest and relaunch it as above. Unsupported apps or scenes use the accessibility hierarchy.
+
+For simulator schemes registered with a local Inspector builder, the dashboard and
+the `ios_project` agent tool use that builder for **Build**, **Install** and
+**Relaunch**. **Relaunch** enables the Inspector by default. The **Inspector SDK**
+status reflects the app installed on the selected simulator, including installs
+made outside OpenCode. **Active** means that the current app started the SDK.
+**Receiving frames** appears when the dashboard decodes fresh frames from that
+build and running instance. **Target 60 fps** shows the app’s configured rate.
 
 ### If Inspect still shows XCTest elements
 

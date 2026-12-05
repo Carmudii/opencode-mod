@@ -82,7 +82,11 @@ A Debug Simulator app that enables `enableViewHierarchy` and packages a build ID
 `refresh.inspectionFrame` in `view-scene-info.json`. A local reader renews
 `inspection-lease.json` with version 1, the discovery session UUID, bundle ID, build ID
 and an absolute Unix expiry up to five seconds ahead. While the foreground scene is
-eligible, a common-mode display link samples at up to 30 Hz. The producer atomically
+eligible, a common-mode display link targets 30 Hz by default. To target 60 Hz
+in a specific Debug app, pass `inspectionFrameRate: .fps60` after
+`enableViewHierarchy: true` in its `InspectorRefresh` initializer and rebuild.
+`refresh.inspectionFrameTargetFPS` reports the requested cadence. Achieved frame
+rate depends on the display and the cost of capturing and delivering each sample. The producer atomically
 replaces `inspection-latest.json` with one sequence-numbered JPEG and its UIKit layer
 rows from the same presentation-tree sample. A busy encoder skips ticks. Readers
 should validate session, build, timestamp and sequence before enabling hit testing.

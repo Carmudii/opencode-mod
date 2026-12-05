@@ -8,28 +8,36 @@ struct RefreshStamp: Encodable {
     let componentCapture: Bool
     let viewHierarchy: Bool
     let inspectionFrame: Bool
+    let inspectionFrameTargetFPS: Int?
 }
 
 /// Retain this handle while the app wants to serve local refresh requests.
 @MainActor public final class InspectorRefresh {
+    /// Preferred display-link cadence for paired UIKit frames in an eligible foreground scene.
+    public enum FrameRate: Int {
+        case fps30 = 30
+        case fps60 = 60
+    }
+
     private struct Request: Decodable { let version: Int; let sessionId, nonce: UUID }
     private var frames: InspectorFrameProducer?
     private var preview: InspectorPreviewChannel?
     private let listener: DispatchSourceFileSystemObject
 
     public init(windows: @escaping @MainActor () -> [UIWindow], enablePreview: Bool = false, enableComponentCapture: Bool = false,
-                enableViewHierarchy: Bool = false,
+                enableViewHierarchy: Bool = false, inspectionFrameRate: FrameRate = .fps30,
                 onError: @escaping @MainActor (Error) -> Void) throws {
         let sessionId = UUID()
         var lastNonce: UUID?
         @MainActor func capture() throws {
             let stamp = RefreshStamp(sessionId: sessionId, nonce: lastNonce, componentCapture: enableComponentCapture,
-                                     viewHierarchy: enableViewHierarchy, inspectionFrame: enableViewHierarchy)
+                                     viewHierarchy: enableViewHierarchy, inspectionFrame: enableViewHierarchy,
+                                     inspectionFrameTargetFPS: enableViewHierarchy ? inspectionFrameRate.rawValue : nil)
             try OpenCodeInspector.capture(windows: windows(), refresh: stamp,
                                           previewEnabled: enablePreview && InspectorPreviewChannel.enabled)
         }
         let directory = try OpenCodeInspector.directory()
-        let frames = enableViewHierarchy ? InspectorFrameProducer(directory: directory, session: sessionId, windows: windows) : nil
+        let frames = enableViewHierarchy ? InspectorFrameProducer(directory: directory, session: sessionId, rate: inspectionFrameRate, windows: windows) : nil
         self.frames = frames
         let requestURL = directory.appendingPathComponent("request.json")
         let fd = open(directory.path, O_EVTONLY)

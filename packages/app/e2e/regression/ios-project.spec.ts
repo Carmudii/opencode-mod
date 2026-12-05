@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test"
+import { holdRoute, sessionHref } from "../utils/app"
+import { registeredInspectorProject } from "../utils/ios-project"
 import { openSession } from "../utils/workspace"
 
 test("project toolbar boots a shutdown simulator and surfaces the selected scheme's build diagnostic", async ({
@@ -62,6 +64,8 @@ test("project toolbar boots a shutdown simulator and surfaces the selected schem
   await page.route("**/ios-project/run", async (route) => {
     const { command, sessionID } = route.request().postDataJSON()
     expect(sessionID).toBe("ses_xcode")
+
+    if (command.action === "inspectorStatus") return route.fulfill({ json: { log: "" } })
 
     if (command.action === "discover")
       return route.fulfill({
@@ -150,3 +154,185 @@ test("project toolbar boots a shutdown simulator and surfaces the selected schem
   await expect(toolbar.getByRole("alert")).toHaveText("Demo.swift:3: error: unresolved reference")
   await expect(toolbar.getByLabel("Project simulator")).toHaveValue(udid)
 })
+
+test("the simulator panel follows external SDK installs, launches and ordinary rebuilds", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page)
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("App not installed")
+  for (const [state, label] of [
+    ["installed", "Installed"],
+    ["active", "Active"],
+    ["sdk-missing", "SDK missing"],
+  ] as const) {
+    fixture.setState(state)
+    await page.clock.fastForward(16_000)
+    await expect(status).toContainText(label)
+  }
+  expect(fixture.operations).toEqual([])
+})
+
+test("registered project actions follow the selected scheme and explicit relaunch preference", async ({ page }) => {
+  const fixture = await registeredInspectorProject(page)
+  await expect(page.getByRole("status", { name: "Inspector SDK" })).toContainText("App not installed")
+  await page.getByRole("button", { name: "Tools", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Tools" })
+  await dialog.getByText("Project and build", { exact: true }).click()
+  const toolbar = dialog.getByRole("region", { name: "Xcode project" })
+  await toolbar.getByRole("button", { name: "Discover projects and simulators" }).click()
+  await toolbar.getByLabel("Xcode project", { exact: true }).selectOption(fixture.project)
+  await expect(toolbar.getByLabel("Xcode scheme")).toHaveValue(fixture.scheme)
+  await toolbar.getByLabel("Project simulator").selectOption("a")
+  const inspect = toolbar.getByRole("checkbox", { name: "Enable inspector on relaunch" })
+  await expect(inspect).toBeChecked()
+  for (const action of ["build", "install", "relaunch"]) {
+    await toolbar.getByRole("button", { name: action, exact: true }).click()
+    await expect(toolbar.getByText(action + " completed", { exact: true })).toBeVisible()
+  }
+  await inspect.uncheck()
+  await toolbar.getByRole("button", { name: "relaunch", exact: true }).click()
+  const selected = { project: fixture.project, scheme: fixture.scheme, udid: "a" }
+  await expect
+    .poll(() => fixture.operations)
+    .toEqual([
+      { action: "build", ...selected },
+      { action: "install", ...selected },
+      { action: "relaunch", ...selected, inspect: true },
+      { action: "relaunch", ...selected, inspect: false },
+    ])
+})
+
+test("changing simulator drops the previous registration and its polling timer", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page)
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("App not installed")
+  await page.getByRole("button", { name: /^Simulator device/ }).click()
+  await page.getByRole("option", { name: "Phone B", exact: true }).click()
+  await expect.poll(() => fixture.probes.at(-1)).toBe("b")
+  await expect(status).toHaveCount(0)
+  const probes = [...fixture.probes]
+  await page.clock.fastForward(32_000)
+  expect(fixture.probes).toEqual(probes)
+})
+
+test("an active inspector reports receiving frames only after its first paired frame arrives", async ({ page }) => {
+  const fixture = await registeredInspectorProject(page, { frames: true })
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  try {
+    await expect(status).toContainText("Inspector SDK · Active")
+    fixture.publishFrame()
+    await expect(status).toContainText("Inspector SDK · Receiving frames")
+  } finally {
+    fixture.publishFrame()
+  }
+})
+
+test("session changes stop background probes and isolate registration on the same device", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page)
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("App not installed")
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_other")}"]`).click()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await expect(page.getByRole("button", { name: /^Simulator device/ })).toContainText("Phone A")
+  await expect(status).toHaveCount(0)
+  const previous = [...fixture.probes]
+  await page.clock.fastForward(32_000)
+  expect(fixture.probes).toEqual(previous)
+})
+
+test("a slow SDK status response stays the only poll in flight", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page)
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("App not installed")
+  const delayed = await holdRoute(page, "**/ios-project/run")
+  try {
+    fixture.setState("installed")
+    await page.clock.fastForward(16_000)
+    const request = await delayed.arrived
+    expect(request.postDataJSON().command).toEqual({ action: "inspectorStatus", udid: "a" })
+    await page.clock.fastForward(16_000)
+    expect(delayed.requests).toHaveLength(1)
+    delayed.release()
+    await expect(status).toContainText("Installed")
+  } finally {
+    delayed.release()
+  }
+})
+
+test("registered inspector polling recovers after a transient status failure", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page)
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("App not installed")
+  fixture.failStatusReads(true)
+  await page.clock.fastForward(16_000)
+  await expect(status).toContainText("Status unavailable")
+  fixture.failStatusReads(false)
+  fixture.setState("installed")
+  await page.clock.fastForward(16_000)
+  await expect(status).toContainText("Installed")
+})
+
+test("an idle source keeps its Capture image and stops reporting fresh frames", async ({ page }) => {
+  const fixture = await registeredInspectorProject(page, { frames: true })
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  const image = page.getByRole("img", { name: "Simulator screenshot", exact: true })
+  await expect(status).toContainText("Active")
+  fixture.publishFrame()
+  await expect(status).toContainText("Receiving frames")
+  const pinned = await image.getAttribute("src")
+  expect(pinned).toMatch(/^data:image\/jpeg/)
+  await expect(status).toContainText("Inspector SDK · Active")
+  await expect(image).toHaveAttribute("src", pinned!)
+})
+
+test("an ordinary external reinstall takes precedence over a recent packet from the same bundle", async ({ page }) => {
+  await page.clock.install()
+  const fixture = await registeredInspectorProject(page, { frames: true })
+  const status = page.getByRole("status", { name: "Inspector SDK" })
+  await expect(status).toContainText("Inspector SDK · Active")
+  const delayed = await holdRoute(page, "**/ios-project/run")
+  try {
+    await page.clock.fastForward(16_000)
+    await delayed.arrived
+    fixture.publishFrame()
+    await expect(status).toContainText("Inspector SDK · Receiving frames")
+    await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100))
+    fixture.setState("sdk-missing")
+    delayed.release()
+    await expect(status).toContainText("Inspector SDK · SDK missing")
+  } finally {
+    fixture.publishFrame()
+    delayed.release()
+  }
+})
+
+for (const field of ["buildId", "runtimeSessionId"] as const) {
+  test(
+    "an active registration with a different " + field + " rejects a recent same-bundle packet",
+    async ({ page }) => {
+      await page.clock.install()
+      const fixture = await registeredInspectorProject(page, { frames: true })
+      const status = page.getByRole("status", { name: "Inspector SDK" })
+      await expect(status).toContainText("Inspector SDK · Active")
+      await expect(status).toContainText("Target 60 fps")
+      const delayed = await holdRoute(page, "**/ios-project/run")
+      try {
+        await page.clock.fastForward(16_000)
+        await delayed.arrived
+        fixture.publishFrame()
+        await expect(status).toContainText("Inspector SDK · Receiving frames")
+        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100))
+        fixture.replaceIdentity(field)
+        delayed.release()
+        await expect(status).toContainText("Inspector SDK · Active")
+      } finally {
+        fixture.publishFrame()
+        delayed.release()
+      }
+    },
+  )
+}

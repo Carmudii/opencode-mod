@@ -2473,6 +2473,7 @@ export type ExperimentalIosProjectRunInput = {
   readonly sessionID: Session.ID
   readonly command:
     | { readonly action: "discover" }
+    | { readonly action: "inspectorStatus"; readonly udid: string }
     | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
     | { readonly action: "schemes"; readonly project: string }
     | { readonly action: "boot" | "shutdown"; readonly udid: string }
@@ -2501,6 +2502,17 @@ export type ExperimentalIosProjectRunOutput = {
     readonly runtime: string
   }>
   readonly bundleId?: string
+  readonly inspector?:
+    | {
+        readonly project: string
+        readonly scheme: string
+        readonly bundleId: string
+        readonly state?: ("app-missing" | "sdk-missing" | "installed" | "active" | "unknown") | undefined
+        readonly buildId?: string | undefined
+        readonly runtimeSessionId?: string | undefined
+        readonly targetFPS?: 30 | 60 | undefined
+      }
+    | undefined
 }
 export type ExperimentalIosProjectRunOperation<E = never> = (
   input: ExperimentalIosProjectRunInput,

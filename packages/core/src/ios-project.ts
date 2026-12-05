@@ -1,11 +1,13 @@
 import { simulatorToolEnvironment } from "./ios-simulator-xcode.js"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdir, opendir, realpath } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, opendir, realpath, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path"
 import { invalidateNativePointer } from "./ios-simulator-native-pointer.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
+import { inspectorProfile, inspectorProduct } from "./ios-inspector-profile.js"
+import { inspectorStatus } from "./ios-inspector-status.js"
 import { IosProject } from "@opencode/schema/ios-project"
 import { Flock } from "@opencode/util/flock"
 import { Effect, Schema } from "effect"
@@ -35,7 +37,7 @@ async function discover(root: string, signal: AbortSignal) {
 }
 
 function execute(
-  tool: "xcodebuild" | "simctl" | "plutil" | "ps",
+  tool: "xcodebuild" | "simctl" | "plutil" | "ps" | { builder: string },
   args: string[],
   cwd: string,
   signal: AbortSignal,
@@ -45,8 +47,14 @@ function execute(
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
     const child = spawn(
-      tool === "ps" ? "/bin/ps" : tool === "plutil" ? "/usr/bin/plutil" : "/usr/bin/xcrun",
-      tool === "plutil" || tool === "ps" ? args : [tool, ...args],
+      typeof tool === "object"
+        ? tool.builder
+        : tool === "ps"
+          ? "/bin/ps"
+          : tool === "plutil"
+            ? "/usr/bin/plutil"
+            : "/usr/bin/xcrun",
+      typeof tool === "object" || tool === "plutil" || tool === "ps" ? args : [tool, ...args],
       {
         cwd,
         env: { ...simulatorToolEnvironment(), ...(logs && { LC_ALL: "C", TZ: "UTC" }) },
@@ -68,24 +76,31 @@ function execute(
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-32768)
     })
-    function cancel() {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL")
-        } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) child.kill("SIGKILL")
-        }
+    let escalation: ReturnType<typeof setTimeout> | undefined
+    function killGroup(kind: "SIGTERM" | "SIGKILL") {
+      if (!child.pid) return
+      try {
+        process.kill(-child.pid, kind)
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) child.kill(kind)
       }
+    }
+    function cancel() {
+      if (typeof tool !== "object") return killGroup("SIGKILL")
+      // Registered adapters remove private Xcode descriptors in their TERM handler.
+      killGroup("SIGTERM")
+      escalation = setTimeout(() => killGroup("SIGKILL"), 3000).unref()
     }
     signal.addEventListener("abort", cancel, { once: true })
     child.on("error", reject)
     child.on("close", (code, termination) => {
+      clearTimeout(escalation)
       signal.removeEventListener("abort", cancel)
       if (signal.aborted) return reject(signal.reason)
       if (code !== 0)
         return reject(
           new Error(
-            `${tool} exited ${code ?? termination}\n${logs ? "" : stdout.slice(-12000)}\n${stderr.slice(-12000)}`,
+            `${typeof tool === "object" ? "Inspector build" : tool} exited ${code ?? termination}\n${logs ? "" : stdout.slice(-12000)}\n${stderr.slice(-12000)}`,
           ),
         )
       if (json && overflow) return reject(new Error(`${tool} JSON exceeds size limit`))
@@ -147,6 +162,16 @@ export function permissionFor(directory: string, command: IosProject.Command) {
   }
 }
 
+export const effectiveProjectCommand = (directory: string, command: IosProject.Command) =>
+  Effect.tryPromise({
+    try: async () => {
+      if (command.action !== "relaunch" || command.inspect !== undefined) return command
+      const profile = await inspectorProfile(await realpath(directory))
+      return { ...command, inspect: profile?.project === command.project && profile.scheme === command.scheme }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  })
+
 export async function runProject(
   directory: string,
   input: IosProject.Command,
@@ -180,9 +205,27 @@ export async function runProject(
         : [],
     )
   }
+  if (command.action === "inspectorStatus") {
+    const profile = await inspectorProfile(root)
+    if (!profile) return { log: "" }
+    const { project, scheme, bundleId } = profile
+    return {
+      log: "",
+      inspector: { project, scheme, bundleId, ...(await inspectorStatus(command.udid, bundleId, signal)) },
+    }
+  }
   if (command.action === "discover") {
-    const [projects, available] = await Promise.all([discover(root, signal), devices()])
-    return { log: "", projects, devices: available }
+    const [projects, available, profile] = await Promise.all([
+      discover(root, signal),
+      devices(),
+      inspectorProfile(root),
+    ])
+    return {
+      log: "",
+      projects,
+      devices: available,
+      ...(profile && { inspector: { project: profile.project, scheme: profile.scheme, bundleId: profile.bundleId } }),
+    }
   }
   if ("udid" in command) {
     const device = (await devices()).find((d) => d.udid.toLowerCase() === command.udid.toLowerCase())
@@ -291,7 +334,16 @@ export async function runProject(
     JSON.parse(await run("xcodebuild", [...selector, "-list", "-json"], true)),
   )
   const schemes = (workspace ? list.workspace : list.project)?.schemes ?? []
-  if (command.action === "schemes") return { schemes, log: "" }
+  if (command.action === "schemes") {
+    const profile = await inspectorProfile(root)
+    return {
+      schemes,
+      log: "",
+      ...(profile?.project === project && {
+        inspector: { project, scheme: profile.scheme, bundleId: profile.bundleId },
+      }),
+    }
+  }
   if (!schemes.includes(command.scheme)) throw new Error("Select a scheme listed by this Xcode project")
   const key = createHash("sha256")
     .update(JSON.stringify([root, path, command.scheme, command.udid.toLowerCase()]))
@@ -299,9 +351,53 @@ export async function runProject(
   const cache = join(await realpath(homedir()), "Library", "Caches", "OpenCode", "ios-project", key)
   await mkdir(cache, { recursive: true, mode: 0o700 })
   if ((await realpath(cache)) !== cache) throw new Error("Invalid Xcode cache directory")
+  async function installProduct(app: string, bundleId: string, log: string, inspect: boolean) {
+    if (!("udid" in command)) throw new Error("Missing simulator")
+    const install = await run("simctl", ["install", command.udid, app])
+    const launch =
+      command.action === "relaunch"
+        ? await run("simctl", [
+            "launch",
+            "--terminate-running-process",
+            command.udid,
+            bundleId,
+            ...(inspect ? ["--export-inspector"] : []),
+          ])
+        : ""
+    return { bundleId, log: [log, install, "Installed " + bundleId, launch].filter(Boolean).join("\n") }
+  }
   const lease = await Flock.acquire(key, { dir: cache, signal, timeoutMs: 20 * 60_000 })
   try {
     signal.throwIfAborted()
+    const profile = command.action === "test" ? undefined : await inspectorProfile(root)
+    if (profile?.project === project && profile.scheme === command.scheme) {
+      const output = await mkdtemp(join(cache, "inspector-"))
+      try {
+        const log = await execute({ builder: profile.builder }, [command.udid, output], root, signal)
+        const app = await inspectorProduct(output)
+        const plist = join(app, "Info.plist")
+        if ((await realpath(plist)) !== plist) throw new Error("Invalid inspector application Info.plist")
+        const value = async (key: string) => (await run("plutil", ["-extract", key, "raw", "-o", "-", plist])).trim()
+        const [bundle, platform, packageType, executable] = await Promise.all(
+          ["CFBundleIdentifier", "DTPlatformName", "CFBundlePackageType", "CFBundleExecutable"].map(value),
+        )
+        if (bundle !== profile.bundleId || platform !== "iphonesimulator" || packageType !== "APPL")
+          throw new Error("Inspector product does not match registered simulator application")
+        if (!executable || executable !== basename(executable) || executable === "." || executable === "..")
+          throw new Error("Invalid inspector app executable")
+        const binary = await lstat(join(app, executable))
+        if (!binary.isFile() || !(binary.mode & 0o111)) throw new Error("Invalid inspector app executable")
+        if (command.action === "build") return { log, bundleId: profile.bundleId }
+        return await installProduct(
+          app,
+          profile.bundleId,
+          log,
+          command.action === "relaunch" && command.inspect !== false,
+        )
+      } finally {
+        await rm(output, { recursive: true, force: true })
+      }
+    }
     const build = join(cache, "DerivedData")
     await mkdir(build, { recursive: true, mode: 0o700 })
     if ((await realpath(build)) !== build) throw new Error("Invalid Xcode derived data directory")
@@ -341,18 +437,7 @@ export async function runProject(
     const bundleId = (await run("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", plist])).trim()
     if (!/^[a-z\d][a-z\d-]*(?:\.[a-z\d-]+)+$/i.test(bundleId))
       throw new Error("Invalid built application bundle identifier")
-    const install = await run("simctl", ["install", command.udid, app])
-    const launch =
-      command.action === "relaunch"
-        ? await run("simctl", [
-            "launch",
-            "--terminate-running-process",
-            command.udid,
-            bundleId,
-            ...(command.inspect ? ["--export-inspector"] : []),
-          ])
-        : ""
-    return { bundleId, log: [log, install, "Installed " + bundleId, launch].filter(Boolean).join("\n") }
+    return await installProduct(app, bundleId, log, command.action === "relaunch" && command.inspect === true)
   } finally {
     await lease.release()
   }

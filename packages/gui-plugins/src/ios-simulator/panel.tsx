@@ -40,6 +40,7 @@ import { liveHierarchy } from "./live-hierarchy"
 import type { Picture } from "./live-frame"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
+import InspectorStatus from "./inspector-status"
 import { ReviewTarget, type ReviewMeasurements } from "./review"
 import {
   elementLocator,
@@ -1738,12 +1739,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     setTools(false)
   }
   // Keep the selected scheme and any in-flight build when the Tools popover closes.
+  const [buildRevision, refreshBuildStatus] = createSignal(0)
   const projectTools = (
     <details class="sim-disclosure">
       <summary>{ctx.t("projectBuild")}</summary>
       <Project
         server={props.session.server}
         sessionID={props.session.id}
+        onBuild={() => refreshBuildStatus((value) => value + 1)}
         onDevice={(udid) => {
           changeDevice(udid)
           rediscover((v) => v + 1)
@@ -1939,6 +1942,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           </Popover>
         </div>
       </header>
+      <InspectorStatus
+        server={props.session.server}
+        sessionID={props.session.id}
+        udid={panel.visible() && visible() ? deviceId() : undefined}
+        revision={discovery() + buildRevision()}
+        receiving={sdkFrames.receiving()}
+      />
       <nav class="sim-side-switch" aria-label={ctx.t("inspectorPanes")}>
         <Button
           variant="ghost"

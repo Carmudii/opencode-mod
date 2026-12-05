@@ -83,6 +83,7 @@ export function packetCapture(packet: PresentedInspection, udid: string, scene: 
 
 export function inspectionFrames(source: () => Scope | undefined, onUnavailable: () => void) {
   const [latest, publish] = createSignal<PresentedInspection>()
+  const [receiving, setReceiving] = createSignal<Pick<Packet, "bundleId" | "buildId" | "runtimeSessionId">>()
   let restart: (() => void) | undefined
 
   createKeyed(
@@ -91,6 +92,7 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
       let current: AbortController
       let timer: ReturnType<typeof setTimeout>
       let expiry: ReturnType<typeof setTimeout>
+      let recent: ReturnType<typeof setTimeout>
       let cursor: string | undefined
       let identity: string | undefined
       let sequence = -1
@@ -102,6 +104,8 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
 
       function forget() {
         clearTimeout(expiry)
+        clearTimeout(recent)
+        setReceiving(undefined)
         publish(undefined)
       }
 
@@ -182,6 +186,15 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
         cursor = reply.cursor
         requireFresh = false
         publish({ ...reply, bitmap: image })
+        setReceiving((last) =>
+          last?.bundleId === reply.bundleId &&
+          last.buildId === reply.buildId &&
+          last.runtimeSessionId === reply.runtimeSessionId
+            ? last
+            : { bundleId: reply.bundleId, buildId: reply.buildId, runtimeSessionId: reply.runtimeSessionId },
+        )
+        clearTimeout(recent)
+        recent = setTimeout(() => setReceiving(undefined), 1800)
         renew()
       }
 
@@ -190,6 +203,7 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
       async function stream(signal: AbortSignal) {
         // Keep a single decoder and the newest waiting packet when the browser falls behind.
         let waiting: Reply | undefined
+        let connected = false
         let decoding: Promise<void> | undefined
         const streamController = new AbortController()
         const active = AbortSignal.any([signal, streamController.signal])
@@ -197,6 +211,7 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
         try {
           for await (const reply of key.api.inspectionFrames(query(), { signal: active })) {
             if (active.aborted) break
+            connected = true
 
             if (reply.kind === "unavailable") {
               streamController.abort()
@@ -240,6 +255,8 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
           await decoding
         } finally {
           streamController.abort()
+
+          if (!signal.aborted && connected) setReceiving(undefined)
         }
       }
 
@@ -313,5 +330,5 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
     { equals: (a, b) => a.api === b.api && a.session === b.session && a.udid === b.udid && a.bundleId === b.bundleId },
   )
 
-  return { latest, invalidate: () => restart?.() }
+  return { latest, receiving, invalidate: () => restart?.() }
 }

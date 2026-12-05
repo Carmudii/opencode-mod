@@ -1,5 +1,5 @@
 import { Instance } from "@opencode/core/instance/service"
-import { permissionFor, projectEffect } from "@opencode/core/ios-project"
+import { effectiveProjectCommand, permissionFor, projectEffect } from "@opencode/core/ios-project"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
@@ -15,13 +15,16 @@ export const makeIosProject = Effect.gen(function* () {
     if (session.location.workspaceID)
       return yield* new InvalidRequestError({ message: "Xcode requires a local session" })
     const directory = session.location.directory
+    const effective = yield* effectiveProjectCommand(directory, command).pipe(
+      Effect.mapError((error) => new InvalidRequestError({ message: error.message })),
+    )
     yield* Permission.Service.use((permission) =>
-      permission.assert({ sessionID, ...permissionFor(directory, command) }),
+      permission.assert({ sessionID, ...permissionFor(directory, effective) }),
     ).pipe(
       instances.provide(session),
       Effect.mapError((error) => new InvalidRequestError({ message: error.message })),
     )
-    return yield* projectEffect(directory, command).pipe(
+    return yield* projectEffect(directory, effective).pipe(
       Effect.mapError((error) => new ServiceUnavailableError({ service: "Xcode", message: error.message })),
     )
   })

@@ -333,6 +333,7 @@ export const RuntimeExport = Schema.Struct({
       componentCapture: Schema.optionalKey(Schema.Boolean),
       viewHierarchy: Schema.optionalKey(Schema.Boolean),
       inspectionFrame: optional(Schema.Boolean),
+      inspectionFrameTargetFPS: optional(Schema.Number),
     }),
   ),
   schemaVersion: Schema.Literal(1),
