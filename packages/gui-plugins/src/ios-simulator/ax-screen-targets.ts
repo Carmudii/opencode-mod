@@ -43,8 +43,8 @@ export function accessibilityVisibleRects(shot: Shot) {
   return rects
 }
 
-export function accessibilityTargets(shot: Shot): Target[] {
-  return Array.from(accessibilityVisibleRects(shot), ([index, rect]) => {
+export function accessibilityTargets(shot: Shot, rects = accessibilityVisibleRects(shot)): Target[] {
+  return Array.from(rects, ([index, rect]) => {
     const element = shot.elements[index]
     const { x, y, width, height } = element
     const left = rect.x - x

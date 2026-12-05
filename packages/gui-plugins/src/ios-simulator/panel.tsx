@@ -10,7 +10,7 @@ import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
-import { capture, settledCapture } from "./api"
+import { capture, sameTargetGeometry, settledCapture } from "./api"
 import Controls, { type DisplayFrame } from "./controls"
 import Hierarchy from "./hierarchy"
 import {
@@ -24,6 +24,7 @@ import {
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { InspectorOverlay, type CommentAnchor } from "./inspector-canvas"
+import { inspectGestures, type InspectAction } from "./inspect-action"
 import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
@@ -304,7 +305,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
       const [, shot] = await Promise.all([
         preview,
-        selected === undefined ? undefined : capture(api(), origin.udid, controller.signal, detail, "review"),
+        selected === undefined ? undefined : capture(api(), origin.udid, controller.signal, detail, "foreground"),
       ])
 
       if (controller.signal.aborted) return
@@ -782,6 +783,184 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       return draft ? [draft] : []
     }),
   )
+
+  const [sendingAction, setSendingAction] = createSignal(false)
+  let actionRequest: AbortController | undefined
+
+  const actionTarget = createMemo(() => {
+    if (!inspect() || view3D() || !visible() || !panel.visible() || frozen() || anchor() || liveReview() || draining())
+      return
+    const source = watching() ? liveScreen() : !frame.loading && !frame.error && current()
+    const index = watching() ? live.selected() : selectedIndex()
+    if (!source || source.revision !== revision() || index === undefined || !source.shot.elements[index]) return
+    return { source, index, watch: watching() }
+  })
+  type ActionTarget = NonNullable<ReturnType<typeof actionTarget>>
+  function sameActionTarget(a: ActionTarget, b: ActionTarget) {
+    if (a === b) return true
+    const first = a.source
+    const second = b.source
+    const old = first.shot.elements[a.index]
+    const row = second.shot.elements[b.index]
+    return (
+      a.watch &&
+      b.watch &&
+      first.udid === second.udid &&
+      first.scene === second.scene &&
+      first.revision === second.revision &&
+      first.shot.width === second.shot.width &&
+      first.shot.height === second.shot.height &&
+      old.identifier === row.identifier &&
+      old.role === row.role &&
+      old.label === row.label &&
+      old.path !== undefined &&
+      old.path.join("/") === row.path?.join("/") &&
+      !conflictingApplications(first.shot, second.shot)
+    )
+  }
+  createKeyed(actionTarget, () => onCleanup(() => actionRequest?.abort()), { equals: sameActionTarget })
+  onCleanup(() => actionRequest?.abort())
+
+  async function sendInspectAction(direction: InspectAction) {
+    const pressed = actionTarget()
+    if (!pressed || sendingAction()) return
+    const { source, index } = pressed
+    const original = source.shot.elements[index]
+    const client = api()
+    const session = props.session.id
+    const controller = new AbortController()
+    const signal = controller.signal
+    actionRequest = controller
+    setSendingAction(true)
+    let refreshNeeded = false
+    const valid = () => {
+      const active = actionTarget()
+      return (
+        !signal.aborted &&
+        active &&
+        sameActionTarget(pressed, active) &&
+        client === api() &&
+        session === props.session.id
+      )
+    }
+    try {
+      const shot = await capture(
+        client,
+        source.udid,
+        signal,
+        source.shot.hierarchyKind === "accessibility" ? "quick" : "full",
+        "foreground",
+      )
+      if (!valid()) return
+      refreshNeeded = true
+      const base = { ...source, native: undefined, shot }
+      const changed = () => new Error(ctx.t("gestureChanged"))
+      const before = source.native
+        ? source.native.scene.screen.interfaceOrientation
+        : source.shot.elements[0]?.attributes?.interfaceOrientation
+      const after = shot.elements[0]?.attributes?.interfaceOrientation
+      if (
+        ("udid" in shot && shot.udid !== source.udid) ||
+        source.shot.width !== shot.width ||
+        source.shot.height !== shot.height ||
+        (before && after && before !== after) ||
+        conflictingApplications(source.shot, shot)
+      )
+        throw changed()
+      let next: SceneCapture = base
+      let match: number | undefined
+      if (source.native) {
+        const target = selectedLayer(source, index)
+        const foreground = measuredForeground(shot)
+        if (!target || !foreground || foreground.bundleId !== source.native.scene.bundleId) throw changed()
+        const result = await readScreenHierarchy(base, foreground, signal)
+        if (!valid()) return
+        if (!result.capture) throw changed()
+        next = result.capture
+        match = relocateLayer(target, next)
+        if (match === undefined || !next.shot.elements[match]) throw changed()
+        const confirmed = await capture(client, source.udid, signal, "full", "foreground")
+        if (!valid()) return
+        if (
+          ("udid" in confirmed && confirmed.udid !== source.udid) ||
+          conflictingApplications(shot, confirmed) ||
+          !sameTargetGeometry(shot, confirmed)
+        )
+          throw changed()
+        if (confirmed.image !== shot.image) {
+          const region = next.shot.elements[match]
+          const [before, after] = await Promise.all([thumbnail(shot, region), thumbnail(confirmed, region)])
+          if (!before || before !== after) throw changed()
+        }
+      } else {
+        match = matchingElement(shot, elementLocator(source.shot, original))
+      }
+      const element = match === undefined ? undefined : next.shot.elements[match]
+      if (
+        match === undefined ||
+        !element ||
+        element.label !== original.label ||
+        element.role !== original.role ||
+        element.identifier !== original.identifier
+      )
+        throw changed()
+      const action = inspectGestures(next, match)?.(direction)
+      if (!action) throw changed()
+      if (valid()) await client.action({ udid: source.udid, action }, { signal })
+    } catch (error) {
+      if (valid())
+        ctx.toast.show({ title: error instanceof Error ? error.message : ctx.t("gestureChanged"), variant: "error" })
+    } finally {
+      const reload = refreshNeeded && valid()
+      actionRequest = undefined
+      setSendingAction(false)
+      if (reload) {
+        const saved = inspectSidebar()
+        batch(() => {
+          clearSelection()
+          if (direction !== "click") resume.scrolledDevice = source.udid
+          changeScene((v) => v + 1)
+          refresh((v) => v + 1)
+          retainSidebar(saved && { ...saved, scene: scene(), revision: revision() })
+        })
+      }
+    }
+  }
+
+  function InspectActions(actionProps: { children: JSX.Element }) {
+    const controls = [
+      ["click", "clickSelected", "select-element"],
+      ["up", "scrollSelectedUp", "arrow-up"],
+      ["down", "scrollSelectedDown", "arrow-up"],
+      ["left", "scrollSelectedLeft", "arrow-left"],
+      ["right", "scrollSelectedRight", "arrow-right"],
+    ] as const
+    const gestures = createMemo(() => {
+      const t = actionTarget()
+      return t && inspectGestures(t.source, t.index)
+    })
+    return (
+      <div class="sim-selection-actions">
+        {actionProps.children}
+        <Show when={inspect() && !view3D() && !liveReview()}>
+          {controls.map(([direction, label, icon]) => (
+            <IconButton
+              variant="ghost"
+              aria-label={ctx.t(label)}
+              title={ctx.t(label)}
+              disabled={sendingAction() || !gestures()?.(direction)}
+              onClick={() => void sendInspectAction(direction)}
+              icon={
+                <span classList={{ "sim-arrow-down": direction === "down" }}>
+                  <ctx.ui.Icon name={icon} />
+                </span>
+              }
+            />
+          ))}
+        </Show>
+      </div>
+    )
+  }
 
   function clearSelection() {
     closeLiveReview()
@@ -1566,20 +1745,22 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                                   <code dir="ltr">{row.identifier}</code>
                                 </Show>
                               </div>
-                              <IconButton
-                                variant="ghost"
-                                aria-label={ctx.t("commentElement")}
-                                title={ctx.t("commentElement")}
-                                icon={<ctx.ui.Icon name="comment" />}
-                                onClick={(event) => {
-                                  const trigger = event.currentTarget
-                                  const box = trigger.getBoundingClientRect()
+                              <InspectActions>
+                                <IconButton
+                                  variant="ghost"
+                                  aria-label={ctx.t("commentElement")}
+                                  title={ctx.t("commentElement")}
+                                  icon={<ctx.ui.Icon name="comment" />}
+                                  onClick={(event) => {
+                                    const trigger = event.currentTarget
+                                    const box = trigger.getBoundingClientRect()
 
-                                  if (watching()) return
-                                  freeze(row.capture)
-                                  setAnchor({ trigger, x: box.left, y: box.bottom })
-                                }}
-                              />
+                                    if (watching()) return
+                                    freeze(row.capture)
+                                    setAnchor({ trigger, x: box.left, y: box.bottom })
+                                  }}
+                                />
+                              </InspectActions>
                             </div>
                             <ReviewTarget
                               {...props}
@@ -1634,21 +1815,23 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                           <h3 dir="auto">
                             {element().label || element().identifier || element().role || ctx.t("element")}
                           </h3>
-                          <IconButton
-                            variant="ghost"
-                            aria-label={ctx.t("commentElement")}
-                            title={ctx.t("commentElement")}
-                            icon={<ctx.ui.Icon name="comment" />}
-                            disabled={!liveScreen() || liveReviewLoading()}
-                            onClick={(event) => {
-                              const index = live.selected()
+                          <InspectActions>
+                            <IconButton
+                              variant="ghost"
+                              aria-label={ctx.t("commentElement")}
+                              title={ctx.t("commentElement")}
+                              icon={<ctx.ui.Icon name="comment" />}
+                              disabled={!liveScreen() || liveReviewLoading()}
+                              onClick={(event) => {
+                                const index = live.selected()
 
-                              if (index === undefined) return
-                              const trigger = event.currentTarget
-                              const box = trigger.getBoundingClientRect()
-                              void reviewLive(element(), { trigger, x: box.left, y: box.bottom }, index)
-                            }}
-                          />
+                                if (index === undefined) return
+                                const trigger = event.currentTarget
+                                const box = trigger.getBoundingClientRect()
+                                void reviewLive(element(), { trigger, x: box.left, y: box.bottom }, index)
+                              }}
+                            />
+                          </InspectActions>
                         </div>
                         <InspectorDetails
                           element={element()}

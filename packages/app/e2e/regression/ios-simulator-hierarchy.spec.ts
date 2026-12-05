@@ -4,6 +4,7 @@ import {
   composerColors,
   mockIosReview,
   mockReviewPhones,
+  openInspectActionTarget,
   mockTimetableCapture,
   mockViewHierarchy,
 } from "../utils/ios-review"
@@ -158,6 +159,67 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   expect(text.split(note)).toHaveLength(2)
   await expect.poll(() => prompts).toEqual([sessionID])
   await expect(cards).toHaveCount(0)
+})
+
+test("Inspect clicks the selected element and scrolls in four directions without leaving inspection", async ({
+  page,
+}) => {
+  const { actions, target, tree, panel, properties } = await openInspectActionTarget(page)
+  const inspect = panel.getByRole("button", { name: "Inspect", exact: true })
+  const comment = properties.getByRole("button", { name: "Add review comment", exact: true })
+  await expect(comment).toBeVisible()
+  // The selected element moves before its action is validated.
+  target.x = 40
+  target.y = 85
+  const labels = ["Click selected element", "Scroll up", "Scroll down", "Scroll left", "Scroll right"]
+  for (const [index, label] of labels.entries()) {
+    const button = properties.getByRole("button", { name: label, exact: true })
+    await button.click()
+    await expect(tree.getByRole("treeitem", { name: new RegExp("^Updates " + (index + 1) + "\\b") })).toBeVisible()
+    await expect(inspect).toHaveAttribute("aria-pressed", "true")
+    expect(actions).toHaveLength(index + 1)
+    const action = actions[index]
+    if (index === 0) {
+      expect(action).toEqual({ type: "tap", x: target.x + target.width / 2, y: target.y + target.height / 2 })
+      continue
+    }
+    if (action.type !== "swipe") throw new Error("Expected swipe from " + label)
+    const dx = action.toX - action.fromX
+    const dy = action.toY - action.fromY
+    expect([Math.sign(dx), Math.sign(dy)]).toEqual(
+      [
+        [0, 1],
+        [0, -1],
+        [1, 0],
+        [-1, 0],
+      ][index - 1],
+    )
+    for (const x of [action.fromX, action.toX]) {
+      expect(x).toBeGreaterThanOrEqual(target.x)
+      expect(x).toBeLessThan(target.x + target.width)
+    }
+    for (const y of [action.fromY, action.toY]) {
+      expect(y).toBeGreaterThanOrEqual(target.y)
+      expect(y).toBeLessThan(target.y + target.height)
+    }
+  }
+})
+
+test("Inspect guards the selected action when fresh geometry belongs to a replacement", async ({ page }) => {
+  const { actions, target, tree, panel, properties } = await openInspectActionTarget(page)
+  const refresh = await holdRoute(page, "**/ios-simulator/snapshot?*")
+  try {
+    await properties.getByRole("button", { name: "Click selected element", exact: true }).click()
+    await refresh.arrived
+    expect(actions).toEqual([])
+    target.label = "Departed"
+  } finally {
+    refresh.release()
+  }
+  await expect(tree.getByRole("treeitem", { name: /Departed/ })).toBeVisible()
+  await expect(properties.getByRole("heading", { name: "Reserve", exact: true })).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true")
+  expect(actions).toEqual([])
 })
 
 test("Interact keeps the filtered hierarchy and selected properties until the simulator changes", async ({ page }) => {

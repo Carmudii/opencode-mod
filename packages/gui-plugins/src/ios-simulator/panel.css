@@ -346,7 +346,18 @@
   color: var(--v2-text-text-muted);
   font-size: 12px;
 }
+.sim-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-inline-size: 100%;
+}
+.sim-arrow-down {
+  display: inline-flex;
+  transform: rotate(180deg);
+}
 .sim-selection {
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;

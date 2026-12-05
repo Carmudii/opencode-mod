@@ -7,10 +7,10 @@ export async function capture(
   udid: string,
   signal: AbortSignal,
   detail?: "quick" | "full",
-  priority?: "review",
+  priority?: "foreground",
 ) {
   const query = detail === "quick" ? { udid, detail, allowFullFallback: false } : { udid, detail }
-  const shot = await api.snapshot(query, { signal, ...(priority === "review" && { headers: { Priority: "u=1" } }) })
+  const shot = await api.snapshot(query, { signal, ...(priority === "foreground" && { headers: { Priority: "u=1" } }) })
 
   if (!shot.image.startsWith("data:image/png;base64,") || !(shot.width > 0 && shot.height > 0)) {
     throw new Error("Invalid simulator screenshot")

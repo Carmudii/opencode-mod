@@ -171,6 +171,69 @@ export async function mockReviewPhones(page: Page) {
   return image
 }
 
+export async function openInspectActionTarget(page: Page) {
+  const sessionID = "ses_actionfixture"
+  await openSession(page, { name: "ActionFixture", seed: { panes: { [sessionID]: { review: true } } } })
+  const image = await mockReviewPhones(page)
+  const actions: (typeof IosSimulator.Action.Type)[] = []
+  const target = {
+    path: [0, 0],
+    role: "Button",
+    identifier: "fixture.reserve",
+    label: "Reserve",
+    x: 25,
+    y: 50,
+    width: 48,
+    height: 64,
+  }
+  await page.route("**/ios-simulator/snapshot?*", (route) =>
+    route.fulfill({
+      json: {
+        image,
+        width: 100,
+        height: 200,
+        hierarchyKind: "full",
+        elements: [
+          {
+            path: [0],
+            role: "Application",
+            identifier: "fixture.station",
+            label: "Station",
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 200,
+          },
+          target,
+          {
+            path: [0, 1],
+            role: "StaticText",
+            identifier: "fixture.counter",
+            label: "Updates " + actions.length,
+            x: 5,
+            y: 175,
+            width: 90,
+            height: 20,
+          },
+        ],
+      },
+    }),
+  )
+  await page.route("**/ios-simulator/action", (route) => {
+    const packet = Schema.decodeUnknownSync(IosSimulator.ActionInput)(route.request().postDataJSON())
+    expect(packet.udid).toBe("a")
+    actions.push(packet.action)
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const tree = panel.getByRole("tree", { name: "View hierarchy" })
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  await tree.getByRole("treeitem", { name: /Reserve/ }).click()
+  await expect(properties.getByRole("heading", { name: "Reserve", exact: true })).toBeVisible()
+  return { actions, target, tree, panel, properties }
+}
+
 export async function mockTimetableCapture(page: Page, scrolled = false) {
   await mockReviewPhones(page)
   const colors = { screen: "#34567c", card: "#d5e6ef", button: "#ffcf25", ink: "#772744", badge: "#079d90" }

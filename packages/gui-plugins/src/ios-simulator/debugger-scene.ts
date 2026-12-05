@@ -157,7 +157,7 @@ function winding(polygon: readonly Point[]) {
 }
 
 // Clip a projected convex view to the visible bounds inherited from its clipping ancestors.
-function intersect(subject: readonly Point[], clip: readonly Point[]) {
+export function intersect(subject: readonly Point[], clip: readonly Point[]) {
   let polygon = subject
   const direction = winding(clip)
 

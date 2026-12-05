@@ -725,6 +725,39 @@ test("watching follows the selected phone and stops reading when its tab closes"
   }
 })
 
+test("a selected Live action reaches its measured gate and continues watching the changed screen", async ({ page }) => {
+  const simulator = await openStation(page)
+  const actions: unknown[] = []
+  try {
+    await page.route("**/ios-simulator/action", async (route) => {
+      actions.push(route.request().postDataJSON())
+      await route.fulfill({ json: { ok: true } })
+      simulator.publish("a", 1)
+    })
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    const pending = ["live-frame", "live-hierarchy"].map((endpoint) =>
+      page.waitForRequest((request) => {
+        const url = new URL(request.url())
+        return url.pathname.endsWith("/" + endpoint) && url.searchParams.has("after")
+      }),
+    )
+    await simulator.watch.click()
+    await Promise.all(pending)
+    await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
+    await expect(simulator.properties.getByRole("heading", { name: "Gate 1", exact: true })).toBeVisible()
+    await simulator.properties.getByRole("button", { name: "Click selected element", exact: true }).click()
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await expect(simulator.panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(actions).toEqual([{ udid: "a", action: { type: "tap", x: 36, y: 37 } }])
+  } finally {
+    simulator.stop()
+  }
+})
+
 test("Interact keeps Live's selected sidebar item until fresh inspection observes a recycled cell", async ({
   page,
 }) => {
