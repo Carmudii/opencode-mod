@@ -14,11 +14,15 @@ type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 
 type Point = { x: number; y: number }
 
-type DisplayFrame = { image: string; width: number; height: number }
+export type DisplayFrame = { image: string; width: number; height: number }
 
 export default function Controls(
   props: FrameProps & {
     fallback?: DisplayFrame
+    handoff?: DisplayFrame
+    onHandoffReady?: () => void
+    draining?: boolean
+    onDisplayed?: (read: (() => DisplayFrame | undefined) | undefined) => void
     watching?: boolean
     drawing?: boolean
     overlay?: JSX.Element
@@ -70,6 +74,13 @@ export default function Controls(
   let textRevision = 0
   const [surface, setSurface] = createSignal<HTMLDivElement>()
   const [loaded, setLoaded] = createSignal<{ frame: Picture; udid: string; api: Api }>()
+  props.onDisplayed?.(() => {
+    const shown = loaded()
+    if (shown?.api !== props.api || shown.udid !== props.udid) return
+    const { image, imageWidth, imageHeight } = shown.frame
+    return { image, width: imageWidth, height: imageHeight }
+  })
+  onCleanup(() => props.onDisplayed?.(undefined))
   onCleanup(() => {
     const decoded = loaded()
 
@@ -105,14 +116,15 @@ export default function Controls(
   onCleanup(() => props.onObserved?.(undefined))
 
   const [pinned, pin] = createSignal<Picture>()
-  const interactive = () => props.interactive !== false
+  // Switching the toolbar to Inspect keeps the existing input queue alive until its final ACK.
+  const interactive = createMemo(() => props.interactive !== false)
   const full = () => pending() >= 8
 
   const picture = () => {
-    const frame = pinned() ?? live.photo()
+    const frame = pinned() ?? (props.handoff && !live.ready() ? undefined : live.photo())
 
     if (frame) return frame
-    const fallback = props.fallback
+    const fallback = props.handoff ?? props.fallback
 
     if (
       fallback &&
@@ -128,7 +140,16 @@ export default function Controls(
       }
   }
 
-  props.onLoading(() => !live.error() && (!picture() || (interactive() && !live.measured())))
+  createKeyed(
+    () =>
+      !!props.handoff &&
+      !props.draining &&
+      live.ready() &&
+      (!interactive() || !!live.measured()) &&
+      loaded()?.frame.image === live.photo()?.image,
+    () => props.onHandoffReady?.(),
+  )
+  props.onLoading(() => !live.error() && (!picture() || (interactive() && !live.measured() && !props.handoff)))
   onCleanup(() => props.onLoading(undefined))
 
   const layout = () => {
@@ -318,7 +339,8 @@ export default function Controls(
   }
 
   function wheel(e: WheelEvent & { currentTarget: HTMLElement }) {
-    if (e.ctrlKey || (!e.deltaY && !e.deltaX) || !submit || full() || (start && start.id !== "wheel")) return
+    if (props.draining || e.ctrlKey || (!e.deltaY && !e.deltaX) || !submit || full() || (start && start.id !== "wheel"))
+      return
     const element = e.currentTarget
 
     if (start && !currentGeometry(start, element)) return cancelPointer()
@@ -607,6 +629,7 @@ export default function Controls(
       }
 
       submit = (input) => {
+        if (props.draining) return
         if ("action" in input && input.focusSignal) {
           if (input.focusSignal.aborted) return
           const tail = queue.length > 1 && queue.at(-1)?.input
@@ -712,6 +735,7 @@ export default function Controls(
                   <div
                     class="absolute inset-0 touch-none select-none"
                     role="region"
+                    inert={props.draining}
                     tabIndex={0}
                     contentEditable={true}
                     inputmode="none"
@@ -723,7 +747,7 @@ export default function Controls(
                         if (surface() === element) setSurface(undefined)
                       })
                     }}
-                    aria-disabled={!geometry() || full()}
+                    aria-disabled={props.draining || !geometry() || full()}
                     aria-label={ctx.t("gesture")}
                     onContextMenu={(e) => e.preventDefault()}
                     on:wheel={wheel}
@@ -731,7 +755,7 @@ export default function Controls(
                     onPointerDown={(e) => {
                       const size = geometry()
 
-                      if (!e.isPrimary || e.button !== 0) return
+                      if (props.draining || !e.isPrimary || e.button !== 0) return
 
                       if (!submit || !size || start || full()) {
                         e.preventDefault()
@@ -801,7 +825,7 @@ export default function Controls(
         )}
       </Show>
       <Show when={interactive()}>
-        <div class="sim-keys">
+        <div class="sim-keys" inert={props.draining} style={{ visibility: props.draining ? "hidden" : undefined }}>
           <form
             onSubmit={(e) => {
               e.preventDefault()

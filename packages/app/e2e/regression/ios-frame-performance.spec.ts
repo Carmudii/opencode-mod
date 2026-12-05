@@ -2,8 +2,8 @@ import { setTimeout as captureDelay } from "node:timers/promises"
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
-import { mockIosReview, openInteractScreen } from "../utils/ios-review"
-import { scrollingCollection } from "../utils/ios-scrolled-collection"
+import { mockIosReview, mockReviewPhones, openInteractScreen } from "../utils/ios-review"
+import { holdInteractFrames, scrollingCollection } from "../utils/ios-scrolled-collection"
 import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
@@ -872,9 +872,50 @@ test("Interact keeps its manual zoom and routes ordinary wheel and touch to the 
   }
 })
 
+test("Inspect screenshot stays visible in Interact while its first frames are pending", async ({ page }) => {
+  await openSession(page, { name: "Carousel", seed: { panes: { ses_carousel: { review: true } } } })
+  await mockIosReview(page, "ses_carousel")
+  await mockReviewPhones(page)
+  const collection = await scrollingCollection(page)
+  const pending = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const screenshot = panel.getByRole("img", { name: "Simulator screenshot" })
+  await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  const control = panel.getByRole("region", { name: "Control simulator screen" })
+  await expect(control).toHaveAttribute("aria-disabled", "false")
+  await panel.getByRole("button", { name: "Inspect", exact: true }).click()
+  await expect(screenshot).toHaveAttribute("src", collection.images[0].png)
+  await expect(panel.getByRole("treeitem", { name: /^Market 0 icon/ })).toBeVisible()
+  const inputs = await holdInteractFrames(page, collection.images[0].jpeg, pending.resolve, release.promise)
+  try {
+    await panel.getByRole("button", { name: "Interact", exact: true }).click()
+    await pending.promise
+    await expect(screenshot).toBeVisible()
+    await expect(screenshot).toHaveAttribute("src", collection.images[0].png)
+    await expect(screenshot).toHaveJSProperty("naturalWidth", 402)
+    await expect(page.getByText("Loading simulator…", { exact: true })).toHaveCount(0)
+    const bounds = await screenshot.boundingBox()
+    if (!bounds) throw new Error("Missing inspection image during Interact handoff")
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    expect(inputs).toEqual([])
+    release.resolve()
+    await expect(panel.getByRole("region", { name: "Control simulator screen" })).toHaveAttribute(
+      "aria-disabled",
+      "false",
+    )
+    expect(inputs).toEqual([])
+  } finally {
+    release.resolve()
+    collection.release()
+  }
+})
+
 for (const mode of ["Capture", "Live"] as const) {
   test(`Interact scroll waits for delivered input and fresh collection cells in ${mode}`, async ({ page }) => {
     const releaseInput = Promise.withResolvers<void>()
+    const nextFrame = Promise.withResolvers<void>()
     const move = Promise.withResolvers<void>()
     const phone = await openInteractScreen(page, {
       async onPointer(packet) {
@@ -910,11 +951,31 @@ for (const mode of ["Capture", "Live"] as const) {
         await page.mouse.up()
       }
       await move.promise
+      phone.advance()
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
+      await collection.holdFramesUntil(nextFrame.promise)
       await inspect.click()
-      await expect(interact).toHaveAttribute("aria-pressed", "true")
+      await expect(inspect).toHaveAttribute("aria-pressed", "true")
+      await expect(phone.image).toBeVisible()
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
+      await expect(phone.image).toHaveJSProperty("naturalWidth", 472)
+      await expect(page.getByText("Loading simulator…", { exact: true })).toHaveCount(0)
+      await expect(phone.panel.getByRole("button", { name: /Order Book|Intermediate|Running Trade/ })).toHaveCount(0)
+      const pendingBounds = await phone.image.boundingBox()
+      if (!pendingBounds) throw new Error("Missing carousel preview")
+      await page.mouse.click(
+        pendingBounds.x + (pendingBounds.width * 330) / 402,
+        pendingBounds.y + (pendingBounds.height * 398) / 874,
+      )
+      await expect(phone.panel.getByRole("heading", { name: /Order Book|Intermediate|Running Trade/ })).toHaveCount(0)
       expect(collection.reads).toBe(0)
+      nextFrame.resolve()
       releaseInput.resolve()
       await collection.arrived
+      await expect(phone.image).toBeVisible()
+      await expect(phone.image).not.toHaveJSProperty("naturalWidth", 0)
+      await expect(page.getByText("Loading simulator…", { exact: true })).toHaveCount(0)
+      await expect(phone.panel.getByRole("button", { name: /Order Book|Intermediate|Running Trade/ })).toHaveCount(0)
       await expect(inspect).toHaveAttribute("aria-pressed", "true")
       await expect(phone.panel.getByRole("treeitem", { name: /Order Book|Intermediate/ })).toHaveCount(0)
       collection.release()
@@ -937,6 +998,7 @@ for (const mode of ["Capture", "Live"] as const) {
         "up",
       ])
     } finally {
+      nextFrame.resolve()
       releaseInput.resolve()
       collection.release()
       phone.close()

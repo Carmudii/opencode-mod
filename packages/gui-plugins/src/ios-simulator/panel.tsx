@@ -11,7 +11,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
 import { capture, settledCapture } from "./api"
-import Controls from "./controls"
+import Controls, { type DisplayFrame } from "./controls"
 import Hierarchy from "./hierarchy"
 import {
   captureLayers,
@@ -127,11 +127,39 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return stored.udid ? devices().find((item) => item.udid === stored.udid) : devices()[0]
   })
   const deviceId = createMemo(() => device()?.udid)
+  const [scrollDrain, setScrollDrain] = createSignal<{ udid: string; promise: Promise<void> }>()
+  const draining = createMemo(() => {
+    const drain = scrollDrain()
+    return inspect() && !!drain && drain.udid === deviceId()
+  })
+  let displayedFrame: (() => DisplayFrame | undefined) | undefined
+  const [handoff, setHandoff] = createSignal<{
+    udid: string
+    api: ReturnType<typeof api>
+    scene: number
+    revision: number
+    frame: DisplayFrame
+  }>()
+  const handoffFrame = () => {
+    const saved = handoff()
+    if (
+      saved &&
+      saved.udid === deviceId() &&
+      saved.api === api() &&
+      saved.scene === scene() &&
+      saved.revision === revision()
+    )
+      return saved.frame
+  }
+  createKeyed(
+    () => !visible() || !panel.visible(),
+    () => setHandoff(undefined),
+  )
   let watchSeed: { capture: SceneCapture; index?: number; sessionID: string; scene: number } | undefined
   const live = liveHierarchy(
     () => {
       const udid = deviceId()
-      if (watching() && panel.visible() && visible() && udid)
+      if (watching() && !draining() && panel.visible() && visible() && udid)
         return {
           api: api(),
           sessionID: props.session.id,
@@ -431,7 +459,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     () => {
       const udid = deviceId()
 
-      if (!inspect() || !livePreference().value || watching() || !panel.visible() || !visible() || !udid) return
+      if (!inspect() || draining() || !livePreference().value || watching() || !panel.visible() || !visible() || !udid)
+        return
 
       // An instrumented 3D scene supplies its own tree. Only capture the 2D fallback if the SDK request fails.
       if (view3D() && bundleId() && !layers.error) return
@@ -471,6 +500,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             signal,
           )
         : { shot: await read(), metadata: undefined }
+      // Keep the previous surface painted until the image paired with the new hit targets can paint.
+      if (!signal.aborted && !view3D() && displayedFrame?.()) {
+        const image = new Image()
+        image.src = result.shot.image
+        await image.decode()
+      }
       const base = observation(result.shot)
       if (!signal.aborted) {
         resume.screenHierarchy = scrolled ? { base, capture: result.metadata } : undefined
@@ -525,6 +560,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   )
 
   const current = createMemo<SceneCapture | undefined>(() => {
+    if (draining()) return
     const candidate = lastLayers()
 
     const native =
@@ -731,17 +767,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const pane = value === "hierarchy" ? treePane : propertiesPane
     pane?.focus({ preventScroll: true })
   }
-  let scrollDrain: Promise<void> | undefined
-  let modeRequest = 0
-  onCleanup(() => modeRequest++)
-  async function changeMode(value: Mode) {
-    const request = ++modeRequest
+  function changeMode(value: Mode) {
     if (value === mode()) return
     const udid = deviceId()
-    while (value === "Inspect" && scrollDrain) {
-      await scrollDrain
-      if (request !== modeRequest || deviceId() !== udid) return
-    }
+    const shot = !view3D() && current()?.shot
+    const pixels =
+      shot && shot.image ? { image: shot.image, width: shot.width, height: shot.height } : displayedFrame?.()
     batch(() => {
       clearSelection()
       if (value === "Interact") {
@@ -750,6 +781,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         changeScene((v) => v + 1)
       }
       if (value === "Inspect" && resume.scrolledDevice === deviceId()) changeScene((v) => v + 1)
+      setHandoff(udid && pixels ? { udid, api: api(), scene: scene(), revision: revision(), frame: pixels } : undefined)
       setMode(value)
     })
   }
@@ -965,7 +997,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               size="small"
               variant="ghost"
               aria-pressed={watching()}
-              disabled={!!frozen()}
+              disabled={!!frozen() || draining()}
               aria-label={ctx.t(watching() ? "captureToInspect" : "watchLive")}
               title={ctx.t(watching() ? "captureToInspect" : "watchLive")}
               onClick={toggleLive}
@@ -978,6 +1010,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               aria-label={ctx.t("view3D")}
               title={ctx.t("view3D")}
               aria-pressed={view3D()}
+              disabled={draining()}
               onClick={toggle3D}
             >
               3D
@@ -1272,16 +1305,20 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     udid={udid}
                     api={api()}
                     revision={revision()}
-                    interactive={!inspect()}
+                    interactive={!inspect() || draining()}
+                    draining={draining()}
+                    handoff={handoffFrame()}
+                    onHandoffReady={() => setHandoff(undefined)}
+                    onDisplayed={(read) => (displayedFrame = read)}
                     watching={watching()}
                     drawing={drawing()}
                     tools={watching() ? liveTools() : undefined}
                     onScroll={(drained) => {
                       resume.scrolledDevice = udid
-                      if (scrollDrain === drained) return
-                      scrollDrain = drained
+                      if (scrollDrain()?.promise === drained) return
+                      setScrollDrain({ udid, promise: drained })
                       void drained.then(() => {
-                        if (scrollDrain === drained) scrollDrain = undefined
+                        if (scrollDrain()?.promise === drained) setScrollDrain(undefined)
                       })
                     }}
                     onObserved={(read) => setObserved(() => read)}

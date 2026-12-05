@@ -163,6 +163,12 @@ export async function scrollingCollection(page: Page) {
     })
   })
   return {
+    holdFramesUntil(release: Promise<void>) {
+      return page.route(/\/ios-simulator\/(live-frame|frame)\?/, async (route) => {
+        await release
+        return route.fallback()
+      })
+    },
     scroll() {
       scrolled = true
     },
@@ -173,4 +179,35 @@ export async function scrollingCollection(page: Page) {
     release: held.resolve,
     images,
   }
+}
+
+export async function holdInteractFrames(page: Page, image: string, onRequest: () => void, release: Promise<void>) {
+  await page.route("**/ios-simulator/capabilities?*", (route) =>
+    route.fulfill({ json: { capabilities: { frame: true } } }),
+  )
+  const inputs: string[] = []
+  await page.route(/\/ios-simulator\/(pointer|action)$/, (route) => {
+    inputs.push(route.request().url())
+    return route.fulfill({ json: { status: "accepted", ok: true } })
+  })
+  await page.route("**/ios-simulator/live-frame?*", async (route) => {
+    onRequest()
+    await release
+    return route.fulfill({ json: { kind: "idle", cursor: "carousel" } })
+  })
+  await page.route("**/ios-simulator/frame?*", async (route) => {
+    onRequest()
+    await release
+    return route.fulfill({
+      json: {
+        image,
+        pixelWidth: screen.width,
+        pixelHeight: screen.height,
+        logicalWidth: screen.width,
+        logicalHeight: screen.height,
+        capturedAt: new Date().toISOString(),
+      },
+    })
+  })
+  return inputs
 }
