@@ -223,12 +223,17 @@ test("switching simulators discards an older snapshot and restores the session's
 })
 
 for (const scheme of ["dark", "light"] as const) {
-  test(`Interact and Tools text fields match the ${scheme} composer`, async ({ page }) => {
+  test(`Interact keeps its original input surface and Tools matches the ${scheme} composer`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme })
     const { panel, editor } = await openInteractScreen(page)
     await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
     const colors = await composerColors(editor)
-    await expectSimulatorFieldColors(panel.getByLabel("Text for simulator"), colors)
+    const simulatorText = panel.getByLabel("Text for simulator")
+    await expect(simulatorText).toHaveCSS(
+      "background-color",
+      scheme === "dark" ? "rgb(22, 22, 22)" : "rgb(255, 255, 255)",
+    )
+    await expect(simulatorText).toHaveCSS("color", colors.text)
     await page.route("**/ios-simulator/capabilities?*", (route) =>
       route.fulfill({ json: { capabilities: { openUrl: true, statusBar: true, pasteboardWrite: true } } }),
     )

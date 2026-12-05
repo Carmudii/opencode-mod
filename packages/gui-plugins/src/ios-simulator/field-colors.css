@@ -20,7 +20,8 @@
 
 .sim-field-scope
   :is(input:not([type]), input[type="text"], input[type="url"], input[type="number"], input[type="time"], textarea):not(
-    [data-slot]
+    [data-slot],
+    :where(.sim-keys input)
   ) {
   background-color: var(--sim-field-fill);
   color: var(--v2-text-text-base);
