@@ -57,7 +57,7 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({ identifier: "experimental.iosSimulator.devices", summary: "List booted iOS simulators" }),
   ),
   HttpApiEndpoint.get("iosSimulator.liveHierarchy", "/api/experimental/ios-simulator/live-hierarchy", {
-    query: { udid: Schema.String, after: Schema.optionalKey(cursor) },
+    query: { udid: Schema.String, after: Schema.optionalKey(cursor), fresh: Schema.optionalKey(booleanQuery) },
     success: Schema.Union([
       Schema.Struct({
         kind: Schema.Literal("hierarchy"),
@@ -76,7 +76,7 @@ export const IosSimulatorEndpoints = [
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.liveHierarchy",
       summary: "Observe changed simulator accessibility elements in screen points",
-      description: "Reads the foreground accessibility hierarchy with Xcode. An idle heartbeat confirms unchanged accessibility data. A service error invalidates the last observation. Use snapshot explicitly for a full tree.",
+      description: "Reads the foreground accessibility hierarchy with Xcode. For an explicit refresh, fresh=true replaces any in-flight observation for this device while its observers wait for the new sample. An idle heartbeat confirms unchanged accessibility data. A service error invalidates the last observation. Use snapshot explicitly for a full tree.",
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.liveFrame", "/api/experimental/ios-simulator/live-frame", {

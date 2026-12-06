@@ -253,7 +253,7 @@ Returns: `{ data: Permission.Request }`
 
 ## Types
 
-- `FileDiff.Info`: `{ file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; more?: true }`
+- `FileDiff.Info`: `{ file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; submodule?: true; more?: true }`
 - `Form.BooleanField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
 - `Form.Detail`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields; state: Form.State }`
 - `Form.ExternalField`: `{ key: string; type: "external"; url: string; title?: string; description?: string }`

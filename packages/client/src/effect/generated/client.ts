@@ -1851,9 +1851,9 @@ const EndpointExperimentalIosSimulatorDevices = (raw: RawClient["server.experime
 const EndpointExperimentalIosSimulatorLiveHierarchy =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalIosSimulatorLiveHierarchyInput) =>
     preserveEffect<ExperimentalIosSimulatorLiveHierarchyOutput>()(
-      raw["iosSimulator.liveHierarchy"]({ query: { udid: input["udid"], after: input["after"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
+      raw["iosSimulator.liveHierarchy"]({
+        query: { udid: input["udid"], after: input["after"], fresh: input["fresh"] },
+      }).pipe(Effect.mapError(mapClientError)),
     )
 
 const EndpointExperimentalIosSimulatorLiveFrame =

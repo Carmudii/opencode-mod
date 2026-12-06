@@ -80,7 +80,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("iosSimulator.pointer", (ctx) => simulatorPointer(ctx.payload))
       .handle("iosSimulator.action", (ctx) => simulatorAction(ctx.payload))
       .handle("iosSimulator.devices", simulatorDevices)
-      .handle("iosSimulator.liveHierarchy", (ctx) => liveHierarchy(ctx.query.udid, ctx.query.after))
+      .handle("iosSimulator.liveHierarchy", (ctx) => liveHierarchy(ctx.query.udid, ctx.query.after, ctx.query.fresh))
       .handle("iosSimulator.liveFrame", (ctx) => liveFrame(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive))
       .handleRaw("iosSimulator.liveFrames", (ctx) =>
         liveFrames(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive),

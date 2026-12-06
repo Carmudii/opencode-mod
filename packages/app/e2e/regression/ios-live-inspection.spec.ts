@@ -106,6 +106,7 @@ async function openStation(page: Page) {
     }
 
     if (path === "/api/experimental/ios-simulator/inspection-frame") return
+
     if (request.method() === "POST" && path.includes("/ios-simulator/")) input.push(path)
   })
 
@@ -316,6 +317,118 @@ test("trackpad pinch zooms Capture and Live without zooming the dashboard", asyn
   }
 })
 
+test("Refresh elements replaces a stalled Live hierarchy and recovers from a failed read without guest input", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+  const endpoint = "**/ios-simulator/live-hierarchy?*"
+  const first = Promise.withResolvers<Request>()
+  const release = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  await page.route(
+    endpoint,
+    async (route) => {
+      first.resolve(route.request())
+      await release.promise
+
+      try {
+        await route.fulfill({
+          json: {
+            kind: "hierarchy",
+            udid: "a",
+            cursor: "obsolete",
+            capturedAt: new Date().toISOString(),
+            width: 100,
+            height: 200,
+            hierarchyKind: "accessibility",
+            elements: [gateRow(0)],
+          },
+        })
+      } finally {
+        finished.resolve()
+      }
+    },
+    { times: 1 },
+  )
+
+  const refresh = simulator.panel.getByRole("button", { name: "Refresh elements", exact: true })
+
+  const hit = (name: string) =>
+    simulator.panel.locator(".sim-hit").and(simulator.panel.getByRole("button", { name, exact: true }))
+
+  const expectRead = (request: Request, after: string | null, fresh: string | null) => {
+    const url = new URL(request.url())
+    expect(request.method()).toBe("GET")
+    expect(url.pathname).toBe("/api/experimental/ios-simulator/live-hierarchy")
+    expect(url.searchParams.get("udid")).toBe("a")
+    expect(url.searchParams.get("after")).toBe(after)
+    expect(url.searchParams.get("fresh")).toBe(fresh)
+  }
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await expect(simulator.panel.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled()
+    await expect(refresh).toHaveCount(0)
+    await simulator.watch.click()
+    const original = await first.promise
+    expectRead(original, null, null)
+    await expect(refresh).toHaveText("Refresh elements")
+    await expect(simulator.panel.getByRole("button", { name: "Refresh", exact: true })).toBeVisible()
+    await expect(refresh).toBeEnabled()
+    simulator.publish("a", 1)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    const replacement = await holdRoute(page, endpoint)
+
+    try {
+      const cancelled = page.waitForEvent("requestfailed", (request) => request === original)
+      await refresh.click()
+      expectRead(await replacement.arrived, null, "true")
+      await cancelled
+      await expect(refresh).toBeEnabled()
+      await expect(hit("Gate 1")).toHaveCount(0)
+    } finally {
+      replacement.release()
+    }
+
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(hit("Gate 2")).toBeVisible()
+    await expect.poll(() => replacement.requests.length).toBeGreaterThan(1)
+    expectRead(replacement.requests[1], "a-tree-1", null)
+    release.resolve()
+    await finished.promise
+    await hit("Gate 2").click()
+    await expect(simulator.properties.getByRole("heading", { name: "Gate 2", exact: true })).toBeVisible()
+    await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toHaveCount(0)
+    simulator.publishHierarchy("a", undefined)
+    await expect(simulator.tree.getByRole("status")).toHaveText("Reconnecting. Showing the last measured hierarchy.")
+    await expect(hit("Gate 2")).toHaveCount(0)
+    const retry = await holdRoute(page, endpoint)
+
+    try {
+      await refresh.click()
+      expectRead(await retry.arrived, null, "true")
+      simulator.publish("a", 2)
+    } finally {
+      retry.release()
+    }
+
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
+    await expect(hit("Gate 3")).toBeVisible()
+    await expect(simulator.panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
+    expect(simulator.snapshots).toEqual(["a/full"])
+    expect(simulator.input).toEqual([])
+    expect(simulator.prompts).toEqual([])
+  } finally {
+    release.resolve()
+    simulator.stop()
+  }
+})
+
 test("watching a moving screen is passive and a review keeps the frame measured by Capture to inspect", async ({
   page,
 }) => {
@@ -439,8 +552,10 @@ test("clicking a selected Inspect element clears its measurements in Capture and
   const viewport = simulator.panel.getByRole("region", { name: "Simulator image viewport" })
   const gate = viewport.getByRole("button", { name: "Gate 1", exact: true })
   const measurements = viewport.getByRole("group", { name: "Element measurements" })
+
   try {
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
     for (const mode of ["Capture", "Live"]) {
       if (mode === "Live") await simulator.watch.click()
       await gate.click()
@@ -482,12 +597,14 @@ test("live inspection keeps measuring the moving screen while its review stays o
     const text = popup.getByRole("textbox", { name: "Review comment" })
     const preview = popup.getByRole("figure")
     const caption = preview.locator("figcaption")
+
     async function expectGatePreview() {
       await expect(preview.getByRole("img", { name: /Gate 1/ })).toHaveAttribute("src", simulator.pictures[0].liveBadge)
       await expect(caption.getByText("Gate 1", { exact: true })).toBeVisible()
       await expect(caption.getByText("56 × 30 pt", { exact: true })).toBeVisible()
       await expect(caption.getByText("X 8 pt · Y 22 pt", { exact: true })).toBeVisible()
     }
+
     const save = popup.getByRole("button", { name: "Comment", exact: true })
 
     try {
@@ -731,6 +848,7 @@ test("watching follows the selected phone and stops reading when its tab closes"
 test("a selected Live action reaches its measured gate and continues watching the changed screen", async ({ page }) => {
   const simulator = await openStation(page)
   const actions: unknown[] = []
+
   try {
     await page.route("**/ios-simulator/action", async (route) => {
       actions.push(route.request().postDataJSON())
@@ -738,12 +856,15 @@ test("a selected Live action reaches its measured gate and continues watching th
       simulator.publish("a", 1)
     })
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
     const pending = ["live-frame", "live-hierarchy"].map((endpoint) =>
       page.waitForRequest((request) => {
         const url = new URL(request.url())
+
         return url.pathname.endsWith("/" + endpoint) && url.searchParams.has("after")
       }),
     )
+
     await simulator.watch.click()
     await Promise.all(pending)
     await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
@@ -766,6 +887,7 @@ test("Interact keeps Live's selected sidebar item until fresh inspection observe
 }) => {
   const simulator = await openStation(page)
   const original = { ...gateRow(0), label: "Harbor East", path: [0, 1] }
+
   try {
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
     simulator.publishHierarchy("a", [gateRow(0), original])
@@ -795,6 +917,7 @@ test("Interact keeps Live's selected sidebar item until fresh inspection observe
 test("a recycled Live item clears selection when its identifier and path now name another record", async ({ page }) => {
   const simulator = await openStation(page)
   const original = { ...gateRow(0), identifier: "reusable.item", label: "Harbor East", path: [1] }
+
   try {
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
     simulator.publishHierarchy("a", [original])
@@ -941,25 +1064,31 @@ test("switching sessions on the same phone isolates live rows from the previous 
 test("Live can comment on the pinned anonymous toolbar after its AX path changes", async ({ page }) => {
   const simulator = await openStation(page)
   const toolbar = { identifier: "", label: "", role: "XCUIElementTypeToolbar", x: 0, y: 0, width: 100, height: 200 }
+
   const rows = [
     { ...toolbar, path: [0, 0] },
     { ...toolbar, path: [1] },
   ]
+
   const draft = "Align this toolbar"
+
   try {
     await page.getByRole("button", { name: /^iOS Simulator/ }).click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
     simulator.publishHierarchy("a", rows)
     await simulator.watch.click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+
     const pinned = await simulator.photo.evaluate(async (image: HTMLImageElement) => {
       await image.decode()
       const canvas = document.createElement("canvas")
       canvas.width = image.naturalWidth
       canvas.height = image.naturalHeight
       canvas.getContext("2d")!.drawImage(image, 0, 0)
+
       return canvas.toDataURL("image/png")
     })
+
     await simulator.tree
       .getByRole("treeitem", { name: /Toolbar/i })
       .last()
@@ -980,9 +1109,11 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
     const popup = page.getByRole("dialog", { name: "Review comment" })
     await popup.getByRole("textbox").fill(draft)
     const save = popup.getByRole("button", { name: "Comment", exact: true })
+
     const expectTarget = async (preview: typeof popup) => {
       await expect(preview.getByRole("img")).toHaveAttribute("src", pinned)
       await expect(preview.locator("p[title], strong").filter({ hasText: toolbar.role })).toBeVisible()
+
       for (const [label, value] of Object.entries({
         Size: "100 × 200 pt",
         Position: "X 0 pt · Y 0 pt",
@@ -996,14 +1127,18 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
         await expect(preview.getByRole("term").filter({ hasText: label }).locator("+ dd")).toHaveText(value)
       }
     }
+
     const shellSelector = '[data-slot="line-comment-v2-shell"]'
+
     const expectComposerColors = async (shell: typeof popup, panel: typeof popup, textbox: typeof popup) => {
       const colors = await simulator.editor.evaluate((editor) => {
         const composer = editor.closest('[data-component="composer"]')!
         let surface = composer.closest('[data-component="session-composer-dock"]')!
+
         while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)" && surface.parentElement) {
           surface = surface.parentElement
         }
+
         return {
           panel: getComputedStyle(surface).backgroundColor,
           field: getComputedStyle(composer).backgroundColor,
@@ -1011,13 +1146,16 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
           placeholder: getComputedStyle(editor.nextElementSibling!).color,
         }
       })
+
       await expect(panel).toHaveCSS("background-color", colors.panel)
       await expect(shell).toHaveCSS("background-color", colors.field)
       await expect(textbox).toHaveCSS("color", colors.text)
       expect(await textbox.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
     }
+
     const figure = popup.getByRole("figure")
     const shell = popup.locator(shellSelector)
+
     for (const [width, scheme] of [
       [480, "dark"],
       [390, "light"],
@@ -1027,15 +1165,19 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
       }, width)
       await page.emulateMedia({ colorScheme: scheme })
       await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
+
       const insets = await shell.evaluate((el) => {
         const box = el.getBoundingClientRect()
         const dialog = el.closest('[role="dialog"]')!.getBoundingClientRect()
+
         return [box.left - dialog.left, dialog.right - box.right]
       })
+
       expect(Math.abs(insets[0] - insets[1])).toBeLessThan(2)
       expect(insets[0]).toBeGreaterThan(0)
       await expectComposerColors(shell, popup, popup.getByRole("textbox"))
     }
+
     await expectTarget(figure)
     await expect(save).toBeEnabled()
     await save.click()
@@ -1043,11 +1185,13 @@ test("Live can comment on the pinned anonymous toolbar after its AX path changes
     await expect(composer.getByText(draft, { exact: true })).toBeVisible()
     await composer.getByText(draft, { exact: true }).click()
     const editing = page.getByRole("dialog", { name: "Edit review comment" })
+
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme })
       await expect(page.locator("html")).toHaveAttribute("data-color-scheme", scheme)
       await expectComposerColors(editing.locator(shellSelector), editing.locator(".."), editing.getByRole("textbox"))
     }
+
     await expectTarget(editing.getByRole("region", { name: "Comment target", exact: true }))
     await editing.getByRole("button", { name: "Cancel", exact: true }).click()
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
@@ -1068,20 +1212,25 @@ for (const interruption of ["switching browser tabs", "clicking outside"] as con
     const simulator = await openStation(page)
     const popup = page.getByRole("dialog", { name: "Review comment" })
     const draft = "Keep my unfinished note"
+
     try {
       await page.getByRole("button", { name: /^iOS Simulator/ }).click()
       await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
       await simulator.watch.click()
       await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
       await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
+
       const pending =
         interruption === "switching browser tabs" ? await holdRoute(page, "**/ios-simulator/snapshot?*") : undefined
+
       await simulator.properties.getByRole("button", { name: "Add review comment" }).click()
       await popup.getByRole("textbox").fill(draft)
       const save = popup.getByRole("button", { name: "Comment", exact: true })
+
       if (pending) {
         await pending.arrived
         await expect(save).toBeDisabled()
+
         for (const hidden of [true, false]) {
           await page.evaluate((hidden) => {
             Object.defineProperty(document, "hidden", { configurable: true, value: hidden })
@@ -1091,6 +1240,7 @@ for (const interruption of ["switching browser tabs", "clicking outside"] as con
             })
             document.dispatchEvent(new Event("visibilitychange"))
           }, hidden)
+
           if (hidden) {
             pending.release()
             await expect(save).toBeEnabled()
@@ -1100,6 +1250,7 @@ for (const interruption of ["switching browser tabs", "clicking outside"] as con
         await expect(save).toBeEnabled()
         await page.mouse.click(2, 2)
       }
+
       await expect(popup.getByRole("textbox")).toHaveValue(draft)
       await popup.getByRole("button", { name: "Cancel", exact: true }).click()
       await expect(popup).toHaveCount(0)

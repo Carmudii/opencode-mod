@@ -5218,7 +5218,11 @@ export type ExperimentalIosReviewMutateOutput = { comments: Array<IosReviewComme
 
 export type ExperimentalIosSimulatorDevicesOutput = { devices: Array<{ udid: string; name: string }> }
 
-export type ExperimentalIosSimulatorLiveHierarchyInput = { readonly udid: string; readonly after?: string | undefined }
+export type ExperimentalIosSimulatorLiveHierarchyInput = {
+  readonly udid: string
+  readonly after?: string | undefined
+  readonly fresh?: boolean | undefined
+}
 
 export type ExperimentalIosSimulatorLiveHierarchyOutput =
   | {

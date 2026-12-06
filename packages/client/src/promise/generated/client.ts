@@ -1857,7 +1857,7 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/ios-simulator/live-hierarchy`,
-              query: { udid: input["udid"], after: input["after"] },
+              query: { udid: input["udid"], after: input["after"], fresh: input["fresh"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 503],
               empty: false,

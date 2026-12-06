@@ -3141,7 +3141,11 @@ export type ExperimentalIosSimulatorDevicesOperation<E = never> = () => Effect.E
   E
 >
 
-export type ExperimentalIosSimulatorLiveHierarchyInput = { readonly udid: string; readonly after?: string }
+export type ExperimentalIosSimulatorLiveHierarchyInput = {
+  readonly udid: string
+  readonly after?: string
+  readonly fresh?: boolean
+}
 export type ExperimentalIosSimulatorLiveHierarchyOutput =
   | {
       readonly kind: "hierarchy"

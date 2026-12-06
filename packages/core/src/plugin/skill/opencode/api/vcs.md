@@ -53,7 +53,7 @@ Returns: `{ location: Location.PublicRef; data: FileDiff.Info[] }`
 
 ## Types
 
-- `FileDiff.Info`: `{ file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; more?: true }`
+- `FileDiff.Info`: `{ file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; submodule?: true; more?: true }`
 - `Location.PublicRef`: `{ directory: string }`
 - `Vcs.Base`: `{ name: string; ref: string; source: "reflog" | "default" }`
 - `Vcs.Branch`: `{ current?: string; default?: string }`
