@@ -172,3 +172,69 @@ test("a fresh request replaces a stalled device sample for all interested observ
     await Promise.allSettled([one, two, replacement, b])
   }
 })
+
+function pacingFixture() {
+  const state = { now: 0, calls: 0, width: 100, cost: 0 }
+  const clock = spyOn(performance, "now").mockImplementation(() => state.now)
+  const read = liveHierarchyReader(async () => {
+    state.calls++
+    state.now += state.cost
+    return { attributes: { role: "AXApplication", bounds: `[0,0][${state.width},200]` } }
+  })
+  async function probe(at: number, immediate: boolean) {
+    state.now = at
+    const before = state.calls
+    const controller = new AbortController()
+    const result = read("A", undefined, controller.signal)
+    try {
+      expect(state.calls - before).toBe(immediate ? 1 : 0)
+      if (immediate) await result
+      else {
+        controller.abort()
+        await expect(result).rejects.toHaveProperty("name", "AbortError")
+      }
+    } finally {
+      controller.abort()
+      await result.catch(() => {})
+    }
+  }
+  return { state, clock, probe }
+}
+
+test("changes accelerate observations and a stationary hierarchy returns to idle cadence", async () => {
+  const { state, clock, probe } = pacingFixture()
+  try {
+    await probe(0, true)
+    await probe(299, false)
+    state.width++
+    await probe(300, true)
+    await probe(311, false)
+    await probe(312, true)
+    await probe(600, false)
+    await probe(612, true)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test("motion cooldown follows the last successful read cost within the fast and idle bounds", async () => {
+  const { state, clock, probe } = pacingFixture()
+  try {
+    await probe(0, true)
+    state.width++
+    await probe(300, true)
+    for (const [gap, nextCost] of [
+      [1000 / 90, 85],
+      [85, 500],
+      [300, 0],
+    ]) {
+      const eligible = state.now + gap
+      state.cost = nextCost
+      state.width++
+      await probe(eligible - 0.01, false)
+      await probe(eligible, true)
+    }
+  } finally {
+    clock.mockRestore()
+  }
+})

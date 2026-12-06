@@ -153,8 +153,8 @@ function foregroundApplication(shot: MeasuredTree, element: Component) {
 }
 
 // Read the foreground identity independently of whether the pressed row survived this sample.
-export function conflictingApplications(before: Snapshot, after: Snapshot) {
-  function identity(shot: Snapshot) {
+export function conflictingApplications(before: MeasuredTree, after: MeasuredTree) {
+  function identity(shot: MeasuredTree) {
     const root =
       shot.elements[0]?.path?.length === 0 && applicationRole.test(shot.elements[0].role)
         ? shot.elements[0]
@@ -197,6 +197,7 @@ function inApplication(shot: MeasuredTree, index: number, before: ElementLocator
 
   // A legacy display name alone cannot establish the bundle that owns a new capture.
   if (shared.length === 1 && shared[0] === "label" && before.bundleIdentifier !== now.bundleIdentifier) return
+
   if (shared.length && shared.every((key) => before[key] === now[key])) return index
 }
 

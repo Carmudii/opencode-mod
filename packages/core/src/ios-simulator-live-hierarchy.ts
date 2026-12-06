@@ -43,6 +43,8 @@ const superseded = Symbol("manual hierarchy refresh")
 type Producer = { controller: AbortController }
 type Flight = { producer: Producer; result: Promise<Sample>; readers: number }
 type State = {
+  movingUntil: number
+  motionInterval: number
   completed: number
   readers: number
   latest?: Sample
@@ -59,6 +61,7 @@ export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) =>
       // A resumed Watch can queue behind device input and need a new runner.
       const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(360_000)])
       try {
+        const started = performance.now()
         const root = await new Promise<Root | undefined>((resolve, reject) => {
           const abort = () => reject(deadline.reason)
           deadline.addEventListener("abort", abort, { once: true })
@@ -71,8 +74,11 @@ export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) =>
           throw new Error(
             "Live accessibility unavailable. Check the selected booted simulator, or use a manual snapshot.",
           )
+        const measured = performance.now()
+        state.motionInterval = Math.min(300, Math.max(1000 / 90, measured - started))
         const { data, digest } = flatten(root)
         if (digest !== state.digest || !state.latest) {
+          if (state.latest) state.movingUntil = performance.now() + 300
           state.latest = {
             ...data,
             udid,
@@ -91,6 +97,7 @@ export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) =>
           continue
         }
         if (!controller.signal.aborted) {
+          state.movingUntil = -Infinity
           state.latest = undefined
           state.digest = undefined
         }
@@ -99,7 +106,9 @@ export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) =>
     }
   }
   async function sample(udid: string, state: State, signal: AbortSignal): Promise<Sample> {
-    const remaining = state.completed + 300 - performance.now()
+    const now = performance.now()
+    const interval = now < state.movingUntil ? state.motionInterval : 300
+    const remaining = state.completed + interval - now
     if (remaining > 0) await delay(remaining, undefined, { signal })
     signal.throwIfAborted()
     if (!state.flight) {
@@ -131,7 +140,7 @@ export function liveHierarchyReader(read: (udid: string, signal: AbortSignal) =>
     let state = devices.get(udid)
     if (!state) {
       if (devices.size >= 8) throw new Error("Too many live simulator hierarchy readers")
-      state = { readers: 0, completed: -Infinity }
+      state = { readers: 0, completed: -Infinity, movingUntil: -Infinity, motionInterval: 300 }
       devices.set(udid, state)
     }
     if (state.readers >= 32) throw new Error("Too many observers for this simulator")

@@ -34,7 +34,7 @@ function station(index: number) {
   return { index, changed: Promise.withResolvers<void>(), hierarchy }
 }
 
-async function openStation(page: Page) {
+async function openStation(page: Page, initialFrameAge = 0) {
   await page.clock.install()
   const prompts: string[] = []
   const sessionID = "ses_station"
@@ -152,7 +152,7 @@ async function openStation(page: Page) {
         image: pictures[state.index].jpeg,
         pixelWidth: 100,
         pixelHeight: 200,
-        capturedAt: new Date().toISOString(),
+        capturedAt: new Date(Date.now() - (state.index === 0 ? initialFrameAge : 0)).toISOString(),
       },
     })
   })
@@ -199,12 +199,16 @@ async function openStation(page: Page) {
     heartbeat(id)
   }
 
-  function publish(id: Phone, index: number) {
+  function publishPixels(id: Phone, index: number) {
     const state = devices[id]
     state.index = index
-    publishHierarchy(id, [gateRow(index)])
     state.changed.resolve()
     state.changed = Promise.withResolvers<void>()
+  }
+
+  function publish(id: Phone, index: number) {
+    publishHierarchy(id, [gateRow(index)])
+    publishPixels(id, index)
   }
 
   function stop() {
@@ -228,6 +232,7 @@ async function openStation(page: Page) {
     pictures,
     publish,
     publishHierarchy,
+    publishPixels,
     heartbeat,
     stop,
     panel,
@@ -238,6 +243,259 @@ async function openStation(page: Page) {
     photo: panel.getByRole("img", { name: "Simulator screenshot" }),
   }
 }
+
+for (const scenario of ["duplicate target", "disappeared target", "changed bounds", "sidebar selection"] as const) {
+  test(`Live follows selected pixels and verifies measured actions after ${scenario}`, async ({ page }) => {
+    const simulator = await openStation(page, scenario === "disappeared target" ? 12_000 : 0)
+
+    const second = { ...gateRow(2), identifier: "station.second", path: [2] }
+
+    if (scenario === "sidebar selection") simulator.publishHierarchy("a", [gateRow(0), second])
+
+    const frames = await page.evaluate(async (badge) => {
+      const image = new Image()
+      image.src = badge
+      await image.decode()
+      const canvas = document.createElement("canvas")
+      canvas.width = 100
+      canvas.height = 200
+      const ctx = canvas.getContext("2d")!
+
+      return [
+        [[14, 30]],
+        [
+          [14, 15],
+          [14, 45],
+        ],
+        [],
+      ].map((positions) => {
+        ctx.fillStyle = "#e4edf0"
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+        for (const [x, y] of positions) ctx.drawImage(image, x, y)
+
+        return canvas.toDataURL("image/jpeg")
+      })
+    }, simulator.pictures[0].badge)
+
+    const hit = simulator.panel.locator(".sim-hit")
+    const tracked = simulator.panel.locator("[data-sim-tracked]")
+    const review = simulator.properties.getByRole("button", { name: "Add review comment" })
+    const click = simulator.properties.getByRole("button", { name: "Click selected element" })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+      await simulator.watch.click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+
+      if (scenario === "disappeared target") {
+        const arrived = page.waitForResponse(
+          async (response) =>
+            response.url().includes("/ios-simulator/live-hierarchy?") && (await response.json()).cursor === "a-tree-1",
+        )
+
+        simulator.publishHierarchy("a", [gateRow(0)])
+        await arrived
+      }
+
+      await hit.and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true })).click()
+      await expect(review).toBeEnabled()
+      simulator.pictures[1].jpeg = frames[0]
+      simulator.publishPixels("a", 1)
+      await expect(simulator.photo).toHaveAttribute("src", frames[0])
+      await expect(tracked).toBeVisible()
+      await expect
+        .poll(async () => {
+          const box = await tracked.boundingBox()
+          const screen = await simulator.photo.boundingBox()
+
+          if (!box || !screen) return
+
+          return Math.max(
+            Math.abs(((box.x - screen.x) * 100) / screen.width - 14),
+            Math.abs(((box.y - screen.y) * 200) / screen.height - 30),
+          )
+        })
+        .toBeLessThanOrEqual(2)
+      await expect(hit).toHaveCount(0)
+      await expect(review.and(page.locator(":enabled"))).toHaveCount(0)
+      await expect(click.and(page.locator(":enabled"))).toHaveCount(0)
+      await expect(tracked).toHaveAttribute("aria-hidden", "true")
+      await expect(tracked).toHaveCSS("pointer-events", "none")
+      const outline = await tracked.boundingBox()
+
+      if (!outline) throw new Error("Missing projected outline")
+      await page.mouse.click(outline.x + outline.width / 2, outline.y + outline.height / 2, { button: "right" })
+      await expect(page.getByRole("dialog", { name: "Review comment" })).toHaveCount(0)
+
+      if (scenario === "sidebar selection") {
+        await simulator.tree.getByRole("treeitem", { name: /Gate 3/ }).click()
+        await expect(hit).toHaveCount(0)
+        await expect(review.and(page.locator(":enabled"))).toHaveCount(0)
+        await expect(click.and(page.locator(":enabled"))).toHaveCount(0)
+        const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+        simulator.publishHierarchy("a", [{ ...gateRow(0), x: 14, y: 30 }, second])
+
+        try {
+          await pending.arrived
+          simulator.publishHierarchy("a", [{ ...gateRow(0), x: 14, y: 30 }, second])
+        } finally {
+          pending.release()
+        }
+
+        await expect(hit.and(simulator.panel.getByRole("button", { name: "Gate 3", exact: true }))).toBeVisible()
+        await expect(review).toBeEnabled()
+
+        return
+      }
+
+      if (scenario === "changed bounds") {
+        const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+        simulator.publishHierarchy("a", [gateRow(0)])
+
+        try {
+          expect(new URL((await pending.arrived).url()).searchParams.get("after")).toBe("a-tree-1")
+          await expect(tracked).toBeVisible()
+          await expect(hit).toHaveCount(0)
+          simulator.publishHierarchy("a", [{ ...gateRow(0), x: 18, y: 30 }])
+        } finally {
+          pending.release()
+        }
+
+        await expect(tracked).toHaveCount(0)
+        await expect(review).toBeEnabled()
+        const target = hit.and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true }))
+        await expect(target).toBeVisible()
+        const measured = await target.boundingBox()
+        const screen = await simulator.photo.boundingBox()
+
+        if (!measured || !screen) throw new Error("Missing measured gate")
+        expect(((measured.x - screen.x) * 100) / screen.width).toBeCloseTo(18, 0)
+
+        return
+      }
+
+      simulator.pictures[2].jpeg = frames[scenario === "duplicate target" ? 1 : 2]
+      simulator.publishPixels("a", 2)
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
+      await expect(tracked).toHaveCount(0)
+      await expect(hit).toHaveCount(0)
+
+      if (scenario === "duplicate target") {
+        simulator.publishPixels("a", 0)
+        await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+        const cursor = "a-tree-0"
+
+        await page.route(
+          "**/ios-simulator/live-hierarchy?*",
+          (route) => {
+            expect(new URL(route.request().url()).searchParams.get("after")).toBe(cursor)
+
+            return route.fulfill({ json: { kind: "idle", udid: "a", cursor } })
+          },
+          { times: 1 },
+        )
+
+        const idle = page.waitForResponse(
+          async (r) => r.url().includes("/live-hierarchy?") && (await r.json()).kind === "idle",
+        )
+
+        simulator.heartbeat("a")
+        await idle
+        await expect(hit.and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true }))).toBeVisible()
+        await expect(review).toBeEnabled()
+
+        return
+      }
+
+      simulator.pictures[1].jpeg = frames[0]
+      simulator.publishPixels("a", 1)
+      await expect(simulator.photo).toHaveAttribute("src", frames[0])
+      const measuredRows = [{ ...gateRow(0), label: "Measured gate", x: 14, y: 30 }]
+      const stable = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+      simulator.publishHierarchy("a", measuredRows)
+
+      try {
+        await stable.arrived
+        simulator.publishHierarchy("a", measuredRows)
+      } finally {
+        stable.release()
+      }
+
+      await hit.and(simulator.panel.getByRole("button", { name: "Measured gate", exact: true })).click()
+      await expect(simulator.properties.getByRole("heading", { name: "Measured gate", exact: true })).toBeVisible()
+      await expect(review).toBeEnabled()
+      expect(simulator.input).toEqual([])
+      expect(simulator.prompts).toEqual([])
+    } finally {
+      simulator.stop()
+    }
+  })
+}
+
+test("a flat Live target loses its measured actions when pixels change and recovers on confirmed idle", async ({
+  page,
+}) => {
+  const simulator = await openStation(page)
+
+  const [flat, distantChange] = await page.evaluate(() => {
+    const c = document.createElement("canvas")
+    c.width = 100
+    c.height = 200
+    const ctx = c.getContext("2d")!
+    ctx.fillStyle = "#e4edf0"
+    ctx.fillRect(0, 0, 100, 200)
+    ctx.fillStyle = "#245780"
+    ctx.fillRect(0, 10, 80, 54)
+
+    const original = c.toDataURL("image/jpeg")
+    ctx.fillStyle = "#c64060"
+    ctx.fillRect(60, 170, 20, 15)
+
+    return [original, c.toDataURL("image/jpeg")] as const
+  })
+
+  simulator.pictures[0].jpeg = flat
+  simulator.pictures[2].jpeg = distantChange
+
+  const hit = simulator.panel
+    .locator(".sim-hit")
+    .and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true }))
+
+  const review = simulator.properties.getByRole("button", { name: "Add review comment" })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    await hit.click()
+    await expect(review).toBeEnabled()
+    simulator.publishPixels("a", 2)
+    await expect(simulator.photo).toHaveAttribute("src", distantChange)
+    await expect(hit).toBeVisible()
+    await expect(review).toBeEnabled()
+    simulator.publishPixels("a", 1)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await expect(hit).toHaveCount(0)
+    await expect(review.and(page.locator(":enabled"))).toHaveCount(0)
+    await expect(simulator.panel.locator("[data-sim-tracked]")).toHaveCount(0)
+    simulator.publishPixels("a", 0)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+    await page.route(
+      "**/ios-simulator/live-hierarchy?*",
+      (route) => route.fulfill({ json: { kind: "idle", udid: "a", cursor: "a-tree-0" } }),
+      { times: 1 },
+    )
+    simulator.heartbeat("a")
+    await expect(hit).toBeVisible()
+    await expect(review).toBeEnabled()
+    expect(simulator.input).toEqual([])
+  } finally {
+    simulator.stop()
+  }
+})
 
 test("trackpad pinch zooms Capture and Live without zooming the dashboard", async ({ page }) => {
   const simulator = await openStation(page)

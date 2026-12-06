@@ -2,6 +2,7 @@ import { batch, createMemo, createSignal, onCleanup } from "solid-js"
 import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
 import { sameTargetGeometry } from "./api"
 import { elementLocator, matchingElement } from "./review-evidence"
+import type { Picture } from "./live-frame"
 import type { Capture } from "./resume"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
@@ -27,8 +28,10 @@ type Observation = Pick<Tree, "udid" | "capturedAt" | "elements" | "width" | "he
 export function liveHierarchy(
   source: () => Device | undefined,
   initial: (key: Device) => { capture: Capture; index?: number } | undefined,
+  displayed: () => Picture | undefined,
 ) {
   const device = createMemo(source)
+  const [confirmation, confirm] = createSignal<{ cursor: string; picture: Picture }>()
   const [tree, replace] = createSignal<Observation>()
   const [selected, select] = createSignal<number>()
   const [unavailable, setUnavailable] = createSignal(false)
@@ -79,6 +82,7 @@ export function liveHierarchy(
 
     if (key.paused) return
     const controller = new AbortController()
+    onCleanup(() => confirm(undefined))
     let timer: ReturnType<typeof setTimeout>
     let settling = key.afterScroll && (manual || refreshed || !tree()?.cursor)
     let observed: Tree | undefined
@@ -97,6 +101,7 @@ export function liveHierarchy(
       try {
         const query = fresh ? { udid: key.udid, fresh: true } : { udid: key.udid, after: cursor }
         fresh = false
+        const before = displayed()
         const next = await key.api.liveHierarchy(query, { signal })
 
         if (signal.aborted) return
@@ -140,6 +145,9 @@ export function liveHierarchy(
             })
           }
 
+          // The digest and native JPEG carry their last change timestamps. A newly
+          // completed read can also confirm geometry while the same pixels stay decoded.
+          if (before && displayed() === before) confirm({ cursor: next.cursor, picture: before })
           cursor = next.cursor
           setChecking(false)
 
@@ -162,6 +170,7 @@ export function liveHierarchy(
   })
 
   return {
+    confirmation,
     tree: () => {
       const key = device()
       const snapshot = tree()

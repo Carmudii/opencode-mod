@@ -1,4 +1,4 @@
-import { Predicate } from "effect"
+import { Match, Predicate } from "effect"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
@@ -25,6 +25,7 @@ export default function Controls(
     onHandoffReady?: () => void
     draining?: boolean
     onDisplayed?: (read: (() => DisplayFrame | undefined) | undefined) => void
+    onPixels?: (read: (() => HTMLImageElement | undefined) | undefined) => void
     watching?: boolean
     drawing?: boolean
     overlay?: JSX.Element
@@ -106,10 +107,13 @@ export default function Controls(
 
     if (matchesSimulatorImage(sample.bitmap, image)) return sample
   })
+
   props.onDisplayed?.(() => {
     const shown = loaded()
+
     if (shown?.api !== props.api || shown.udid !== props.udid) return
     const { image, imageWidth, imageHeight } = shown.frame
+
     return { image, width: imageWidth, height: imageHeight }
   })
   onCleanup(() => props.onDisplayed?.(undefined))
@@ -121,6 +125,14 @@ export default function Controls(
       props.onLastFrame?.(decoded.udid, { image, width: imageWidth, height: imageHeight })
     }
   })
+
+  props.onPixels?.(() => {
+    const shown = loaded()
+    const image = simulatorImage()
+
+    if (shown && image?.complete && image.currentSrc === shown.frame.image) return image
+  })
+  onCleanup(() => props.onPixels?.(undefined))
 
   props.onObserved?.(() => {
     const shown = loaded()
@@ -382,7 +394,12 @@ export default function Controls(
     const origin = wheelPoint ?? point(e, element, size)
     const rect = element.getBoundingClientRect()
     e.preventDefault()
-    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1
+
+    const scale = Match.value(e.deltaMode).pipe(
+      Match.when(WheelEvent.DOM_DELTA_LINE, () => 16),
+      Match.when(WheelEvent.DOM_DELTA_PAGE, () => rect.height),
+      Match.orElse(() => 1),
+    )
 
     // A positive wheel delta scrolls content up, as a finger moving towards the top does.
     const next = {
@@ -396,6 +413,7 @@ export default function Controls(
     const down = start
 
     if (!down) return
+
     if (drained) props.onScroll?.(drained.promise)
     down.stream?.move(next)
     wheelPoint = next
@@ -563,6 +581,7 @@ export default function Controls(
 
       function dequeue() {
         const input = queue.shift()?.input
+
         if (input && "action" in input && input.textRevision !== undefined) setSendingText(false)
         setPending(queue.length)
       }
@@ -625,6 +644,7 @@ export default function Controls(
             }
 
             deliverySignal.throwIfAborted()
+
             if ("action" in input && input.textRevision === textRevision) setText("")
             setError("")
             live.retry()
@@ -662,6 +682,7 @@ export default function Controls(
 
       submit = (input) => {
         if (props.draining) return
+
         if ("action" in input && input.focusSignal) {
           if (input.focusSignal.aborted) return
           const tail = queue.length > 1 && queue.at(-1)?.input
@@ -681,6 +702,7 @@ export default function Controls(
         } else if (queue.length >= 8) return
         const delivery = ("action" in input && input.deliverySignal) || AbortSignal.any([signal, windowInput.signal])
         queue.push({ input, delivery })
+
         if ("action" in input && input.textRevision !== undefined) setSendingText(true)
         setPending(queue.length)
 
@@ -690,6 +712,7 @@ export default function Controls(
           props.onInputQueue?.(completion.promise)
           void drain().finally(() => {
             completion.resolve()
+
             if (drained === completion) drained = undefined
           })
         }
