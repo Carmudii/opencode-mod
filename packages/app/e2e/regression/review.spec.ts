@@ -1853,6 +1853,108 @@ test("Git changes List shows ordinary files directly and expands submodules on d
   await expect(selected).toHaveText("local.ts")
 })
 
+test("Git changes orders visible filenames within each expanded submodule and navigates in that order", async ({
+  page,
+}) => {
+  const module = (path: string) => ({ ...fileDiff(path), patch: "", additions: 0, deletions: 0, submodule: true })
+  await openSession(page, {
+    name: "ReviewNameOrder",
+    vcsDiff: ({ folder }) => {
+      if (folder === "vendor/Kit/inner/Part") {
+        return [fileDiff("vendor/Kit/inner/Part/a/Zulu.ts"), fileDiff("vendor/Kit/inner/Part/z/Beta.ts")]
+      }
+
+      if (folder === "vendor/Kit") {
+        return [fileDiff("vendor/Kit/a/Zulu.ts"), module("vendor/Kit/inner/Part/"), fileDiff("vendor/Kit/z/Beta.ts")]
+      }
+
+      return [fileDiff("a/Zebra.ts"), fileDiff("z/Alpha.ts"), module("vendor/Kit/"), fileDiff("m/Alpha.ts")]
+    },
+    seed: {
+      panes: { ses_reviewnameorder: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+  const panel = page.locator("#review-panel")
+  const rows = panel.locator("button[data-path]")
+  const rowPaths = () => rows.evaluateAll((items) => items.map((item) => item.getAttribute("data-path")))
+  await openReviewLauncher(panel)
+  await panel.getByRole("button", { name: "List view" }).click()
+  const first = ["m/Alpha.ts", "z/Alpha.ts", "vendor/Kit/"]
+  await expect.poll(rowPaths).toEqual([...first, "a/Zebra.ts"])
+  const kit = panel.getByTitle("vendor/Kit/", { exact: true })
+  await kit.click()
+  await panel.getByTitle("vendor/Kit/inner/Part/", { exact: true }).click()
+  await expect
+    .poll(rowPaths)
+    .toEqual([
+      ...first,
+      "vendor/Kit/z/Beta.ts",
+      "vendor/Kit/inner/Part/",
+      "vendor/Kit/inner/Part/z/Beta.ts",
+      "vendor/Kit/inner/Part/a/Zulu.ts",
+      "vendor/Kit/a/Zulu.ts",
+      "a/Zebra.ts",
+    ])
+  await panel.getByTitle("z/Alpha.ts", { exact: true }).click()
+  await expect(panel.getByText("2 / 7", { exact: true })).toBeVisible()
+  const next = panel.getByRole("button", { name: "Next file", exact: true })
+  await next.click()
+  await expect(panel.getByTitle("vendor/Kit/z/Beta.ts", { exact: true })).toHaveAttribute("data-selected", "")
+  await expect(panel.getByText("3 / 7", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Previous file", exact: true }).click()
+  await expect(panel.getByTitle("z/Alpha.ts", { exact: true })).toHaveAttribute("data-selected", "")
+  await expect(panel.getByText("2 / 7", { exact: true })).toBeVisible()
+  await kit.click()
+  await expect.poll(rowPaths).toEqual([...first, "a/Zebra.ts"])
+  const filter = panel.getByRole("searchbox", { name: "Filter files" })
+  await filter.fill(".ts")
+  await expect
+    .poll(rowPaths)
+    .toEqual([
+      "m/Alpha.ts",
+      "z/Alpha.ts",
+      "vendor/Kit/inner/Part/z/Beta.ts",
+      "vendor/Kit/z/Beta.ts",
+      "a/Zebra.ts",
+      "vendor/Kit/a/Zulu.ts",
+      "vendor/Kit/inner/Part/a/Zulu.ts",
+    ])
+})
+
+test("the Git changes sidebar toggle reflects its position separately from the Tree view icon", async ({ page }) => {
+  await openSession(page, {
+    name: "ReviewSidebarGlyph",
+    vcsDiff: [fileDiff("alpha.ts")],
+    seed: {
+      panes: { ses_reviewsidebarglyph: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+  const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
+  const toggle = panel.getByRole("button", { name: "Toggle file tree" })
+  const tree = panel.getByRole("button", { name: "Tree view" })
+
+  for (const side of ["left", "right"]) {
+    if (side === "right") {
+      await toggle.click({ button: "right" })
+      await page.getByRole("menuitem", { name: "Sidebar position" }).hover()
+      await page.getByRole("menuitemradio", { name: "Right" }).click()
+    }
+
+    await expect(tree.locator("use")).toHaveAttribute("href", "#opencode-v2-icon-filetree")
+    await expect(toggle.locator("use")).toHaveAttribute("href", `#opencode-v2-icon-layout-${side}-full`)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(tree).toBeHidden()
+    await expect(toggle.locator("use")).toHaveAttribute("href", `#opencode-v2-icon-layout-${side}`)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(tree).toHaveAttribute("aria-pressed", "true")
+  }
+})
+
 test("wrapping Git changes navigation keeps the selected List row visible", async ({ page }) => {
   const files = Array.from({ length: 100 }, (_, i) => fileDiff(`src/file-${String(i).padStart(2, "0")}.ts`))
   await openSession(page, {

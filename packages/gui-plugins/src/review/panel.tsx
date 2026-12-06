@@ -43,6 +43,7 @@ import {
   isReviewFolder,
   reviewDiffKinds,
   reviewDiffNeedsLoad,
+  compareReviewFilenames,
   reviewFileList,
   sortReviewPaths,
   type RenderDiff,
@@ -241,10 +242,12 @@ function ReviewPanel(props: ReviewPanelProps) {
 
     if (!searching()) return files
 
-    return filterReviewFiles(
+    const matches = filterReviewFiles(
       files.filter((file) => !isReviewFolder(file)),
       props.state.filter(),
     )
+
+    return ctx.stores.panel.value.fileView === "list" ? matches.sort(compareReviewFilenames) : matches
   })
 
   const navigationFiles = createMemo(() => {
@@ -396,7 +399,11 @@ function ReviewPanel(props: ReviewPanelProps) {
       sidebarSide={props.state.sidebar.side()}
       onSidebarSideChange={props.state.sidebar.move}
       sidebarToggle={
-        <SessionReviewV2SidebarToggle opened={props.state.sidebar.opened()} onToggle={props.state.sidebar.toggle} />
+        <SessionReviewV2SidebarToggle
+          side={props.state.sidebar.side()}
+          opened={props.state.sidebar.opened()}
+          onToggle={props.state.sidebar.toggle}
+        />
       }
       toolbarAction={openInButton()}
       sidebar={

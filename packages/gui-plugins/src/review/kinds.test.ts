@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { expandReviewFolders, reviewDiffDirectory, reviewDiffNeedsLoad, sortReviewPaths } from "./kinds"
+import {
+  compareReviewFilenames,
+  reviewFileList,
+  expandReviewFolders,
+  reviewDiffDirectory,
+  reviewDiffNeedsLoad,
+  sortReviewPaths,
+} from "./kinds"
 
 describe("reviewDiffNeedsLoad", () => {
   test("loads changed files whose aggregate patch has no hunks", () => {
@@ -52,6 +59,77 @@ describe("reviewDiffDirectory", () => {
     expect(reviewDiffDirectory("C:\\", "README.md")).toBe("C:\\")
     expect(reviewDiffDirectory("/", "src/a.ts")).toBe("/src")
     expect(reviewDiffDirectory("C:\\", "src/a.ts")).toBe("C:\\src")
+  })
+})
+
+describe("reviewFileList", () => {
+  test("orders visible names naturally and breaks ties by full path", () => {
+    const paths = ["a/Zebra.swift", "z/Alpha.swift", "src/Test10", "lib/Test2", "src/Test2", "a/Alpha.swift"]
+    const sorted = ["a/Alpha.swift", "z/Alpha.swift", "lib/Test2", "src/Test2", "src/Test10", "a/Zebra.swift"]
+    expect(paths.toSorted(compareReviewFilenames)).toEqual(sorted)
+    expect(paths.toReversed().toSorted(compareReviewFilenames)).toEqual(sorted)
+  })
+
+  test("keeps absolute files outside relative submodule groups", () => {
+    const row = { patch: "", additions: 0, deletions: 0, status: "modified" as const }
+
+    const rows = [
+      { ...row, file: "tmp/", submodule: true as const },
+      { ...row, file: "/tmp/Alpha.swift" },
+    ]
+
+    expect(reviewFileList(rows, () => false).paths).toEqual(["/tmp/Alpha.swift", "tmp/"])
+  })
+
+  test("only Git's slash separator establishes a submodule ancestor", () => {
+    const file = "lib\\Widget.swift"
+    const module = "vendor\\sdk/"
+    const child = module + "Nested.swift"
+
+    const rows = ["lib/", file, module, child].map((file) => ({
+      file,
+      patch: "",
+      additions: 0,
+      deletions: 0,
+      status: "added" as const,
+      submodule: file.endsWith("/") ? (true as const) : undefined,
+    }))
+
+    expect(reviewFileList(rows, () => false).paths).toEqual(["lib/", module, file])
+    expect(reviewFileList(rows, (folder) => folder === "vendor/sdk").paths).toEqual(["lib/", module, child, file])
+  })
+
+  test("keeps nested submodules contiguous and omits ordinary folder summaries", () => {
+    const files = [
+      "a/Zebra",
+      "vendor/SDK/",
+      "vendor/SDK/Zed",
+      "vendor/SDK/sub/Lib/",
+      "vendor/SDK/sub/Lib/A",
+      "vendor/SDK/Beta",
+      "z/Alpha",
+      "drafts/",
+    ]
+
+    const rows = files.map((file) => ({
+      file,
+      patch: "",
+      additions: 0,
+      deletions: 0,
+      status: "added" as const,
+      submodule: file.endsWith("/") && file !== "drafts/" ? (true as const) : undefined,
+    }))
+
+    expect(reviewFileList(rows, () => true).paths).toEqual([
+      "z/Alpha",
+      "vendor/SDK/",
+      "vendor/SDK/Beta",
+      "vendor/SDK/sub/Lib/",
+      "vendor/SDK/sub/Lib/A",
+      "vendor/SDK/Zed",
+      "a/Zebra",
+    ])
+    expect(reviewFileList(rows, () => false).paths).toEqual(["z/Alpha", "vendor/SDK/", "a/Zebra"])
   })
 })
 

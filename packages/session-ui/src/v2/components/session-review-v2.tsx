@@ -418,8 +418,23 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
   )
 }
 
-export function SessionReviewV2SidebarToggle(props: { opened: boolean; disabled?: boolean; onToggle: () => void }) {
+export function SessionReviewV2SidebarToggle(props: {
+  opened: boolean
+  side?: SessionFilePanelV2SidebarSide
+  disabled?: boolean
+  onToggle: () => void
+}) {
   const i18n = useI18n()
+  const locale = useLocale()
+
+  const icon = () => {
+    if (!props.side) return "filetree"
+    const right = (props.side === "end") !== (locale.direction() === "rtl")
+
+    if (right) return props.opened ? "layout-right-full" : "layout-right"
+
+    return props.opened ? "layout-left-full" : "layout-left"
+  }
 
   return (
     <Tooltip value={i18n.t("ui.sessionReviewV2.toggleSidebar")}>
@@ -432,7 +447,7 @@ export function SessionReviewV2SidebarToggle(props: { opened: boolean; disabled?
         data-expanded={props.opened ? "" : undefined}
         disabled={props.disabled}
         onClick={props.onToggle}
-        icon={<Icon name="filetree" />}
+        icon={<Icon name={icon()} />}
       />
     </Tooltip>
   )

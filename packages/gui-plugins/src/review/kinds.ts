@@ -1,6 +1,7 @@
 import type { FileDiffInfo } from "@opencode/client/promise"
 import type { ChangeKind } from "@opencode/plugin/gui/review"
 import { artifactKind } from "@opencode/util/artifact"
+import { getFilename } from "@opencode/util/path"
 import { Match, Predicate } from "effect"
 
 export type RenderDiff = FileDiffInfo
@@ -54,22 +55,53 @@ export function isReviewFolder(file: string) {
   return file.endsWith("/")
 }
 
-/** Flat sidebar rows in diff order. Only Git submodule boundaries have disclosure controls. */
+const filenameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+
+export function compareReviewFilenames(a: string, b: string) {
+  const order = filenameOrder.compare(getFilename(a), getFilename(b)) || filenameOrder.compare(a, b)
+
+  if (order || a === b) return order
+
+  return a < b ? -1 : 1
+}
+
+/** Sort siblings by filename while keeping each expanded submodule's contents directly below it. */
 export function reviewFileList(diffs: readonly RenderDiff[], expanded: (folder: string) => boolean) {
   const groups = new Set(diffs.flatMap((diff) => (diff.submodule ? [diff.file] : [])))
-  const closed = new Set([...groups].filter((folder) => !expanded(normalizePath(folder))))
+  const children = new Map<string, string[]>()
 
-  const visible = (file: string) => {
-    for (let slash = file.indexOf("/"); slash >= 0 && slash < file.length - 1; slash = file.indexOf("/", slash + 1)) {
-      if (closed.has(file.slice(0, slash + 1))) return false
+  for (const { file } of diffs) {
+    if (isReviewFolder(file) && !groups.has(file)) continue
+
+    let parent = ""
+    const path = isReviewFolder(file) ? file.slice(0, -1) : file
+
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+      const ancestor = path.slice(0, slash + 1)
+
+      if (groups.has(ancestor)) {
+        parent = ancestor
+        break
+      }
     }
 
-    return true
+    const siblings = children.get(parent)
+
+    if (siblings) siblings.push(file)
+    else children.set(parent, [file])
   }
 
-  const paths = diffs.flatMap((diff) =>
-    (diff.submodule || !isReviewFolder(diff.file)) && visible(diff.file) ? [diff.file] : [],
-  )
+  const paths: string[] = []
+
+  function append(parent: string) {
+    for (const path of (children.get(parent) ?? []).sort(compareReviewFilenames)) {
+      paths.push(path)
+
+      if (groups.has(path) && expanded(normalizePath(path))) append(path)
+    }
+  }
+
+  append("")
 
   return { paths, groups }
 }
