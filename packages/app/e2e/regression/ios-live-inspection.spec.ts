@@ -38,7 +38,9 @@ async function openStation(
   page: Page,
   initialFrameAge = 0,
   screen = { width: 100, height: 200, pixelWidth: 100, pixelHeight: 200 },
+  initialHierarchyAge?: number,
 ) {
+  const initialTime = Date.now()
   await page.clock.install()
   const prompts: string[] = []
   const sessionID = "ses_station"
@@ -156,7 +158,11 @@ async function openStation(
         image: pictures[state.index].jpeg,
         pixelWidth: screen.pixelWidth,
         pixelHeight: screen.pixelHeight,
-        capturedAt: new Date(Date.now() - (state.index === 0 ? initialFrameAge : 0)).toISOString(),
+        capturedAt: new Date(
+          initialHierarchyAge !== undefined && state.index === 0
+            ? initialTime
+            : Date.now() - (state.index === 0 ? initialFrameAge : 0),
+        ).toISOString(),
       },
     })
   })
@@ -181,7 +187,9 @@ async function openStation(
               kind: "hierarchy",
               udid: id,
               cursor: cursor(),
-              capturedAt: new Date().toISOString(),
+              capturedAt: new Date(
+                initialHierarchyAge !== undefined ? initialTime - initialHierarchyAge : Date.now(),
+              ).toISOString(),
               width: screen.width,
               height: screen.height,
               hierarchyKind: "accessibility",
@@ -247,6 +255,124 @@ async function openStation(
     photo: panel.getByRole("img", { name: "Simulator screenshot" }),
   }
 }
+
+for (const age of [2847, 30]) {
+  test(`Live with an initial hierarchy ${age}ms older withholds actions on displaced pixels`, async ({ page }) => {
+    const simulator = await openStation(page, 0, undefined, age)
+    const row = { ...gateRow(0), x: 23, y: 32 }
+
+    const moved = await page.evaluate(
+      async ({ badge, x, y }) => {
+        const image = new Image()
+        image.src = badge
+        await image.decode()
+        const canvas = document.createElement("canvas")
+        canvas.width = 100
+        canvas.height = 200
+        const ctx = canvas.getContext("2d")!
+        ctx.fillStyle = "#e4edf0"
+        ctx.fillRect(0, 0, 100, 200)
+        ctx.drawImage(image, x, y)
+
+        return canvas.toDataURL("image/jpeg")
+      },
+      { badge: simulator.pictures[0].badge, x: row.x, y: row.y },
+    )
+
+    if (age === 30) simulator.pictures[0].jpeg = moved
+
+    const hit = simulator.panel.locator(".sim-hit")
+    const click = simulator.properties.getByRole("button", { name: "Click selected element" })
+    const comment = simulator.properties.getByRole("button", { name: "Add review comment" })
+
+    const fresh = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bfresh=true\b/, { method: "GET" })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+      await simulator.watch.click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+      expect(fresh.requests).toHaveLength(0)
+      await simulator.tree.getByRole("treeitem", { name: /Gate 1/ }).click()
+      await expect(simulator.properties.getByRole("heading", { name: "Gate 1" })).toBeVisible()
+
+      if (age !== 30) {
+        simulator.pictures[1].jpeg = moved
+        simulator.publishPixels("a", 1)
+      }
+
+      await expect(simulator.photo).toHaveAttribute("src", moved)
+
+      const firstBlue = await simulator.photo.evaluate(async (img: HTMLImageElement) => {
+        await img.decode()
+        const canvas = document.createElement("canvas")
+        canvas.width = img.naturalWidth
+        canvas.height = img.naturalHeight
+        const ctx = canvas.getContext("2d")!
+        ctx.drawImage(img, 0, 0)
+        const pixels = ctx.getImageData(0, 37, canvas.width, 1).data
+
+        return Array.from({ length: canvas.width }, (_, x) => x).find((x) => pixels[x * 4] < 90)
+      })
+
+      expect(firstBlue).toBe(row.x)
+      await expect(click.or(comment).and(page.locator(":enabled"))).toHaveCount(0)
+      await expect(hit).toHaveCount(0)
+      await expect.poll(() => fresh.requests.length).toBe(1)
+      const query = new URL(fresh.requests[0].url()).searchParams
+      expect(query.get("udid")).toBe("a")
+      expect(query.has("after")).toBe(false)
+      const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+      simulator.publishHierarchy("a", [row])
+      fresh.release()
+
+      try {
+        await pending.arrived
+        simulator.publishHierarchy("a", [row])
+      } finally {
+        pending.release()
+      }
+
+      await expect(click).toBeEnabled()
+      await expect(comment).toBeEnabled()
+      await expect(hit.and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true }))).toBeVisible()
+      expect(fresh.requests).toHaveLength(1)
+      expect(simulator.input).toEqual([])
+      expect(simulator.prompts).toEqual([])
+    } finally {
+      fresh.release()
+      simulator.stop()
+    }
+  })
+}
+
+test("replacement at the same index gets one new confirmation", async ({ page }) => {
+  const sim = await openStation(page, 0, undefined, 2847)
+  const fresh = await holdRoute(page, /live-hierarchy\?[^#]*\bfresh=true\b/)
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].png)
+    await sim.watch.click()
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    const a = sim.tree.getByRole("treeitem", { name: /Gate 1/ })
+    await a.click()
+    await expect.poll(() => fresh.requests.length).toBe(1)
+    await a.click()
+    expect(fresh.requests).toHaveLength(1)
+    sim.publishPixels("a", 1)
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[1].jpeg)
+    sim.publishHierarchy("a", [gateRow(1)])
+    fresh.release()
+    const b = sim.tree.getByRole("treeitem", { name: /Gate 2/ })
+    await b.click()
+    await expect(sim.properties.getByRole("heading", { name: "Gate 2" })).toBeVisible()
+    await expect.poll(() => fresh.requests.length).toBe(2)
+  } finally {
+    fresh.release()
+    sim.stop()
+  }
+})
 
 test("Live follows a fractionally scaled text label across independent video and accessibility updates", async ({
   page,
@@ -403,6 +529,15 @@ for (const scenario of [
 
       await hit.and(simulator.panel.getByRole("button", { name: "Gate 1", exact: true })).click()
       await expect(review).toBeEnabled()
+
+      const beforeMove =
+        scenario === "changed bounds" ? await holdRoute(page, "**/ios-simulator/live-hierarchy?*") : undefined
+
+      if (beforeMove) {
+        simulator.heartbeat("a")
+        await beforeMove.arrived
+      }
+
       simulator.pictures[1].jpeg = frames[0]
       simulator.publishPixels("a", 1)
       await expect(simulator.photo).toHaveAttribute("src", frames[0])
@@ -432,12 +567,15 @@ for (const scenario of [
       await expect(page.getByRole("dialog", { name: "Review comment" })).toHaveCount(0)
 
       if (scenario === "sidebar selection") {
+        const proof = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bfresh=true\b/)
         await simulator.tree.getByRole("treeitem", { name: /Gate 3/ }).click()
+        await expect.poll(() => proof.requests.length).toBe(1)
         await expect(hit).toHaveCount(0)
         await expect(review.and(page.locator(":enabled"))).toHaveCount(0)
         await expect(click.and(page.locator(":enabled"))).toHaveCount(0)
         const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
         simulator.publishHierarchy("a", [{ ...gateRow(0), x: 14, y: 30 }, second])
+        proof.release()
 
         try {
           await pending.arrived
@@ -455,6 +593,7 @@ for (const scenario of [
       if (scenario === "changed bounds") {
         const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
         simulator.publishHierarchy("a", [gateRow(0)])
+        beforeMove?.release()
 
         try {
           expect(new URL((await pending.arrived).url()).searchParams.get("after")).toBe("a-tree-1")

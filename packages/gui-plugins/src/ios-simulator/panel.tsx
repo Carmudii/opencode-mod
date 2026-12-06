@@ -588,12 +588,28 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
           const stable = confirmation?.picture === picture && confirmation.cursor === tree.cursor
 
-          if (!cursor && unverified() && !stable) return
+          const timely = Math.abs((picture.capturedAt ?? NaN) - Date.parse(tree.capturedAt)) <= 50
+
+          // A cached AX tree can precede the first decoded JPEG by seconds. Until
+          // both refer to this display, its old hit boxes must not authorize actions.
+          if (!cursor && !stable) {
+            if (!projected) show({})
+
+            if (timely) {
+              // Nearby timestamps can start an advisory track while the screen moves.
+              // Only a measured read bracketed by the same picture restores hit controls.
+              cursor = tree.cursor
+              previous = picture
+              seeded = tracker.seed(image, tree, element)
+              recovered = true
+            }
+
+            return
+          }
 
           if (cursor === tree.cursor && !(projected && stable)) return
-          const skew = Math.abs((picture.capturedAt ?? NaN) - Date.parse(tree.capturedAt))
 
-          if (!stable && !(skew <= 50)) return
+          if (!stable && !timely) return
           // A late AX result can still describe the old position. Keep the visual
           // estimate until geometry catches up or AX finishes a read on stationary pixels.
           const estimate = projected?.rect
@@ -773,8 +789,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   function pickLive(index: number) {
     if (live.unavailable() || (live.checking() && !liveScreen())) return
+    const tree = live.tree()
+    const picture = observed()?.()
+    const proof = live.confirmation()
+
+    const verify = !!tree?.cursor && !!picture && !(proof?.picture === picture && proof.cursor === tree.cursor)
+
     retainSidebar(undefined)
-    live.select(index)
+
+    if (verify) setUnverified(true)
+    live.select(index, verify)
 
     if (side() === "hierarchy") closeSide()
   }

@@ -37,9 +37,19 @@ export function liveHierarchy(
   const [unavailable, setUnavailable] = createSignal(false)
   const [checking, setChecking] = createSignal(false)
   const [settledUpdate, setSettledUpdate] = createSignal<number>()
-  let previous: Device | undefined
+  const [probe, setProbe] = createSignal<{ device: Device; index: number }>()
 
-  createKeyed(device, (key) => {
+  const observation = createMemo(() => {
+    const key = device()
+    const request = probe()
+
+    return key && { ...key, probe: request?.device === key ? request : undefined }
+  })
+
+  let pendingProbe: ReturnType<typeof probe>
+  let previous: ReturnType<typeof observation>
+
+  createKeyed(observation, (key) => {
     if (
       previous?.api !== key.api ||
       previous.sessionID !== key.sessionID ||
@@ -65,6 +75,7 @@ export function liveHierarchy(
     }
 
     const manual = previous !== undefined && key.refresh !== previous.refresh
+    const confirming = key.probe !== undefined && key.probe !== previous?.probe
     const refreshed = key.scrollUpdate !== previous?.scrollUpdate && key.afterScroll
     previous = key
 
@@ -78,18 +89,25 @@ export function liveHierarchy(
       }
     }
 
-    setChecking(manual || !!tree())
+    // The selected row remains available to the visual tracker during its one-shot
+    // confirmation. The panel has already fenced off the unverified hit map.
+    setChecking(manual || (!!tree() && !confirming))
 
     if (key.paused) return
     const controller = new AbortController()
-    onCleanup(() => confirm(undefined))
+
+    if (confirming) pendingProbe = key.probe
+    onCleanup(() => {
+      if (pendingProbe === key.probe) pendingProbe = undefined
+      confirm(undefined)
+    })
     let timer: ReturnType<typeof setTimeout>
     let settling = key.afterScroll && (manual || refreshed || !tree()?.cursor)
     let observed: Tree | undefined
     let settlingReads = 0
     let failures = 0
-    let fresh = manual
-    let cursor = manual || refreshed ? undefined : tree()?.cursor
+    let fresh = manual || confirming
+    let cursor = manual || refreshed || confirming ? undefined : tree()?.cursor
     onCleanup(() => {
       controller.abort()
       clearTimeout(timer)
@@ -161,6 +179,8 @@ export function liveHierarchy(
         setUnavailable(true)
         setChecking(false)
         failures = Math.min(5, failures + 1)
+      } finally {
+        if (pendingProbe === key.probe) pendingProbe = undefined
       }
 
       if (!signal.aborted) timer = setTimeout(() => void read(), failures ? 500 * 2 ** failures : 16)
@@ -197,7 +217,18 @@ export function liveHierarchy(
       })
     },
     selected,
-    select,
+    select(index: number | undefined, verify = false) {
+      batch(() => {
+        const key = device()
+        const request = probe()
+
+        if (verify && index !== undefined && key) {
+          if (selected() !== index || request?.index !== index || request.device !== key)
+            setProbe({ device: key, index })
+        } else if (request && request === pendingProbe && request.index !== index) setProbe(undefined)
+        select(index)
+      })
+    },
     unavailable,
     checking,
     settledUpdate,
