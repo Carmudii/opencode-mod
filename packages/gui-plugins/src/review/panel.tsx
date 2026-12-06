@@ -608,6 +608,7 @@ function ReviewPanelSidebar(props: {
                     session={props.session}
                     files={props.filteredFiles}
                     groups={props.groups}
+                    filenameOnly={ctx.stores.panel.value.fileView === "list"}
                     labels={props.folderLabels}
                     kinds={props.kinds}
                     active={props.activeDiff}

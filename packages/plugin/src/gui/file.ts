@@ -36,6 +36,8 @@ export interface FileListProps {
   readonly files: readonly string[]
   /** Folder rows in the visible list, as relative paths ending in a slash. Files show their basename first when supplied. */
   readonly groups?: ReadonlySet<string>
+  /** Shows only basenames in row labels and keeps the full paths in their tooltips. */
+  readonly filenameOnly?: boolean
   /** Group descriptions by normalized folder path without the trailing slash. */
   readonly labels?: ReadonlyMap<string, string>
   /** Change markers by normalized path; omit it to show none. */

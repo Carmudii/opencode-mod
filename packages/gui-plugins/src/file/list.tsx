@@ -57,6 +57,7 @@ export default function SessionFileList(props: {
   screen: SessionScreen
   files: readonly string[]
   groups?: ReadonlySet<string>
+  filenameOnly?: boolean
   labels?: ReadonlyMap<string, string>
   active?: string
   highlighted?: string
@@ -214,7 +215,7 @@ export default function SessionFileList(props: {
                     <button
                       type="button"
                       id={props.optionID?.(path)}
-                      title={props.groups ? path : undefined}
+                      title={props.filenameOnly || props.groups ? path : undefined}
                       aria-label={group() ? (ambiguous() ? value : filename()) : undefined}
                       aria-expanded={group() ? expanded() : undefined}
                       role={!group() && props.role ? "option" : undefined}
@@ -252,14 +253,16 @@ export default function SessionFileList(props: {
                         </svg>
                       </Show>
                       <span data-slot="file-tree-v2-label" class="flex flex-1 shrink-0 items-center whitespace-nowrap">
-                        <Show when={!props.groups && directory()}>
+                        <Show when={!props.filenameOnly && !props.groups && directory()}>
                           {(value) => <span class="text-12-medium text-text-muted shrink-0">{value()}</span>}
                         </Show>
                         <span class="text-12-medium text-text-base shrink-0">{filename()}</span>
-                        <Show when={ambiguous() && directory()}>
+                        <Show when={!props.filenameOnly && ambiguous() && directory()}>
                           {(dir) => <span class="ms-2 text-12-medium text-text-muted shrink-0">{dir()}</span>}
                         </Show>
-                        <Show when={group() ? props.labels?.get(value) : props.groups && directory()}>
+                        <Show
+                          when={group() ? props.labels?.get(value) : !props.filenameOnly && props.groups && directory()}
+                        >
                           {(detail) => <span class="ms-2 text-12-medium text-text-muted shrink-0">{detail()}</span>}
                         </Show>
                       </span>

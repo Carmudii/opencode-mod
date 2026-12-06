@@ -1745,6 +1745,13 @@ test("video files stream into the viewer behind a loading state, open into the p
 
 test("Git changes List shows ordinary files directly and expands submodules on demand", async ({ page }) => {
   const folders: string[] = []
+
+  const manifest = (file: string, target: string) => {
+    const diff = fileDiff(file)
+
+    return { ...diff, patch: diff.patch.replace("export const value = 'after'", target) }
+  }
+
   await openSession(page, {
     name: "ReviewLayouts",
     vcsDiff: ({ folder }) => {
@@ -1756,6 +1763,8 @@ test("Git changes List shows ordinary files directly and expands submodules on d
 
       return [
         fileDiff("src/deep/local.ts"),
+        manifest("Modules/AnalyticsModule/project.yml", "name: AnalyticsModule"),
+        manifest("Modules/PaymentsModule/project.yml", "name: PaymentsModule"),
         { ...fileDiff("drafts/", { status: "added" }), patch: "", additions: 0, deletions: 0 },
         { ...fileDiff("vendor/sdk/"), patch: "", additions: 0, deletions: 0, submodule: true },
         { ...fileDiff("packages/sdk/"), patch: "", additions: 0, deletions: 0, submodule: true },
@@ -1768,13 +1777,19 @@ test("Git changes List shows ordinary files directly and expands submodules on d
   })
   const panel = page.locator("#review-panel")
   const view = panel.getByRole("group", { name: "File view" })
+  const label = (file: string) => panel.getByTitle(file, { exact: true }).locator('[data-slot="file-tree-v2-label"]')
+  const patch = panel.locator('[data-slot="session-review-v2-diff-scroll"] diffs-container')
   const selected = panel.locator('[data-slot="session-review-v2-file-name"]')
   await openReviewLauncher(panel)
   await expect(view.getByRole("button", { name: "Tree view" })).toHaveAttribute("aria-pressed", "true")
   await panel.getByRole("treeitem", { name: "local.ts", exact: true }).click()
   await view.getByRole("button", { name: "List view" }).click()
   await expect(selected).toHaveText("local.ts")
-  await expect(panel.getByTitle("drafts/notes/plan.md", { exact: true })).toBeVisible()
+  await expect(label("drafts/notes/plan.md")).toHaveText("plan.md")
+  await expect(label("Modules/AnalyticsModule/project.yml")).toHaveText("project.yml")
+  await expect(label("Modules/PaymentsModule/project.yml")).toHaveText("project.yml")
+  await expect(label("vendor/sdk/")).toHaveText("sdk")
+  await expect(label("packages/sdk/")).toHaveText("sdk")
   const module = panel.getByRole("button", { name: "vendor/sdk", exact: true })
   await expect(panel.getByRole("button", { name: "packages/sdk", exact: true })).toHaveAttribute(
     "aria-expanded",
@@ -1785,6 +1800,7 @@ test("Git changes List shows ordinary files directly and expands submodules on d
   await module.click()
   await expect(module).toHaveAttribute("aria-expanded", "true")
   await expect(panel.getByTitle("vendor/sdk/core/config.json", { exact: true })).toBeVisible()
+  await expect(label("vendor/sdk/ui/editor.ts")).toHaveText("editor.ts")
   await panel.getByTitle("vendor/sdk/ui/editor.ts", { exact: true }).click()
   await expect(selected).toHaveText("editor.ts")
   await module.click()
@@ -1794,6 +1810,32 @@ test("Git changes List shows ordinary files directly and expands submodules on d
   await expect(panel.getByTitle("vendor/sdk/core/config.json", { exact: true })).toBeVisible()
 
   const filter = panel.getByRole("searchbox", { name: "Filter files" })
+  await filter.fill("src/deep/local.ts")
+  const resultLabel = panel.locator('button[data-path="src/deep/local.ts"] [data-slot="file-tree-v2-label"]')
+  await expect(resultLabel).toHaveText("local.ts")
+  await view.getByRole("button", { name: "Tree view" }).click()
+  await expect(resultLabel).toHaveText("src/deep/local.ts")
+  await view.getByRole("button", { name: "List view" }).click()
+  await expect(filter).toHaveValue("src/deep/local.ts")
+  await expect(resultLabel).toHaveText("local.ts")
+  await filter.fill("project.yml")
+  await expect(panel.getByText("0 / 2", { exact: true })).toBeVisible()
+  await expect(label("Modules/AnalyticsModule/project.yml")).toHaveText("project.yml")
+  await expect(label("Modules/PaymentsModule/project.yml")).toHaveText("project.yml")
+  await panel.getByTitle("Modules/AnalyticsModule/project.yml", { exact: true }).click()
+  await expect(patch).toContainText("name: AnalyticsModule")
+  await expect(panel.getByText("1 / 2", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Next file", exact: true }).click()
+  await expect(patch).toContainText("name: PaymentsModule")
+  await expect(panel.getByText("2 / 2", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Previous file", exact: true }).click()
+  await expect(patch).toContainText("name: AnalyticsModule")
+  await filter.fill("Modules/PaymentsModule/project.yml")
+  await expect(panel.getByText("0 / 1", { exact: true })).toBeVisible()
+  await expect(label("Modules/AnalyticsModule/project.yml")).toHaveCount(0)
+  await expect(label("Modules/PaymentsModule/project.yml")).toHaveText("project.yml")
+  await panel.getByTitle("Modules/PaymentsModule/project.yml", { exact: true }).click()
+  await expect(patch).toContainText("name: PaymentsModule")
   await filter.fill("no-matching-file")
   await expect(panel.getByText("0 / 0", { exact: true })).toBeVisible()
   await expect(panel.getByRole("button", { name: "Next file" })).toBeDisabled()
