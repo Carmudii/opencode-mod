@@ -13,6 +13,7 @@ import {
   DEFAULT_PROMPT,
   contextItemKey,
   type ContextItem,
+  type ImageAttachmentPart,
   type Prompt,
   type PromptModel,
 } from "./schema"
@@ -90,6 +91,8 @@ function initialComposerStore(initial?: InitialPrompt): ComposerStore {
   }
 }
 
+type CommentEdit = { readonly comment?: string; readonly preview?: string }
+
 // Named because `capture` returns the value itself: declaration emit cannot serialize the inferred cyclic type.
 export interface ComposerStateValue {
   readonly store: [Accessor<ComposerStore>, SetStoreFunction<ComposerStore>]
@@ -113,7 +116,7 @@ export interface ComposerStateValue {
     add(item: ContextItem): void
     remove(key: string): void
     removeComment(commentID: string): void
-    updateComment(commentID: string, next: { readonly comment?: string; readonly preview?: string }): void
+    updateComment(commentID: string, next: CommentEdit, recoveredImage?: ImageAttachmentPart): void
     replace(items: ContextItem[]): void
     replaceComments(items: ContextItem[]): void
   }
@@ -182,7 +185,7 @@ function createComposerStateValue(store: ComposerStore, setStore: SetStoreFuncti
         retainQuoteSources()
       },
       /** Edits the file comment, note, or quote with this commentID; only file comments carry a preview. */
-      updateComment(commentID: string, next: { readonly comment?: string; readonly preview?: string }) {
+      updateComment(commentID: string, next: CommentEdit, recoveredImage?: ImageAttachmentPart) {
         setStore(
           "context",
           "items",
@@ -191,9 +194,13 @@ function createComposerStateValue(store: ComposerStore, setStore: SetStoreFuncti
             // Preserve quote identity so an open comment editor does not remount.
             if (item.type === "quote") return { comment: next.comment }
 
-            const value =
-              item.type === "file" ? { ...item, ...next } : { ...item, comment: next.comment ?? item.comment }
+            if (item.type === "note")
+              return {
+                comment: next.comment ?? item.comment,
+                image: recoveredImage?.id === item.image?.id ? (recoveredImage ?? item.image) : item.image,
+              }
 
+            const value = { ...item, ...next }
             return { ...value, key: contextItemKey(value) }
           },
         )

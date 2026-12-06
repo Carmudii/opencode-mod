@@ -32,7 +32,7 @@ import { isAttachment } from "./prompt-parts"
 import { isCommentItem } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
-import { createComposerSubmit } from "./submit"
+import { createComposerSubmit, REWIND_ATTACHMENT_UNAVAILABLE } from "./submit"
 import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
@@ -656,6 +656,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
+  if (cause === REWIND_ATTACHMENT_UNAVAILABLE) return language.t("prompt.toast.rewindAttachmentUnavailable")
   if (Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message)) return cause.message
 
   if (

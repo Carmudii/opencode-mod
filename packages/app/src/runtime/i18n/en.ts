@@ -376,6 +376,8 @@ export const dict = {
   "prompt.action.attachFile": "Add files",
 
   "prompt.toast.attachmentDuplicate.title": "This file has already been uploaded",
+  "prompt.toast.rewindAttachmentUnavailable":
+    "Couldn’t load an attachment from the original message. Try sending again.",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Cancel upload of {{filename}}",
   "prompt.toast.uploadFailed.title": "Upload failed",

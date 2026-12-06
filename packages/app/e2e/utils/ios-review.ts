@@ -358,6 +358,37 @@ export async function mockTimetableCapture(page: Page, scrolled = false) {
   return { colors, elements, image }
 }
 
+/** A different, visible device screen for testing historical review attachments. */
+export async function mockReviewHome(page: Page) {
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 320
+    canvas.height = 480
+    const brush = canvas.getContext("2d")!
+    brush.fillStyle = "#771144"
+    brush.fillRect(0, 0, 320, 480)
+    brush.fillStyle = "white"
+    brush.fillText("Fixture Home", 55, 110)
+
+    return canvas.toDataURL()
+  })
+
+  const elements = [{ role: "Application", label: "Home", path: [], x: 0, y: 0, width: 160, height: 240 }]
+  await page.route("**/ios-simulator/snapshot?*", (route) =>
+    route.fulfill({ json: { image, width: 160, height: 240, hierarchyKind: "full", elements } }),
+  )
+
+  return image
+}
+
+export async function mockReviewMedia(page: Page, hash: string, bytes: Buffer, available = () => true) {
+  await page.route("**/api/experimental/media/" + hash, (route) =>
+    available()
+      ? route.fulfill({ contentType: "image/png", body: bytes })
+      : route.fulfill({ status: 503, body: "Stored image temporarily unavailable" }),
+  )
+}
+
 export async function mockViewHierarchy(page: Page, sessionID: string, options: { foregroundApp?: boolean } = {}) {
   await mockReviewPhones(page)
   const bundleId = "com.example.cards"

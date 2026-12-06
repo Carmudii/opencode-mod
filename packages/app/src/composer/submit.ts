@@ -1,5 +1,5 @@
 import { SessionMessage } from "@opencode/schema/session-message"
-import type { SessionMessageUser } from "@opencode/client/promise"
+import { mediaHashFromUri, type SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
@@ -26,6 +26,7 @@ import {
   type ComposerSubmitEffect,
   type ComposerSubmitEvent,
   type PromptSend,
+  type RetryDraft,
   type SubmissionKind,
   type SubmitSnapshot,
 } from "./machine"
@@ -74,6 +75,8 @@ function inTurn<T>(sessionID: string, send: (turn: Turn) => Promise<T>) {
 
 /** What a cancelled send fails with: Stop pressed while its request still waited on the gate. */
 const CANCELLED = new Error("The send was cancelled before its request left.")
+
+export const REWIND_ATTACHMENT_UNAVAILABLE = new Error("Rewound attachment unavailable")
 
 /**
  * A send's gate. `open` settles once its request may leave, and rejects with `CANCELLED` when `cancel` is called
@@ -251,8 +254,15 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
       const item = effect.item
 
       void dispatchPrompt(input, effect.session, effect.value, openGate(effect.attempt, effect.session))
-        .settled(() => {
-          if (item.commentID) target.context.updateComment(item.commentID, { comment: effect.comment })
+        .settled((_, recovered) => {
+          const note = recovered?.context[0]
+
+          if (item.commentID)
+            target.context.updateComment(
+              item.commentID,
+              { comment: effect.comment },
+              note?.type === "note" ? note.image : undefined,
+            )
 
           return true
         })
@@ -505,7 +515,7 @@ function clearSubmission(
 
   // A held prompt cleared the composer at Enter, so what it goes back to is read only once the send fails. A
   // cancelled send comes back as a cancelled hold does: in front of a draft typed since, not dropped for it.
-  const restore = (cancelled: boolean) => {
+  const restore = (cancelled: boolean, recovered?: RetryDraft) => {
     const cleared = cancelled ? (clear?.cleared ?? held) : held
     const back = cleared ? afterHold(effect.draft, cleared) : clear
 
@@ -514,7 +524,7 @@ function clearSubmission(
     // A cancelled send loses nothing: a comment added while it waited stays, though no text was typed with it.
     const kept = cancelled && effect.draft.target.context.items().some(isCommentItem)
 
-    return restoreSubmission(input, effect, kept ? { ...back, edited: true } : back)
+    return restoreSubmission(input, effect, kept ? { ...back, edited: true } : back, recovered)
   }
 
   if (effect.prompt) return void effect.prompt.settled(restore)
@@ -687,7 +697,14 @@ function dispatchPrompt(
 
   updateStatus(session, { type: "dispatched", id: value.id, working })
 
-  const sending = sendPrompt(session, value, input.adapter.controls().model.selection.trackSessionCommit, gate).then(
+  let recovery: (() => RetryDraft) | undefined
+  const track = input.adapter.controls().model.selection.trackSessionCommit
+
+  const sending = inTurn(session.id, async (turn) => {
+    const request = await buildSubmissionRequest(session, value)
+    recovery = request.recover
+    await admitPrompt(session, value, track, gate, turn, request)
+  }).then(
     () => ({ ok: true as const }),
     (error) => ({ ok: false as const, error }),
   )
@@ -707,7 +724,16 @@ function dispatchPrompt(
     // The composer settles after clearing its captured draft; a quote settles before removing only its context.
     settled: (restore) =>
       sending.then((result) => {
-        const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restore, value.id)
+        const admitted =
+          result.ok ||
+          failSubmission(
+            input,
+            session,
+            "prompt",
+            result.error,
+            (cancelled) => restore(cancelled, recovery?.()),
+            value.id,
+          )
 
         if (!admitted) return false
 
@@ -746,14 +772,15 @@ function restoreSubmission(
     comments: PromptHistoryComment[]
   },
   back: ClearedComposer,
+  recovered?: RetryDraft,
 ) {
   const value = submission.value
 
-  if (!restoreDraft(input, { ...submission, mode: value.mode }, back)) return false
+  if (!restoreDraft(input, { ...submission, mode: value.mode }, back, recovered)) return false
 
   // Only a prompt was admitted under its ID. A recovered follow-up changes the payload, so it needs a new one.
   if (submission.kind.type === "prompt" && !back.following)
-    submission.draft.target.retry.set({ id: value.id, fingerprint: retryFingerprint(value) })
+    submission.draft.target.retry.set({ id: value.id, fingerprint: retryFingerprint({ ...value, ...recovered }) })
 
   return true
 }
@@ -763,13 +790,14 @@ function restoreDraft(
   input: ComposerSubmitInput,
   submission: { draft: CapturedDraft; mode: "normal" | "shell"; comments: PromptHistoryComment[] },
   back: ClearedComposer,
+  recovered: RetryDraft = submission.draft,
 ) {
   const target = submission.draft.target
   const following = back.following
 
   if (target.current() !== back.cleared) return false
   const kept = back.edited ? input.comments.capture() : []
-  const prompt = following ? appendPrompt(submission.draft.prompt, following) : submission.draft.prompt
+  const prompt = following ? appendPrompt(recovered.prompt, following) : recovered.prompt
   // The prompt is back in the composer; its history entry would only keep attachments referenced.
   input.removeFromHistory(submission.draft.prompt, submission.mode, submission.comments)
   target.set(prompt, promptLength(prompt))
@@ -780,7 +808,7 @@ function restoreDraft(
   // Files listed since the send stay after it. Comments the draft gained since are replaced, as before, unless they
   // were added to a draft typed since, which keeps them.
   target.context.replace([
-    ...submission.draft.context.map((item): ContextItem => {
+    ...recovered.context.map((item): ContextItem => {
       if (item.type === "quote")
         return {
           type: "quote",
@@ -941,24 +969,14 @@ async function applySelection(
   }
 }
 
-function sendPrompt(
-  session: ComposerSession,
-  value: ComposerSubmission,
-  track: ModelSelection["trackSessionCommit"] | undefined,
-  gate: Gate | undefined,
-) {
-  return inTurn(session.id, (turn) => admitPrompt(session, value, track, gate, turn))
-}
-
 async function admitPrompt(
   session: ComposerSession,
   value: ComposerSubmission,
   track: ModelSelection["trackSessionCommit"] | undefined,
   gate: Gate | undefined,
   turn: Turn,
+  request: ReturnType<typeof buildPromptRequest>,
 ) {
-  const request = await buildSubmissionRequest(session, value)
-
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
   // selection applies now; a queued follow-up must not reconfigure the turn it
@@ -966,11 +984,26 @@ async function admitPrompt(
   // intended selection stays recorded in its metadata).
   // Like the TUI, a staged revert settles after the agent switch and before the model switch and admission. The
   // server would otherwise commit it on admission and delete every row from its boundary on, the model switch too.
+  // Validate before changing the agent, and again if a rewind appeared while the selection was in flight.
+  const missing = request.files.some((file) => mediaHashFromUri(file.uri))
+
+  const checkRewind = () => {
+    const revert = session.current()?.revert
+
+    if (revert && missing) throw REWIND_ATTACHMENT_UNAVAILABLE
+
+    return revert
+  }
   const settle = async () => {
-    if (session.current()?.revert) await session.api.revert.commit({ sessionID: session.id })
+    if (!checkRewind()) return
+    await session.api.revert.commit({ sessionID: session.id })
   }
 
-  const commit = () => (value.delivery === "steer" ? applySelection(session, value.selection, track, settle) : settle())
+  const commit = () => {
+    checkRewind()
+
+    return value.delivery === "steer" ? applySelection(session, value.selection, track, settle) : settle()
+  }
   // The data layer admits the prompt locally before it commits the selection, so a steer shows as pending while the
   // selection commits. A staged revert settles before admission instead: its committed echo removes every local row
   // from its boundary on. Only an idle session stages one, and a prompt into it starts work rather than showing as
@@ -1027,17 +1060,36 @@ async function buildSubmissionRequest(session: ComposerSession, value: ComposerS
     ...value.context.flatMap((item) => (item.type === "note" && item.image ? [item.image] : [])),
   ]
 
-  const urls = new Map(
-    await Promise.all(
-      attachments.map(async (image) => [image.blob.id, await blobDataUrl(image.blob, image.mime)] as const),
-    ),
+  const mediaFiles = value.prompt.flatMap((part) =>
+    part.type === "file" && part.url && mediaHashFromUri(part.url)
+      ? [{ blob: { id: part.url, url: "" }, mime: part.mime ?? "application/octet-stream" }]
+      : [],
   )
 
-  const uri = (image: ImageAttachmentPart) => urls.get(image.blob.id)!
+  const sources = [...attachments, ...mediaFiles]
+  // A file mention and a pasted image can share a blob but need different data URI types.
+  const urls = new Map<string, Map<string, string>>()
+  await Promise.all(
+    sources.map(async ({ blob, mime }) => {
+      const byType = urls.get(blob.id) ?? new Map<string, string>()
+      urls.set(blob.id, byType)
+      byType.set(mime, await blobDataUrl(blob, mime))
+    }),
+  )
+  const uri = (image: ImageAttachmentPart) => urls.get(image.blob.id)!.get(image.mime)!
+
+  const prompt = mediaFiles.length
+    ? value.prompt.map((part) => {
+        if (part.type !== "file" || !part.url) return part
+        const url = urls.get(part.url)?.get(part.mime ?? "application/octet-stream")
+
+        return url ? { ...part, url } : part
+      })
+    : value.prompt
   const mentions = commentMentions(value.context)
 
-  return buildPromptRequest({
-    prompt: value.prompt,
+  const request = buildPromptRequest({
+    prompt,
     context: value.context,
     images: value.images.map((image) => ({ ...image, dataUrl: uri(image) })),
     noteImageUri: uri,
@@ -1045,6 +1097,24 @@ async function buildSubmissionRequest(session: ComposerSession, value: ComposerS
     sessionDirectory: session.directory,
     existingMentions: mentions.length > 0 ? await existingMentions(session, mentions) : undefined,
   })
+
+  // Restore the original image identity and the exact bytes we sent if admission fails;
+  // the draft store can persist them under their content hash without fetching the swept media again.
+  const localImage = (image: ImageAttachmentPart): ImageAttachmentPart => {
+    const hash = mediaHashFromUri(image.blob.id)
+    const url = uri(image)
+
+    return hash && url.startsWith("data:") ? { ...image, blob: { id: hash, url } } : image
+  }
+
+  const recover = () => ({
+    prompt: prompt.map((part) => (part.type === "image" ? localImage(part) : part)),
+    context: value.context.map((item) =>
+      item.type === "note" && item.image ? { ...item, image: localImage(item.image) } : item,
+    ),
+  })
+
+  return { ...request, recover: sources.some(({ blob }) => mediaHashFromUri(blob.id)) ? recover : undefined }
 }
 
 // A comment's `@word` may be plain text such as `@here`, and the server rejects a prompt that attaches a missing

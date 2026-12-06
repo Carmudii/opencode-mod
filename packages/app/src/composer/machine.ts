@@ -40,11 +40,16 @@ export type CapturedDraft = {
   sources: { key: string; source: QuoteSource }[]
 }
 
+/** Prompt content whose attachments can outlive the message a rewind removes. */
+export type RetryDraft = Pick<ComposerSubmission, "prompt" | "context">
+
 /**
  * A prompt sent before the composer cleared; `settled` restores the draft through `restore` when it fails, which
  * hears whether the send was cancelled rather than refused.
  */
-export type PromptSend = { settled: (restore: (cancelled: boolean) => boolean) => Promise<boolean> }
+export type PromptSend = {
+  settled: (restore: (cancelled: boolean, recovered?: RetryDraft) => boolean) => Promise<boolean>
+}
 
 /** Settles the caller of `submit` or `submitComment`; `sent` is false when nothing was sent. */
 export type SubmitDone = (sent: boolean) => void

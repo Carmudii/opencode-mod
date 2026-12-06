@@ -580,6 +580,103 @@ describe("Composer submission", () => {
     expect(calls).toEqual([])
   })
 
+  test.each(["load", "admission", "comment admission"] as const)(
+    "a failed %s keeps a rewound note retryable",
+    async (failure) => {
+      const state = createMemoryComposerState().capture()
+      const id = `media:${"b".repeat(64)}`
+      const imageID = `media:${"d".repeat(64)}`
+      const crop = "data:image/png;base64,YQ=="
+      const file = "data:application/octet-stream;base64,Yw=="
+      const image = "data:image/png;base64,Yw=="
+
+      const bytes = new Map([
+        [id, crop],
+        [imageID, image],
+      ])
+
+      state.context.add({
+        type: "note",
+        origin: "ios-simulator",
+        label: "Badge",
+        icon: "monitor",
+        subject: "the selected badge",
+        comment: "Check the alignment",
+        commentID: "note",
+        image: { type: "image", id: "selected", filename: "selection.png", mime: "image/png", blob: { id, url: "" } },
+      })
+
+      if (failure === "admission") {
+        state.set([
+          // A mention can reference the same bytes as an image under a different MIME type.
+          { type: "file", content: "@doc", path: "doc", url: imageID, start: 0, end: 4 },
+          { type: "image", id: "separate", filename: "extra.png", mime: "image/png", blob: { id: imageID, url: "" } },
+        ])
+      }
+
+      const calls: string[] = []
+      const files: string[][] = []
+      const ids: string[] = []
+      const firstFailure = Promise.withResolvers<void>()
+      const retried = Promise.withResolvers<void>()
+      let retry = false
+
+      const target = session({
+        calls,
+        current: () => ({
+          agent: "plan",
+          revert: calls.includes("revert-commit") ? undefined : { messageID: "msg_reverted" },
+        }),
+        prompt: async (value) => {
+          if (value.id) ids.push(value.id)
+          files.push((value.files ?? []).map((part) => part.uri))
+
+          if (!retry) throw new Error("Admission unavailable")
+          retried.resolve()
+        },
+      })
+
+      const composer = submitInput(active(state, target), {
+        missingSelection() {},
+        unqueueable() {},
+        failed: () => firstFailure.resolve(),
+      })
+
+      const send = () =>
+        failure === "comment admission"
+          ? composer.submitComment("note:ios-simulator:c=note", "Check the alignment")
+          : composer.submit(new Event("submit"))
+
+      const expected = failure === "admission" ? [crop, file, image] : [crop]
+      // Committing the rewind sweeps the original files. A manual retry has only the restored draft.
+      setMediaBlobLoader(id, async (ref) =>
+        (failure === "load" && !retry) || calls.includes("revert-commit") ? undefined : bytes.get(ref),
+      )
+
+      try {
+        await send()
+        await firstFailure.promise
+
+        if (failure === "load") expect(calls).toEqual([])
+        else expect(files).toEqual([expected, expected])
+        expect(state.context.items()).toMatchObject([{ commentID: "note", image: { id: "selected" } }])
+
+        retry = true
+        await send()
+        await retried.promise
+        expect(calls.filter((call) => call === "revert-commit")).toHaveLength(1)
+        expect(files.at(-1)).toEqual(expected)
+
+        if (failure === "admission") {
+          expect(ids).toHaveLength(3)
+          expect(new Set(ids).size).toBe(1)
+        }
+      } finally {
+        setMediaBlobLoader(id, undefined)
+      }
+    },
+  )
+
   test("pressing Enter and then Send while an image attachment resolves sends the prompt once", async () => {
     const state = createMemoryComposerState({ prompt: "ship it" }).capture()
     const id = `media:${"a".repeat(64)}`

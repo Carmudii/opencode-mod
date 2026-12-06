@@ -2,18 +2,20 @@ import { readFile, writeFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createHash } from "node:crypto"
 import { expect, test, type Page } from "@playwright/test"
-import type { SessionInboxInfo } from "@opencode/client/promise"
+import type { PromptAttachment, SessionInboxInfo, SessionMessageInfo } from "@opencode/client/promise"
 import { IosReview } from "@opencode/schema/ios-review"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import {
   composerColors,
   expectSimulatorFieldColors,
   mockIosReview,
+  mockReviewHome,
+  mockReviewMedia,
   mockReviewPhones,
   mockTimetableCapture,
 } from "../utils/ios-review"
-import { assistantMessage, setupTimeline, toolPart, userMessage } from "../utils/timeline"
-import { fileNode, openSession } from "../utils/workspace"
+import { assistantMessage, chooseUserMessageAction, setupTimeline, toolPart, userMessage } from "../utils/timeline"
+import { fileNode, openSession, type WorkspaceInput } from "../utils/workspace"
 
 for (const newTimeline of [false, true]) {
   test(`shows readable simulator review filters in the ${newTimeline ? "new" : "current"} timeline`, async ({
@@ -969,8 +971,14 @@ for (const status of ["idle", "running"] as const) {
   })
 }
 
-async function openPendingInspectorCards(page: Page, status: "idle" | "running", onPrompt?: () => void) {
-  const { editor } = await openSession(page, {
+async function openPendingInspectorCards(
+  page: Page,
+  status: "idle" | "running",
+  onPrompt?: () => void,
+  history?: Pick<WorkspaceInput, "pageMessages" | "onRevertStage">,
+) {
+  const { editor, session, push } = await openSession(page, {
+    ...history,
     name: "ReviewEdit",
     onPrompt,
     seed: { panes: { ses_reviewedit: { review: true } }, settings: { general: { followUpBehavior: "queue" } } },
@@ -1029,7 +1037,7 @@ async function openPendingInspectorCards(page: Page, status: "idle" | "running",
   const previous = dialog.getByRole("button", { name: "Previous comment", exact: true })
   const next = dialog.getByRole("button", { name: "Next comment", exact: true })
 
-  return { editor, draft, targets, cards, crops, dialog, field, previous, next }
+  return { editor, draft, targets, cards, crops, dialog, field, previous, next, session, push }
 }
 
 test("deleting a pending Inspector comment keeps the surviving draft and crop until the last deletion", async ({
@@ -1200,5 +1208,148 @@ for (const status of ["idle", "running"] as const) {
     expect(follow.text).toBe("Continue.")
     expect(follow.files ?? []).toEqual([])
     expect(follow.metadata?.comments ?? []).toEqual([])
+  })
+}
+
+for (const scenario of ["Undo", "Revert to here", "Undo after a media outage"] as const) {
+  test(`${scenario} resends the original selected view images after the simulator shows Home`, async ({ page }) => {
+    const outage = scenario === "Undo after a media outage"
+    const action = scenario === "Revert to here" ? scenario : "Undo"
+    let available = !outage
+    const items: SessionMessageInfo[] = []
+    const staged: string[] = []
+
+    const { editor, targets, crops, cards, dialog, next, draft, session, push } = await openPendingInspectorCards(
+      page,
+      "idle",
+      undefined,
+      {
+        pageMessages: () => ({ items }),
+        onRevertStage: ({ messageID }) => staged.push(messageID),
+      },
+    )
+
+    if (outage) {
+      // Leave this history row as the sole reference to one image.
+      await cards.filter({ hasText: targets[1]!.note }).click()
+      await dialog.getByRole("button", { name: "Delete comment", exact: true }).click()
+      await dialog.getByRole("button", { name: "Cancel" }).click()
+    }
+
+    const savedTargets = outage ? targets.slice(0, 1) : targets
+    const savedCrops = outage ? crops.slice(0, 1) : crops
+
+    const send = async () => {
+      const posted = page.waitForRequest(
+        (request) =>
+          request.method() === "POST" && new URL(request.url()).pathname === "/api/session/ses_reviewedit/prompt",
+      )
+
+      await editor.press("Enter")
+
+      return (await posted).postDataJSON()
+    }
+
+    const original = await send()
+    const names = original.metadata.comments.map((note: { imageName: string }) => note.imageName)
+    expect(original.files).toEqual(savedCrops.map((uri, index) => ({ uri, name: names[index] })))
+    const message = userMessage([], { id: original.id })
+    const files: PromptAttachment[] = []
+    message.text = original.text
+    message.metadata = original.metadata
+
+    for (const [index, crop] of savedCrops.entries()) {
+      const data = crop.split(",")[1]!
+      const common = { name: names[index], mime: "image/png", source: { type: "inline" as const } }
+
+      if (scenario === "Undo") {
+        files.push({ ...common, data })
+      } else {
+        const bytes = Buffer.from(data, "base64")
+        const hash = createHash("sha256").update(bytes).digest("hex")
+        await mockReviewMedia(page, hash, bytes, () => available)
+        files.push({ ...common, uri: "media:" + hash, bytes: bytes.length })
+      }
+    }
+    // SAFETY: The mock types describe the inline response. The negotiated wire format also accepts media references.
+
+    items.push({ ...message, files } as SessionMessageInfo, assistantMessage([], { parentID: message.id }))
+
+    if (action === "Revert to here") items.push(userMessage(undefined, { id: "msg_later", created: 1700000002000 }))
+
+    const home = await mockReviewHome(page)
+    await page.reload()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    await expect(panel).toBeVisible()
+    const screen = panel.getByRole("img", { name: "Simulator screenshot" })
+    await expect(screen).toHaveAttribute("src", home)
+    await expect(screen).toHaveJSProperty("naturalWidth", 320)
+    await chooseUserMessageAction(page, page.locator(`[data-message-id="${message.id}"]`), action)
+    await expect(editor).toHaveText(draft)
+    expect(staged).toEqual([message.id])
+    await expect(cards).toHaveCount(savedTargets.length)
+    const writes: string[] = []
+
+    if (outage) {
+      await push([
+        {
+          id: "evt_review_stage",
+          type: "session.revert.staged",
+          created: Date.now(),
+          durable: { aggregateID: session.id, seq: 1, version: 1 },
+          data: { sessionID: session.id, revert: { messageID: message.id } },
+        },
+      ])
+      await expect(page.locator(`[data-message-id="${message.id}"]`)).toBeHidden()
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname
+
+        if (path === `/api/session/${session.id}/revert/commit`) writes.push("commit")
+
+        if (path === `/api/session/${session.id}/prompt`) writes.push("prompt")
+      })
+      await editor.press("Enter")
+      await expect(
+        page.getByText("Couldn’t load an attachment from the original message. Try sending again.", { exact: true }),
+      ).toBeVisible()
+      await expect(editor).toHaveText(draft)
+      await expect(cards).toHaveCount(1)
+      expect(writes).toEqual([])
+      available = true
+    }
+
+    await cards.filter({ hasText: savedTargets[0]!.note }).click()
+
+    for (const [index, target] of savedTargets.entries()) {
+      if (index) await next.click()
+      await expect(dialog.getByRole("textbox")).toHaveValue(target.note)
+      const preview = dialog.getByRole("img")
+      await expect(preview).toHaveJSProperty("naturalWidth", target.width)
+
+      const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
+        Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
+      )
+
+      expect(Buffer.from(bytes).toString("base64")).toBe(savedCrops[index]!.split(",")[1])
+    }
+
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    const restored = await send()
+    expect(restored.files).toEqual(original.files)
+    expect(restored.metadata.comments).toEqual(original.metadata.comments)
+
+    if (outage) expect(writes).toEqual(["commit", "prompt"])
+
+    for (const body of [original, restored]) {
+      for (const [index, target] of savedTargets.entries()) {
+        const start = body.text.indexOf(target.note)
+        const following = savedTargets[index + 1]
+        const end = following ? body.text.indexOf(following.note) : body.text.length
+
+        expect(start).toBeGreaterThanOrEqual(0)
+        expect(end).toBeGreaterThan(start)
+        expect(body.text.slice(start, end)).toContain(`See ${names[index]} for the selected view at comment time.`)
+      }
+    }
   })
 }

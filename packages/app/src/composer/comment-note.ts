@@ -249,7 +249,12 @@ export function formatNoteComment(input: NoteComment) {
       ? formatSimulatorNote(input)
       : describeNote(input.live?.subject ?? input.subject, input.comment)
 
-  return input.imageName ? `${text}\nSee ${input.imageName}.` : text
+  if (!input.imageName) return text
+
+  if (input.origin === "ios-simulator")
+    return `${text}\nSee ${input.imageName} for the selected view at comment time. A later simulator capture can show a different screen.`
+
+  return `${text}\nSee ${input.imageName}.`
 }
 
 /** Each quoted line is prefixed, so quoted text cannot end the quote early and read as the user's own words. */
