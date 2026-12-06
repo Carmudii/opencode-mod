@@ -135,7 +135,9 @@ void electron.app.whenReady().then(async () => {
   const crashed = await open(crashedID, origin + path)
   crashed.page.sampleMemory(electron.app.getAppMetrics())
   await crashed.page.execute({ action: { type: "snapshot", tabID: crashedID }, files: [] }, signal, "agent")
-  crashed.page.contents.forcefullyCrashRenderer()
+  // Crash inside the renderer. Electron's forcefullyCrashRenderer() can report a kill on macOS.
+  // The target can disappear before the debugger replies; render-process-gone records the outcome.
+  void crashed.page.contents.debugger.sendCommand("Page.crash").catch(() => undefined)
   await until(() => crashed.ends.length > 0, 10_000)
   // Every later signal of the same crash has arrived by now.
   await settle(500)

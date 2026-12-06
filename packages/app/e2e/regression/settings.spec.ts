@@ -325,7 +325,7 @@ for (const [locale, dict] of [
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
       pageMessages: () => ({
-        items: [
+        items: Array.of<SessionMessageInfo>(
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {
             id: "msg_activity_assistant",
@@ -359,7 +359,7 @@ for (const [locale, dict] of [
             ],
             time: { created: 2 },
           },
-        ],
+        ),
       }),
       shellCommands: [
         {

@@ -58,6 +58,8 @@ test(
     // A kill from outside: the line carries whatever reason and exit code Electron gave, which differ by system.
     const [signal, reason, exitCode] = result.killed.signals.find((entry) => entry.startsWith("render-process-gone"))?.split(" ") ?? []
     expect(signal).toBe("render-process-gone")
+    expect(result.killed.ends).toEqual([expect.objectContaining({ cause: "renderer-gone", reason, exitCode: Number(exitCode) })])
+
     const killed = lines("browser page ended", "tab_22222222-2222-2222-2222-222222222222")
     expect(killed.length).toBe(1)
     expect(killed[0]?.data).toMatchObject({ cause: "renderer-gone", reason, exitCode: Number(exitCode), origin: result.origin })
