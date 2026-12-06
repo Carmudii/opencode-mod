@@ -1683,26 +1683,48 @@ ToolRegistry.register({
 
 function ReadImage(props: { path: string; onContentRendered?: () => void }) {
   const markdown = useMarkdown()
+  const i18n = useI18n()
   const previewImages = createImagePreview()
+  const [display, setDisplay] = createSignal<"loading" | "ready" | "error">("loading")
   let root!: HTMLDivElement
-  createEffect(() => {
-    previewImages(root)
+  let image!: HTMLImageElement
 
-    if (!markdown?.readImage) return
-    const images = createMarkdownImages(markdown.readImage)
+  createEffect(() => {
+    const read = markdown?.readImage
+    setDisplay(read ? "loading" : "error")
+
+    if (!read) return
+
+    const images = createMarkdownImages(read, () => setDisplay("error"))
     images.update(root)
-    onCleanup(() => images.dispose())
+    onCleanup(() => {
+      images.dispose()
+      image.removeAttribute("src")
+    })
   })
-  onMount(() => props.onContentRendered?.())
+  createEffect(on(display, () => props.onContentRendered?.()))
 
   return (
     <div ref={root} data-component="read-image">
       <img
+        ref={image}
+        hidden={display() !== "ready"}
         data-local-image={props.path}
         alt={getFilename(props.path)}
-        onLoad={() => props.onContentRendered?.()}
-        onError={() => props.onContentRendered?.()}
+        onLoad={() => {
+          if (!image.naturalWidth) return setDisplay("error")
+          previewImages(root)
+          setDisplay("ready")
+        }}
+        onError={() => setDisplay("error")}
       />
+      <Show when={display() !== "ready"}>
+        <span role="status">
+          {i18n.t(display() === "error" ? "ui.fileMedia.state.error" : "ui.fileMedia.state.loading", {
+            kind: i18n.t("ui.fileMedia.kind.image"),
+          })}
+        </span>
+      </Show>
     </div>
   )
 }

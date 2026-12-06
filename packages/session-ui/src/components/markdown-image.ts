@@ -70,7 +70,7 @@ function decodePath(value: string) {
   }
 }
 
-export function createMarkdownImages(read: ReadMarkdownImage) {
+export function createMarkdownImages(read: ReadMarkdownImage, onUnavailable?: (path: string) => void) {
   let state = INITIAL_MARKDOWN_IMAGES_STATE
   let root: HTMLElement | undefined
   const pending = new Map<number, { controller?: AbortController; timer: ReturnType<typeof setTimeout> }>()
@@ -80,9 +80,13 @@ export function createMarkdownImages(read: ReadMarkdownImage) {
 
   const syncDom = (container: HTMLElement) =>
     images(container).forEach((image) => {
-      const url = selectMarkdownImageUrl(state, image.dataset.localImage ?? "")
+      const path = image.dataset.localImage ?? ""
+      const url = selectMarkdownImageUrl(state, path)
 
       if (url && image.getAttribute("src") !== url) image.src = url
+
+      if (onUnavailable && state.status === "active" && state.entries.get(path)?.status === "failed")
+        onUnavailable(path)
     })
 
   const dispatch = (event: MarkdownImagesEvent) => {

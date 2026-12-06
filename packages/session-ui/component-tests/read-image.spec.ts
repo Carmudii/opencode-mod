@@ -138,6 +138,7 @@ for (const width of [840, 390]) {
 }
 
 story("keeps an unavailable image read collapsible", async ({ page }) => {
+  await page.clock.install()
   await page.route("**/api/fs/read/**", (route) => route.fulfill({ status: 404, body: "Not found" }))
   await page.evaluate(async (fixture) => {
     const { mountReadImage } = await import(fixture)
@@ -148,7 +149,90 @@ story("keeps an unavailable image read collapsible", async ({ page }) => {
   const response = page.waitForResponse("**/api/fs/read/**")
   await trigger.click()
   expect((await response).status()).toBe(404)
-  await expect(root.getByRole("button", { name: "missing.png", exact: true })).not.toHaveAttribute("src")
+  const unavailable = root.getByText("Unable to load image.", { exact: true })
+  // Advance the retry backoff while allowing each HTTP failure to reach the reader.
+  await expect
+    .poll(async () => {
+      await page.clock.fastForward(4_000)
+
+      return unavailable.isVisible()
+    })
+    .toBe(true)
+  await expect(root.locator('[data-component="read-image"] img:visible')).toHaveCount(0)
+  await expect(root.getByRole("button", { name: "missing.png", exact: true })).toHaveCount(0)
   await trigger.click()
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
+})
+
+story("shows a clickable read preview only after its image pixels are ready", async ({ page }) => {
+  const held = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  await page.route("**/api/fs/read/**", async (route) => {
+    requested.resolve()
+    await held.promise
+    await route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#137bcd"/></svg>',
+    })
+  })
+  await page.evaluate(async (fixture) => {
+    const { mountReadImage } = await import(fixture)
+    mountReadImage({ path: "/tmp/loading.svg", grouped: true })
+  }, fixture)
+  const root = page.getByTestId("read-image-fixture")
+  const trigger = root.getByRole("button", { name: "Read loading.svg", exact: true })
+  await trigger.click()
+  await requested.promise
+  const preview = root.getByRole("button", { name: "loading.svg", exact: true })
+  const loading = root.getByText("Loading image…", { exact: true })
+  const showedLoading = await loading.isVisible()
+  const visibleImages = await root.locator('[data-component="read-image"] img:visible').count()
+  const zoomTargets = await preview.count()
+  held.resolve()
+  await expect(preview).toHaveJSProperty("naturalWidth", 80)
+  expect(
+    await preview.evaluate((element: HTMLImageElement) => {
+      const context = document.createElement("canvas").getContext("2d")!
+      context.drawImage(element, 0, 0)
+
+      return Array.from(context.getImageData(30, 15, 1, 1).data)
+    }),
+  ).toEqual([19, 123, 205, 255])
+  expect({ showedLoading, visibleImages, zoomTargets }).toEqual({
+    showedLoading: true,
+    visibleImages: 0,
+    zoomTargets: 0,
+  })
+  await expect(loading).toBeHidden()
+
+  await preview.press("Enter")
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("img", { name: "loading.svg", exact: true })).toHaveJSProperty("naturalWidth", 80)
+  await dialog.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(dialog).toBeHidden()
+})
+
+story("recovers from invalid image bytes when the standalone read is reopened", async ({ page }) => {
+  let valid = false
+  await page.route("**/api/fs/read/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: valid ? png : Buffer.from("invalid PNG") }),
+  )
+  await page.evaluate(async (fixture) => {
+    const { mountReadImage } = await import(fixture)
+    mountReadImage({ path: "/tmp/reopen.png", grouped: false })
+  }, fixture)
+  const root = page.getByTestId("read-image-fixture")
+  const trigger = root.getByRole("button", { name: "Read reopen.png", exact: true })
+  const image = root.getByRole("button", { name: "reopen.png", exact: true })
+  const error = root.getByText("Unable to load image.", { exact: true })
+  await trigger.click()
+  await expect(error).toBeVisible()
+  await expect(root.locator('[data-component="read-image"] img:visible')).toHaveCount(0)
+  await expect(image).toHaveCount(0)
+  await trigger.click()
+  await expect(error).toBeHidden()
+  valid = true
+  await trigger.click()
+  await expect(image).toHaveJSProperty("naturalWidth", 1)
+  await expect(error).toBeHidden()
 })
