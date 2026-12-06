@@ -34,7 +34,11 @@ function station(index: number) {
   return { index, changed: Promise.withResolvers<void>(), hierarchy }
 }
 
-async function openStation(page: Page, initialFrameAge = 0) {
+async function openStation(
+  page: Page,
+  initialFrameAge = 0,
+  screen = { width: 100, height: 200, pixelWidth: 100, pixelHeight: 200 },
+) {
   await page.clock.install()
   const prompts: string[] = []
   const sessionID = "ses_station"
@@ -125,8 +129,8 @@ async function openStation(page: Page, initialFrameAge = 0) {
 
     return route.fulfill({
       json: {
-        width: 100,
-        height: 200,
+        width: screen.width,
+        height: screen.height,
         hierarchyKind: full ? "full" : "accessibility",
         image: pictures[index].png,
         elements: [{ ...gateRow(index), path: full ? [0, 1, 3] : [0] }],
@@ -150,8 +154,8 @@ async function openStation(page: Page, initialFrameAge = 0) {
         kind: "frame",
         cursor: id + "-" + state.index,
         image: pictures[state.index].jpeg,
-        pixelWidth: 100,
-        pixelHeight: 200,
+        pixelWidth: screen.pixelWidth,
+        pixelHeight: screen.pixelHeight,
         capturedAt: new Date(Date.now() - (state.index === 0 ? initialFrameAge : 0)).toISOString(),
       },
     })
@@ -178,8 +182,8 @@ async function openStation(page: Page, initialFrameAge = 0) {
               udid: id,
               cursor: cursor(),
               capturedAt: new Date().toISOString(),
-              width: 100,
-              height: 200,
+              width: screen.width,
+              height: screen.height,
               hierarchyKind: "accessibility",
               elements: tree.rows,
             },
@@ -244,7 +248,104 @@ async function openStation(page: Page, initialFrameAge = 0) {
   }
 }
 
-for (const scenario of ["duplicate target", "disappeared target", "changed bounds", "sidebar selection"] as const) {
+test("Live follows a fractionally scaled text label across independent video and accessibility updates", async ({
+  page,
+}) => {
+  const screen = { width: 393, height: 852, pixelWidth: 472, pixelHeight: 1022 }
+  const simulator = await openStation(page, 0, screen)
+
+  const rows = [
+    [80, 280],
+    [83, 282],
+    [87, 285],
+    [91, 288],
+    [94, 290],
+    [98, 292],
+    [101, 294],
+  ].map(([x, y]) => ({
+    ...gateRow(0),
+    label: "A4  #  72",
+    identifier: "qa-anchor",
+    role: "XCUIElementTypeStaticText",
+    width: 105,
+    height: 44,
+    x,
+    y,
+  }))
+
+  const images = await page.evaluate(
+    ({ rows, screen }) => {
+      const canvas = document.createElement("canvas")
+      canvas.width = screen.pixelWidth
+      canvas.height = screen.pixelHeight
+      const ctx = canvas.getContext("2d")!
+      ctx.scale(screen.pixelWidth / screen.width, screen.pixelHeight / screen.height)
+
+      return rows.map((row) => {
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 0, screen.width, screen.height)
+        ctx.fillStyle = "#089924"
+        ctx.fillRect(row.x, row.y, row.width, row.height)
+        ctx.fillStyle = "white"
+        ctx.font = "17px Helvetica"
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        ctx.fillText(row.label, row.x + row.width / 2, row.y + row.height / 2)
+
+        return canvas.toDataURL("image/jpeg", 0.7)
+      })
+    },
+    { rows, screen },
+  )
+
+  const tracked = simulator.panel.locator("[data-sim-tracked]")
+  const hit = simulator.panel.locator(".sim-hit")
+
+  function show(index: number) {
+    const slot = index % 2
+    simulator.pictures[slot].jpeg = images[index]
+    simulator.publishPixels("a", slot)
+  }
+
+  try {
+    show(0)
+    simulator.publishHierarchy("a", [rows[0]])
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await simulator.watch.click()
+    await expect(simulator.photo).toHaveAttribute("src", images[0])
+    await hit.and(simulator.panel.getByRole("button", { name: rows[0].label })).click()
+
+    for (let i = 1; i < rows.length; i++) {
+      show(i)
+      await expect(simulator.photo).toHaveAttribute("src", images[i])
+      await expect(tracked).toBeVisible()
+
+      const box = await tracked.boundingBox(),
+        picture = await simulator.photo.boundingBox()
+
+      if (!box || !picture) throw new Error("Missing tracked label")
+      expect(Math.abs(((box.x - picture.x) * screen.width) / picture.width - rows[i].x)).toBeLessThanOrEqual(2)
+      expect(Math.abs(((box.y - picture.y) * screen.height) / picture.height - rows[i].y)).toBeLessThanOrEqual(2)
+      await expect(hit).toHaveCount(0)
+
+      if (i % 2 === 0) simulator.publishHierarchy("a", [rows[i - 1]])
+    }
+
+    expect(simulator.input).toEqual([])
+    expect(simulator.prompts).toEqual([])
+  } finally {
+    simulator.stop()
+  }
+})
+
+for (const scenario of [
+  "duplicate target",
+  "disappeared target",
+  "changed bounds",
+  "sidebar selection",
+  "return during motion",
+] as const) {
   test(`Live follows selected pixels and verifies measured actions after ${scenario}`, async ({ page }) => {
     const simulator = await openStation(page, scenario === "disappeared target" ? 12_000 : 0)
 
@@ -268,6 +369,7 @@ for (const scenario of ["duplicate target", "disappeared target", "changed bound
           [14, 45],
         ],
         [],
+        [[20, 36]],
       ].map((positions) => {
         ctx.fillStyle = "#e4edf0"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
@@ -381,6 +483,36 @@ for (const scenario of ["duplicate target", "disappeared target", "changed bound
       await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].jpeg)
       await expect(tracked).toHaveCount(0)
       await expect(hit).toHaveCount(0)
+
+      if (scenario === "return during motion") {
+        const row = { ...gateRow(0), x: 14, y: 30 }
+        const pending = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+        simulator.publishHierarchy("a", [row])
+
+        try {
+          await pending.arrived
+          simulator.pictures[1].jpeg = frames[3]
+          simulator.publishPixels("a", 1)
+          await expect(simulator.photo).toHaveAttribute("src", frames[3])
+          simulator.publishHierarchy("a", [row])
+        } finally {
+          pending.release()
+        }
+
+        await expect(tracked).toBeVisible()
+        const marker = await tracked.boundingBox()
+        const screen = await simulator.photo.boundingBox()
+
+        if (!marker || !screen) throw new Error("Missing recovered outline")
+        expect(Math.abs(((marker.x - screen.x) * 100) / screen.width - 20)).toBeLessThanOrEqual(2)
+        expect(Math.abs(((marker.y - screen.y) * 200) / screen.height - 36)).toBeLessThanOrEqual(2)
+        await expect(hit).toHaveCount(0)
+        await expect(click.and(page.locator(":enabled"))).toHaveCount(0)
+        await expect(review.and(page.locator(":enabled"))).toHaveCount(0)
+        expect(simulator.input).toEqual([])
+
+        return
+      }
 
       if (scenario === "duplicate target") {
         simulator.publishPixels("a", 0)

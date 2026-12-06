@@ -538,6 +538,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       let previous: Picture | undefined
       let cursor: string | undefined
       let seeded = false
+      let recovered = false
       let projected: Projection | undefined
 
       const show = (value: typeof projected) => {
@@ -607,7 +608,24 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           )
             return
 
-          if (projected && !estimate && !stable) return
+          if (projected && !estimate && !stable) {
+            // One new AX measurement can guide a search for the original appearance
+            // after an occlusion. Its result may draw an outline but cannot authorize input.
+            cursor = tree.cursor
+            const rect = tracker.reacquire(image, tree, element)
+
+            if (rect) {
+              previous = picture
+              seeded = true
+              recovered = true
+              show({ rect })
+            }
+
+            return
+          }
+
+          if (recovered && !stable) return
+          recovered = false
 
           if (projected) setUnverified(false)
           cursor = tree.cursor
