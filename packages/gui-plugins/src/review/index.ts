@@ -6,7 +6,10 @@ import en from "./i18n/en"
 
 const DiffState = Schema.Struct({ diffStyle: Schema.Literals(["unified", "split"]) })
 
-const PanelState = Schema.Struct({ expandMode: Schema.Literals(["expand", "collapse"]) })
+const PanelState = Schema.Struct({
+  expandMode: Schema.Literals(["expand", "collapse"]),
+  fileView: Schema.optional(Schema.Literals(["tree", "list"])),
+})
 
 const MobileDiff = Schema.Struct({ wrap: Schema.Boolean })
 

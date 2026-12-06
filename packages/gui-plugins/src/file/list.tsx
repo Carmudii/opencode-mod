@@ -1,6 +1,7 @@
 import { createFileTreeIconResolver, getBuiltInSpriteSheet } from "@pierre/trees"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual"
+import { Icon } from "@opencode/ui/icon"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import type { ChangeKind } from "@opencode/plugin/gui/review"
 import { createKeyed, usePlugin, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
@@ -55,6 +56,8 @@ export default function SessionFileList(props: {
   session: MountedSession
   screen: SessionScreen
   files: readonly string[]
+  groups?: ReadonlySet<string>
+  labels?: ReadonlyMap<string, string>
   active?: string
   highlighted?: string
   kinds?: ReadonlyMap<string, ChangeKind>
@@ -71,6 +74,21 @@ export default function SessionFileList(props: {
   const active = () => normalizeFileTreeV2Path(props.active ?? "")
   const highlighted = () => normalizeFileTreeV2Path(props.highlighted ?? "")
   const normalized = createMemo(() => props.files.map(normalizeFileTreeV2Path))
+
+  const repeatedGroups = createMemo(() => {
+    const names = new Set<string>()
+    const repeated = new Set<string>()
+
+    for (const group of props.groups ?? []) {
+      const name = getFilename(group)
+
+      if (names.has(name)) repeated.add(name)
+      names.add(name)
+    }
+
+    return repeated
+  })
+
   const [root, setRoot] = createSignal<HTMLDivElement>()
   const [focused, setFocused] = createSignal<string>()
   const iconResolver = createFileTreeIconResolver("complete")
@@ -101,21 +119,22 @@ export default function SessionFileList(props: {
     },
   })
 
-  // Keeps the highlighted result in the virtualized viewport.
-  createKeyed(
-    () => {
-      const index = normalized().indexOf(highlighted())
+  // Scroll only when the highlighted result or active review file becomes a visible list entry.
+  const scrollTarget = createMemo(() => {
+    const path = highlighted() || (props.groups && active())
 
-      return index < 0 ? undefined : { index }
-    },
-    (target) =>
-      queueMicrotask(() => {
-        const range = virtualizer.range
+    return path && normalized().includes(path) ? path : undefined
+  })
 
-        if (range && target.index >= range.startIndex && target.index <= range.endIndex) return
+  createKeyed(scrollTarget, (path) =>
+    queueMicrotask(() => {
+      if (scrollTarget() !== path) return
+      const index = normalized().indexOf(path)
+      const range = virtualizer.range
 
-        virtualizer.scrollToIndex(target.index, { align: "auto" })
-      }),
+      if (index < 0 || (range && index >= range.startIndex && index <= range.endIndex)) return
+      virtualizer.scrollToIndex(index, { align: "auto" })
+    }),
   )
 
   const virtualItemByKey = createMemo(
@@ -126,11 +145,7 @@ export default function SessionFileList(props: {
 
   const resolveContextPath = (event: MouseEvent) => {
     for (const target of event.composedPath()) {
-      if (
-        target instanceof HTMLElement &&
-        target.dataset.slot === "file-tree-v2-row" &&
-        target.dataset.path
-      ) {
+      if (target instanceof HTMLElement && target.dataset.slot === "file-tree-v2-row" && target.dataset.path) {
         return resolveOpenInAppPath(props.screen.file.root, target.dataset.path)
       }
     }
@@ -152,7 +167,31 @@ export default function SessionFileList(props: {
             const path = String(key)
             const value = normalizeFileTreeV2Path(path)
             const icon = () => iconResolver.resolveIcon("file-tree-icon-file", value)
-            const selected = () => (highlighted() ? highlighted() === value : active() === value)
+            const group = () => props.groups?.has(path) === true
+            const expanded = () => props.screen.file.tree.state(value)?.expanded === true
+            const selected = () => !group() && (highlighted() ? highlighted() === value : active() === value)
+            const ambiguous = () => group() && repeatedGroups().has(getFilename(value))
+
+            const indent = () => {
+              const groups = props.groups
+              let depth = 0
+
+              if (groups?.size) {
+                for (let slash = value.indexOf("/"); slash !== -1; slash = value.indexOf("/", slash + 1)) {
+                  if (groups.has(value.slice(0, slash + 1))) depth++
+                }
+              }
+
+              return 8 + depth * 12
+            }
+
+            const pick = () => {
+              if (!group()) return props.onFileClick(path)
+
+              if (expanded()) props.screen.file.tree.collapse(value)
+              else props.screen.file.tree.expand(value, { list: false })
+            }
+
             const highlightedRow = () => highlighted() === value
             const kind = () => props.kinds?.get(value)
             const directory = () => (value.includes("/") ? getDirectory(value) : undefined)
@@ -175,36 +214,56 @@ export default function SessionFileList(props: {
                     <button
                       type="button"
                       id={props.optionID?.(path)}
-                      role={props.role ? "option" : undefined}
-                      aria-selected={props.role ? selected() : undefined}
+                      title={props.groups ? path : undefined}
+                      aria-label={group() ? (ambiguous() ? value : filename()) : undefined}
+                      aria-expanded={group() ? expanded() : undefined}
+                      role={!group() && props.role ? "option" : undefined}
+                      aria-selected={!group() && props.role ? selected() : undefined}
                       data-slot="file-tree-v2-row"
                       data-path={path}
                       data-selected={selected() ? "" : undefined}
                       data-highlighted={highlightedRow() ? "" : undefined}
-                      style="padding-inline-start: 8px"
+                      style={{ "padding-inline-start": `${indent()}px` }}
                       onFocus={() => setFocused(path)}
                       onBlur={() => setFocused(undefined)}
-                      onClick={() => props.onFileClick(path)}
-                      onDblClick={() => props.onFileDoubleClick?.(path)}
+                      onClick={pick}
+                      onDblClick={() => !group() && props.onFileDoubleClick?.(path)}
                     >
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 16 16"
-                        width="16"
-                        height="16"
-                        data-icon-name={icon().remappedFrom ?? icon().name}
-                        data-icon-token={icon().token}
-                        class="size-4 shrink-0"
+                      <Show
+                        when={!group()}
+                        fallback={
+                          <Icon
+                            name={expanded() ? "chevron-down" : "chevron-right"}
+                            size="small"
+                            classList={{ "rtl:rotate-180": !expanded() }}
+                          />
+                        }
                       >
-                        <use href={`#${icon().name}`} />
-                      </svg>
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="16"
+                          height="16"
+                          data-icon-name={icon().remappedFrom ?? icon().name}
+                          data-icon-token={icon().token}
+                          class="size-4 shrink-0"
+                        >
+                          <use href={`#${icon().name}`} />
+                        </svg>
+                      </Show>
                       <span data-slot="file-tree-v2-label" class="flex flex-1 shrink-0 items-center whitespace-nowrap">
-                        <Show when={directory()}>
+                        <Show when={!props.groups && directory()}>
                           {(value) => <span class="text-12-medium text-text-muted shrink-0">{value()}</span>}
                         </Show>
                         <span class="text-12-medium text-text-base shrink-0">{filename()}</span>
+                        <Show when={ambiguous() && directory()}>
+                          {(dir) => <span class="ms-2 text-12-medium text-text-muted shrink-0">{dir()}</span>}
+                        </Show>
+                        <Show when={group() ? props.labels?.get(value) : props.groups && directory()}>
+                          {(detail) => <span class="ms-2 text-12-medium text-text-muted shrink-0">{detail()}</span>}
+                        </Show>
                       </span>
-                      <Show when={kind()} fallback={<span data-slot="file-tree-v2-end" />}>
+                      <Show when={!group() && kind()} fallback={<span data-slot="file-tree-v2-end" />}>
                         {(value) => (
                           <span data-slot="file-tree-v2-change" data-change={kindChange(value())}>
                             {kindLabel(value())}

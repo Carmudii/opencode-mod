@@ -3,9 +3,11 @@ import type { FileDiffInfo } from "@opencode/client/promise"
 import {
   INITIAL_REVIEW_FOLDER_STATE,
   REVIEW_FOLDER_RETRIES,
+  reviewAddedFileAncestors,
   reviewExpandedDiffs,
   reviewFolderCandidates,
   reviewFolderLabels,
+  reviewListFolderNotices,
   transitionReviewFolders,
   type ReviewFolderContext,
   type ReviewFolderEffect,
@@ -68,7 +70,87 @@ function files(rows: readonly FileDiffInfo[], state: ReviewFolderState) {
   return reviewExpandedDiffs(rows, state).map((entry) => entry.file)
 }
 
+describe("a file created below an existing Git folder summary", () => {
+  test("reveals just its worktree-relative ancestors, including a scoped nested checkout", () => {
+    const rows = [diff("src/drafts/"), diff("unused/")]
+
+    const resolve = (file: string, location?: string) =>
+      reviewAddedFileAncestors(rows, "/repo", "/repo/src", location, file)
+
+    const expected = ["src", "src/drafts", "src/drafts/nested"]
+    expect(resolve("drafts/nested/new.ts", "/repo/src")).toEqual(expected)
+    expect(resolve("/repo/src/drafts/nested/new.ts")).toEqual(expected)
+    expect(resolve("drafts/nested/new.ts")).toEqual([])
+    expect(resolve("/repo/src/drafts/new.ts", "/other")).toEqual([])
+    expect(resolve("/repo-other/src/drafts/new.ts")).toEqual([])
+    expect(resolve("/repo/src/drafts-old/new.ts")).toEqual([])
+    expect(resolve("/repo/src/drafts/../other/file")).toEqual([])
+    expect(resolve("/repo/src/drafts/.git/config")).toEqual([])
+    expect(
+      reviewAddedFileAncestors([diff("drafts/")], "C:/Repo", "C:/Repo", undefined, "c:\\repo\\drafts\\a.ts"),
+    ).toEqual(["drafts"])
+  })
+})
+
 describe("expanding an untracked folder", () => {
+  test("list demand loads ordinary directories and stops at each closed submodule", () => {
+    const rows = [diff("tmp/"), { ...diff("module/"), submodule: true as const }]
+    const list = { list: true }
+    const pending = play(INITIAL_REVIEW_FOLDER_STATE, context(rows, ["tmp/", "module/"], list))
+
+    const notices = (state: ReviewFolderState) =>
+      reviewListFolderNotices(state, reviewFolderLabels(state, format), "Loading")
+
+    expect([...notices(pending.state)]).toEqual([
+      ["tmp", "Loading"],
+      ["module", "Loading"],
+    ])
+
+    const partial = play(pending.state, succeeded("tmp/", 1, [alpha, more]), {
+      type: "fetch.timed-out",
+      folder: "module/",
+      attempt: 2,
+    })
+
+    expect([...notices(partial.state)]).toEqual([
+      ["tmp", format.more(1)],
+      ["module", format.failed],
+    ])
+    const loaded = play(pending.state, succeeded("module/", 2, [diff("module/src/")]))
+    const opened = play(loaded.state, context(rows, ["tmp/", "module/", "module/src/"], list))
+    const closed = play(opened.state, context(rows, ["tmp/"], list))
+    expect(closed.effects).toEqual([{ type: "abort", attempt: 3 }])
+    expect(reviewFolderCandidates(rows, loaded.state, () => false)).toEqual(["tmp/"])
+    expect(reviewFolderCandidates(rows, loaded.state, () => true)).toEqual(["tmp/", "module/", "module/src/"])
+  })
+
+  test("keeps a selected file through list collapse and tree switch, then refreshes it on demand", () => {
+    const rows = [alpha, { ...diff("module/"), submodule: true as const }]
+    const list = { list: true }
+    const filesInModule = ["module/", "module/tmp/"]
+    const path = "module/tmp/selected.ts"
+
+    const ready = play(
+      INITIAL_REVIEW_FOLDER_STATE,
+      context(rows, ["module/"], list),
+      succeeded("module/", 1, [diff("module/tmp/")]),
+      context(rows, filesInModule, list),
+      succeeded("module/tmp/", 2, [diff(path)]),
+    )
+
+    const closed = play(ready.state, context(rows, [], list), context(rows, []))
+    expect(closed.effects).toEqual([])
+    expect(files(rows, closed.state)).toContain(path)
+    const changed = [...rows]
+    const hidden = play(closed.state, context(changed, []))
+    expect(hidden.effects).toEqual([])
+    const reopened = play(hidden.state, context(changed, filesInModule, list))
+    expect(reopened.effects).toEqual([fetch("module/", 3), fetch("module/tmp/", 4)])
+    expect(files(changed, reopened.state)).toContain(path)
+    const removed = play(reopened.state, succeeded("module/tmp/", 4, []))
+    expect(files(changed, removed.state)).not.toContain(path)
+  })
+
   test("loads its entries one level deep and labels it with their count", () => {
     const rows = [alpha, diff("tmp/")]
     const opened = play(INITIAL_REVIEW_FOLDER_STATE, context(rows, []), context(rows, ["tmp/"]))

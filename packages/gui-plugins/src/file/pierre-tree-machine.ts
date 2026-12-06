@@ -496,12 +496,31 @@ function syncAllowed(
   )
     return unchanged(state)
 
+  // A new changed path reveals just its branch. A directory marker opens itself too, so Review can list it.
+  const reveal = new Set<string>()
+
+  if (modelChanged && input.collapsedDirs.size) {
+    for (const path of input.model.paths) {
+      if (path.endsWith("/") ? state.model.untrackedDirs.has(path.slice(0, -1)) : state.model.files.has(path)) continue
+
+      for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+        const dir = path.slice(0, slash)
+
+        if (input.collapsedDirs.has(dir)) reveal.add(dir)
+      }
+    }
+  }
+
+  const collapsedDirs = reveal.size
+    ? new Set([...input.collapsedDirs].filter((dir) => !reveal.has(dir)))
+    : input.collapsedDirs
+
   // Same rows: only folders another view opened or closed change.
   const expansion = modelChanged ? undefined : diffCollapsed(state.collapsedDirs, input.collapsedDirs)
   const changed = modelChanged || expansion !== undefined
   const status = reconcileStatus(state, kinds, state.ignored)
   const selectedPath = active && input.model.files.has(active) ? active : ""
-  const visible = selectedPath !== "" && !hasCollapsedAncestor(active, input.collapsedDirs)
+  const visible = selectedPath !== "" && !hasCollapsedAncestor(active, collapsedDirs)
   const scroll = reconcileScroll(state.scroll, active, visible)
   const effects: PierreTreeEffect[] = []
 
@@ -512,8 +531,9 @@ function syncAllowed(
   if (modelChanged) {
     effects.push({ type: "reset-paths", paths: input.model.paths, expanded: undefined })
 
-    if (input.collapsedDirs.size > 0)
-      effects.push({ type: "sync-expansion", expand: [], collapse: [...input.collapsedDirs] })
+    if (collapsedDirs.size) effects.push({ type: "sync-expansion", expand: [], collapse: [...collapsedDirs] })
+
+    for (const path of reveal) effects.push({ type: "persist-expansion", path, expanded: true, list: false })
   }
 
   if (expansion) effects.push({ type: "sync-expansion", expand: expansion.expand, collapse: expansion.collapse })
@@ -533,7 +553,7 @@ function syncAllowed(
       scroll,
       widest: changed ? 0 : state.widest,
       model: input.model,
-      collapsedDirs: input.collapsedDirs,
+      collapsedDirs,
       labels: input.labels,
     },
     effects,

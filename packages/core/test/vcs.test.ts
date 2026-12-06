@@ -741,7 +741,7 @@ describe("Vcs", () => {
         const before = yield* Effect.promise(() => Promise.all(stores.map(gitMetadata)))
         const folders = yield* vcs.diff("working", { untracked: "folders" })
         expect(folders).toEqual([
-          { file: "modules/lib[1]/", patch: "", additions: 0, deletions: 0, status: "modified" },
+          { file: "modules/lib[1]/", patch: "", additions: 0, deletions: 0, status: "modified", submodule: true },
         ])
         const rows = yield* submoduleFolder(vcs, "modules/lib[1]")
         expect(rows.find((row) => row.file === file)).toMatchObject({
@@ -753,7 +753,7 @@ describe("Vcs", () => {
         expect(rows.find((row) => row.file === "modules/lib[1]/src/gone.txt")?.status).toBe("deleted")
         expect(rows.find((row) => row.file === "modules/lib[1]/src/new.txt")?.patch).toContain("+untracked")
         expect(rows.find((row) => row.file === file)?.patch).toContain(`+++ b/${file}`)
-        expect(rows.some((row) => row.file === "modules/lib[1]/vendor/inner/")).toBe(true)
+        expect(rows.find((row) => row.file === "modules/lib[1]/vendor/inner/")).toMatchObject({ submodule: true })
         const nestedRows = yield* submoduleFolder(vcs, "modules/lib[1]/vendor/inner/src")
         expect(nestedRows[0]?.file).toBe("modules/lib[1]/vendor/inner/src/file[1].txt")
         expect(nestedRows[0]?.patch).toContain("+nested change")
@@ -796,7 +796,9 @@ describe("Vcs", () => {
         })
         const rows = yield* vcs.diff("working", { untracked: "folders" })
         expect(rows.map((row) => row.file)).toEqual(["module/"])
-        expect((yield* submoduleFolder(vcs, "module")).map((row) => row.file)).toEqual(["module/scratch/"])
+        const ordinary = yield* submoduleFolder(vcs, "module")
+        expect(ordinary.map((row) => row.file)).toEqual(["module/scratch/"])
+        expect(ordinary[0]).not.toHaveProperty("submodule")
         expect((yield* submoduleFolder(vcs, "module/scratch/deep"))[0]?.patch).toContain("+new file")
         const file = "module/scratch/deep/new[1].txt"
         expect((yield* vcs.diff("working", { path: file }))[0]).toMatchObject({
@@ -825,6 +827,9 @@ describe("Vcs", () => {
         })
         const vcs = yield* Vcs.Service
         const file = "module/src/file[1].txt"
+        expect(
+          (yield* vcs.diff("branch", { untracked: "folders" })).find((row) => row.file === "module/"),
+        ).toMatchObject({ submodule: true })
         const committed = yield* vcs.diff("committed")
         expect(committed.find((row) => row.file === file)?.patch).toContain("-base\n+committed")
         expect(committed.some((row) => row.file.endsWith("new.txt"))).toBe(false)

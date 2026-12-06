@@ -18,6 +18,7 @@ export type ReviewFolderSource = {
 export type ReviewFolderContext = {
   /** Defined while Git or Branch changes show; undefined while the review waits, has no repository, or shows a turn. */
   readonly source: ReviewFolderSource | undefined
+  readonly list?: boolean
   readonly connected: boolean
   /** The top-level changes, where Git lists each untracked folder as one `dir/` row. */
   readonly rows: readonly FileDiffInfo[]
@@ -29,7 +30,12 @@ export type ReviewFolderItem =
   /** The first load runs. `stale`: files changed meanwhile, so one more request follows its answer. */
   | { readonly status: "loading"; readonly attempt: number; readonly stale: boolean; readonly failures: number }
   /** The folder's entries, kept while it is collapsed again until the source changes or the folder goes away. */
-  | { readonly status: "ready"; readonly attempt: number; readonly entries: readonly FileDiffInfo[] }
+  | {
+      readonly status: "ready"
+      readonly deferred?: true
+      readonly attempt: number
+      readonly entries: readonly FileDiffInfo[]
+    }
   /** Loads again while the entries already loaded stay shown. */
   | { readonly status: "refreshing"; readonly attempt: number; readonly entries: readonly FileDiffInfo[] }
   /** The first load failed or timed out; collapsing the folder drops it, so expanding it again retries. */
@@ -42,6 +48,7 @@ export type ReviewFolderState =
       /** The last request's number; every request gets a new one, so a result for an older one is stale. */
       readonly issued: number
       readonly source: ReviewFolderSource
+      readonly list?: boolean
       readonly connected: boolean
       readonly rows: readonly FileDiffInfo[]
       readonly expanded: ReadonlySet<string>
@@ -178,9 +185,67 @@ export function transitionReviewFolders(state: ReviewFolderState, event: ReviewF
   return { state: { ...state, folders }, effects: NONE }
 }
 
+/** Only a created descendant of an existing Git summary needs revealing when the root diff stays identical. */
+export function reviewAddedFileAncestors(
+  rows: readonly FileDiffInfo[],
+  root: string,
+  directory: string,
+  eventDirectory: string | undefined,
+  file: string,
+): string[] {
+  const slash = (value: string) => value.replaceAll("\\", "/").replace(/\/+$/, "")
+  const key = (value: string) => (/^(?:[A-Za-z]:|\/\/)/.test(root.replaceAll("\\", "/")) ? value.toLowerCase() : value)
+  const location = slash(directory)
+
+  if (eventDirectory !== undefined && key(slash(eventDirectory)) !== key(location)) return []
+  const path = file.replaceAll("\\", "/").replace(/^\.\//, "")
+  const absolute = /^(?:[A-Za-z]:\/|\/)/.test(path)
+
+  if (!absolute && eventDirectory === undefined) return []
+  const full = absolute ? path : location + "/" + path
+  const prefix = slash(root) + "/"
+
+  if (!key(full).startsWith(key(location + "/")) || !key(full).startsWith(key(prefix))) return []
+  const parts = full.slice(prefix.length).split("/")
+
+  if (parts.some((part) => !part || part === "." || part === ".." || key(part) === ".git")) return []
+  parts.pop()
+  const parents: string[] = []
+
+  for (const part of parts) parents.push(parents.length ? parents[parents.length - 1] + "/" + part : part)
+  const ancestors = new Set(parents.map(key))
+
+  return rows.some((row) => !row.more && isReviewFolder(row.file) && ancestors.has(key(normalizePath(row.file))))
+    ? parents
+    : []
+}
+
 /** The reachable untracked folders: folder rows, and folder entries of the loaded folders among them. */
-export function reviewFolderCandidates(rows: readonly FileDiffInfo[], state: ReviewFolderState): string[] {
-  return [...reachable(rows, loadedEntries(state))]
+export function reviewFolderCandidates(
+  rows: readonly FileDiffInfo[],
+  state: ReviewFolderState,
+  openSubmodule?: (path: string) => boolean,
+): string[] {
+  const loaded = loadedEntries(state)
+
+  if (!openSubmodule) return [...reachable(rows, loaded)]
+
+  const isOpen = openSubmodule
+  const folders: string[] = []
+
+  function visit(entries: readonly FileDiffInfo[]) {
+    for (const row of entries) {
+      if (row.more || !isReviewFolder(row.file) || (row.submodule && !isOpen(row.file))) continue
+      folders.push(row.file)
+      const children = loaded.get(row.file)
+
+      if (children) visit(children)
+    }
+  }
+
+  visit(rows)
+
+  return folders
 }
 
 /** The rows with each loaded folder's entries after its row, depth first. */
@@ -209,6 +274,32 @@ export function reviewFolderLabels(
       return [[normalizePath(folder), label] as const]
     }),
   )
+}
+
+/** A flat list needs a status for unfinished folder reads, including open submodule groups with no files yet. */
+export function reviewListFolderNotices(
+  state: ReviewFolderState,
+  labels: ReadonlyMap<string, string>,
+  loading: string,
+) {
+  const notices = new Map<string, string>()
+
+  if (state.status !== "active" || !state.list) return notices
+
+  for (const folder of state.expanded) {
+    const item = state.folders.get(folder)
+    const path = normalizePath(folder)
+
+    if (item?.status === "loading" || (item?.status === "refreshing" && !item.entries.length)) {
+      notices.set(path, loading)
+    } else if (item?.status === "error" || item?.entries.some((entry) => entry.more)) {
+      const label = labels.get(path)
+
+      if (label) notices.set(path, label)
+    }
+  }
+
+  return notices
 }
 
 export function sameReviewFolderSource(a: ReviewFolderSource, b: ReviewFolderSource) {
@@ -245,6 +336,7 @@ function contextChanged(
         status: "active",
         issued: state.issued + loads.length,
         source,
+        list: context.list,
         connected: context.connected,
         rows: context.rows,
         expanded: context.expanded,
@@ -255,6 +347,7 @@ function contextChanged(
   }
 
   if (
+    state.list === context.list &&
     state.connected === context.connected &&
     state.rows === context.rows &&
     sameFolderSet(state.expanded, context.expanded)
@@ -286,6 +379,18 @@ function contextChanged(
     // A folder that left the changes is gone with its entries; its request would read a deleted directory.
     if (!reach.has(folder)) return abort(item)
 
+    const deferred = item.status === "ready" && item.deferred
+
+    if ((context.list || state.list || deferred) && !context.expanded.has(folder)) {
+      abort(item)
+
+      // The active preview can still use these entries. Revalidate them when this folder is wanted again.
+      if (item.status === "ready" || item.status === "refreshing")
+        keep(folder, { status: "ready", entries: item.entries, attempt: item.attempt, deferred: true })
+
+      return
+    }
+
     // A disconnect ends the requests; loaded entries stay shown.
     if (!context.connected) {
       abort(item)
@@ -306,7 +411,7 @@ function contextChanged(
     if (item.status === "loading")
       return keep(folder, state.rows !== context.rows && !item.stale ? { ...item, stale: true } : item)
 
-    if (!reload) return keep(folder, item)
+    if (!reload && !deferred) return keep(folder, item)
     abort(item)
     start(folder, item.entries)
   })
@@ -320,6 +425,7 @@ function contextChanged(
     state: {
       ...state,
       issued: run.issued,
+      list: context.list,
       connected: context.connected,
       rows: context.rows,
       expanded: context.expanded,

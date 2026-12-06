@@ -54,6 +54,26 @@ export function isReviewFolder(file: string) {
   return file.endsWith("/")
 }
 
+/** Flat sidebar rows in diff order. Only Git submodule boundaries have disclosure controls. */
+export function reviewFileList(diffs: readonly RenderDiff[], expanded: (folder: string) => boolean) {
+  const groups = new Set(diffs.flatMap((diff) => (diff.submodule ? [diff.file] : [])))
+  const closed = new Set([...groups].filter((folder) => !expanded(normalizePath(folder))))
+
+  const visible = (file: string) => {
+    for (let slash = file.indexOf("/"); slash >= 0 && slash < file.length - 1; slash = file.indexOf("/", slash + 1)) {
+      if (closed.has(file.slice(0, slash + 1))) return false
+    }
+
+    return true
+  }
+
+  const paths = diffs.flatMap((diff) =>
+    (diff.submodule || !isReviewFolder(diff.file)) && visible(diff.file) ? [diff.file] : [],
+  )
+
+  return { paths, groups }
+}
+
 /** The rows with each loaded folder's entries after its row, depth first. A folder's `more` entry stays out. */
 export function expandReviewFolders(
   rows: readonly RenderDiff[],

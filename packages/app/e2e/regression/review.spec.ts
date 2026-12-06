@@ -1744,6 +1744,156 @@ test("video files stream into the viewer behind a loading state, open into the p
   expect(await page.evaluate(() => document.fullscreenElement)).toBeNull()
 })
 
+test("Git changes List shows ordinary files directly and expands submodules on demand", async ({ page }) => {
+  const folders: string[] = []
+  await openSession(page, {
+    name: "ReviewLayouts",
+    vcsDiff: ({ folder }) => {
+      if (folder) folders.push(folder)
+
+      if (folder === "drafts") return [fileDiff("drafts/notes/plan.md", { status: "added" })]
+
+      if (folder === "vendor/sdk") return [fileDiff("vendor/sdk/ui/editor.ts"), fileDiff("vendor/sdk/core/config.json")]
+
+      return [
+        fileDiff("src/deep/local.ts"),
+        { ...fileDiff("drafts/", { status: "added" }), patch: "", additions: 0, deletions: 0 },
+        { ...fileDiff("vendor/sdk/"), patch: "", additions: 0, deletions: 0, submodule: true },
+        { ...fileDiff("packages/sdk/"), patch: "", additions: 0, deletions: 0, submodule: true },
+      ]
+    },
+    seed: {
+      panes: { ses_reviewlayouts: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+  const panel = page.locator("#review-panel")
+  const view = panel.getByRole("group", { name: "File view" })
+  const selected = panel.locator('[data-slot="session-review-v2-file-name"]')
+  await openReviewLauncher(panel)
+  await expect(view.getByRole("button", { name: "Tree view" })).toHaveAttribute("aria-pressed", "true")
+  await panel.getByRole("treeitem", { name: "local.ts", exact: true }).click()
+  await view.getByRole("button", { name: "List view" }).click()
+  await expect(selected).toHaveText("local.ts")
+  await expect(panel.getByTitle("drafts/notes/plan.md", { exact: true })).toBeVisible()
+  const module = panel.getByRole("button", { name: "vendor/sdk", exact: true })
+  await expect(panel.getByRole("button", { name: "packages/sdk", exact: true })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  )
+  await expect(module).toHaveAttribute("aria-expanded", "false")
+  expect(folders).not.toContain("vendor/sdk")
+  await module.click()
+  await expect(module).toHaveAttribute("aria-expanded", "true")
+  await expect(panel.getByTitle("vendor/sdk/core/config.json", { exact: true })).toBeVisible()
+  await panel.getByTitle("vendor/sdk/ui/editor.ts", { exact: true }).click()
+  await expect(selected).toHaveText("editor.ts")
+  await module.click()
+  await expect(module).toHaveAttribute("aria-expanded", "false")
+  await expect(panel.getByTitle("vendor/sdk/core/config.json", { exact: true })).toHaveCount(0)
+  await module.click()
+  await expect(panel.getByTitle("vendor/sdk/core/config.json", { exact: true })).toBeVisible()
+
+  const filter = panel.getByRole("searchbox", { name: "Filter files" })
+  await filter.fill("no-matching-file")
+  await expect(panel.getByText("0 / 0", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Next file" })).toBeDisabled()
+  await expect(panel.getByRole("button", { name: "Previous file" })).toBeDisabled()
+  await filter.fill("local.ts")
+  await expect(panel.getByText("0 / 1", { exact: true })).toBeVisible()
+  await panel.locator('button[data-path="src/deep/local.ts"]').click()
+  await expect(selected).toHaveText("local.ts")
+  await expect(panel.getByText("1 / 1", { exact: true })).toBeVisible()
+  await filter.fill("")
+  await page.reload()
+  await expect(view.getByRole("button", { name: "List view" })).toHaveAttribute("aria-pressed", "true")
+  await view.getByRole("button", { name: "Tree view" }).click()
+  await expect(panel.getByRole("treeitem", { name: "local.ts", exact: true })).toBeVisible()
+  await expect(selected).toHaveText("local.ts")
+})
+
+test("wrapping Git changes navigation keeps the selected List row visible", async ({ page }) => {
+  const files = Array.from({ length: 100 }, (_, i) => fileDiff(`src/file-${String(i).padStart(2, "0")}.ts`))
+  await openSession(page, {
+    name: "ReviewListViewport",
+    vcsDiff: files,
+    seed: {
+      panes: { ses_reviewlistviewport: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+  const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
+  await panel.getByRole("button", { name: "List view" }).click()
+  await panel.getByTitle("src/file-00.ts", { exact: true }).click()
+  await panel.getByRole("button", { name: "Previous file" }).click()
+  await expect(panel.getByText("100 / 100", { exact: true })).toBeVisible()
+  await expect(panel.getByTitle("src/file-99.ts", { exact: true })).toBeInViewport({ ratio: 0.95 })
+  await panel.getByRole("button", { name: "Next file" }).click()
+  await expect(panel.getByTitle("src/file-00.ts", { exact: true })).toBeInViewport({ ratio: 0.95 })
+})
+
+test("an incoming file under an unchanged lazy folder becomes visible without opening it manually", async ({
+  page,
+}) => {
+  const workspace = await openSession(page, {
+    name: "ReviewIncomingFolder",
+    vcsDiff: ({ folder }) =>
+      folder === "drafts"
+        ? [fileDiff("drafts/nested/new.ts", { status: "added" })]
+        : [fileDiff("alpha.ts"), fileDiff("drafts/", { status: "added" })],
+    seed: {
+      panes: { ses_reviewincomingfolder: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  await openReviewLauncher(panel)
+  await panel.getByRole("treeitem", { name: "alpha.ts", exact: true }).click()
+  await expect(panel.getByRole("treeitem", { name: "drafts", exact: true })).toHaveAttribute("aria-expanded", "false")
+  await workspace.push([filesystemEvent(workspace.directory, workspace.directory + "/drafts/nested/new.ts", "add")])
+  await expect(panel.getByRole("treeitem", { name: "new.ts", exact: true })).toBeVisible()
+  await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("alpha.ts")
+})
+
+test("Git changes reveals incoming paths without opening unrelated folders or replacing the selected file", async ({
+  page,
+}) => {
+  const paths = ["alpha.ts", "old/hidden.ts", "src/existing.ts"]
+
+  const workspace = await openSession(page, {
+    name: "ReviewIncoming",
+    vcsDiff: () => paths.map((path) => fileDiff(path)),
+    seed: {
+      panes: { ses_reviewincoming: { review: true } },
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const row = (name: string) => panel.getByRole("treeitem", { name, exact: true })
+  const selected = panel.locator('[data-slot="session-review-v2-file-name"]')
+  await openReviewLauncher(panel)
+  await row("alpha.ts").click()
+  await expect(selected).toHaveText("alpha.ts")
+
+  for (const folder of ["old", "src"]) {
+    await expect(row(folder)).toHaveAttribute("aria-expanded", "true")
+    await row(folder).click()
+    await expect(row(folder)).toHaveAttribute("aria-expanded", "false")
+  }
+
+  const incoming = "src/widgets/new-component.ts"
+  paths.push(incoming)
+  await workspace.push([filesystemEvent(workspace.directory, incoming, "add")])
+  await expect(row("new-component.ts")).toBeVisible()
+  await expect(row("src")).toHaveAttribute("aria-expanded", "true")
+  await expect(row("old")).toHaveAttribute("aria-expanded", "false")
+  await expect(row("hidden.ts")).toHaveCount(0)
+  await expect(selected).toHaveText("alpha.ts")
+})
+
 test("review file navigation focuses the arrow for the keyboard direction", async ({ page }) => {
   await openSession(page, {
     name: "ReviewArrowFocus",
@@ -1762,14 +1912,18 @@ test("review file navigation focuses the arrow for the keyboard direction", asyn
   const previous = panel.getByRole("button", { name: "Previous file", exact: true })
   const next = panel.getByRole("button", { name: "Next file", exact: true })
 
+  const position = panel.getByText(/^\d+ \/ \d+$/)
   await expect(file).toHaveText("alpha.ts")
+  await expect(position).toHaveText("1 / 3")
   await previous.click()
   await expect(file).toHaveText("gamma.ts")
+  await expect(position).toHaveText("3 / 3")
   await page.keyboard.press("ArrowRight")
   await expect(file).toHaveText("alpha.ts")
   await expect(next).toBeFocused()
   await page.keyboard.press("Enter")
   await expect(file).toHaveText("beta.ts")
+  await expect(position).toHaveText("2 / 3")
   await page.keyboard.press("ArrowLeft")
   await expect(file).toHaveText("alpha.ts")
   await expect(previous).toBeFocused()

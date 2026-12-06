@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
 import { Button } from "@opencode/ui/button"
 import { SimulatorSourceSelection } from "../ios-simulator/contract"
 import { Loader } from "@opencode/ui/loader"
@@ -43,6 +43,7 @@ import {
   isReviewFolder,
   reviewDiffKinds,
   reviewDiffNeedsLoad,
+  reviewFileList,
   sortReviewPaths,
   type RenderDiff,
 } from "./kinds"
@@ -81,6 +82,7 @@ type ReviewPanelProps = {
   kinds: ReturnType<typeof reviewDiffKinds>
   /** Labels for opened untracked folders in the change tree. */
   folderLabels?: ReadonlyMap<string, string>
+  listFolderNotices: ReadonlyMap<string, string>
   status: ReviewDiffView["status"]
   diffVersion?: number
   /** Loads the full patch of a previewed file whose listed patch has no hunks. */
@@ -121,6 +123,7 @@ export default function ReviewPanelContent(props: {
       diffs={props.review.renderable()}
       kinds={props.review.kinds()}
       folderLabels={props.review.folderLabels()}
+      listFolderNotices={props.review.listFolderNotices()}
       status={props.review.diff().status}
       diffVersion={props.review.diffVersion()}
       detail={props.review.detail}
@@ -224,8 +227,16 @@ function ReviewPanel(props: ReviewPanelProps) {
 
   const searching = createMemo(() => props.state.filter().trim().length > 0)
 
-  // A folder row opens in the change tree; searches and the preview list files only.
-  const filteredFiles = createMemo(() => {
+  const fileList = createMemo(() =>
+    !searching() && ctx.stores.panel.value.fileView === "list"
+      ? reviewFileList(diffs(), (folder) => props.screen.file.tree.state(folder)?.expanded === true)
+      : undefined,
+  )
+
+  const sidebarPaths = createMemo(() => {
+    const list = fileList()
+
+    if (list) return list.paths
     const files = diffs().map((diff) => diff.file)
 
     if (!searching()) return files
@@ -236,9 +247,11 @@ function ReviewPanel(props: ReviewPanelProps) {
     )
   })
 
-  const navigationFiles = createMemo(() =>
-    searching() ? filteredFiles() : sortReviewPaths(filteredFiles().filter((file) => !isReviewFolder(file))),
-  )
+  const navigationFiles = createMemo(() => {
+    const paths = sidebarPaths().filter((file) => !isReviewFolder(file))
+
+    return searching() || fileList() ? paths : sortReviewPaths(paths)
+  })
 
   const kinds = () => props.kinds
   // Changes-only trees omit "M" — every row is already a change; A/D stay visible.
@@ -253,11 +266,10 @@ function ReviewPanel(props: ReviewPanelProps) {
     const active = props.activeFile
 
     if (searching()) return active
-    const files = navigationFiles()
 
-    if (active && files.includes(active)) return active
+    if (active && !isReviewFolder(active) && diffs().some((diff) => diff.file === active)) return active
 
-    return files[0]
+    return navigationFiles()[0]
   })
 
   const sourceActiveItem = createMemo(() => diffs().find((diff) => diff.file === activeDiff()))
@@ -398,7 +410,9 @@ function ReviewPanel(props: ReviewPanelProps) {
           status={props.status}
           onSelectFile={props.onSelectFile}
           diffs={diffs()}
-          filteredFiles={filteredFiles()}
+          filteredFiles={sidebarPaths()}
+          groups={fileList()?.groups}
+          listFolderNotices={props.listFolderNotices}
           searching={searching()}
           kinds={treeKinds()}
           folderLabels={props.folderLabels}
@@ -461,6 +475,8 @@ function ReviewPanelSidebar(props: {
   onSelectFile: (path: string) => void
   diffs: RenderDiff[]
   filteredFiles: string[]
+  groups?: ReadonlySet<string>
+  listFolderNotices: ReadonlyMap<string, string>
   searching: boolean
   kinds: ReturnType<typeof reviewDiffKinds>
   folderLabels?: ReadonlyMap<string, string>
@@ -506,6 +522,25 @@ function ReviewPanelSidebar(props: {
       title={props.title}
       stats={<DiffChanges changes={props.diffs} />}
       actions={props.actions}
+      fileView={ctx.stores.panel.value.fileView ?? "tree"}
+      onFileViewChange={(view) =>
+        ctx.stores.panel.update((draft) => {
+          draft.fileView = view
+        })
+      }
+      feedback={
+        <Show when={props.listFolderNotices.size}>
+          <div role="status" class="max-h-24 overflow-y-auto px-2 text-12-regular text-text-weak">
+            <For each={[...props.listFolderNotices]}>
+              {([path, label]) => (
+                <div>
+                  <bdi dir="ltr">{path}</bdi> · {label}
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      }
       filter={props.state.filter()}
       onFilterChange={props.state.setFilter}
       onFilterKeyDown={onFilterKeyDown}
@@ -528,14 +563,18 @@ function ReviewPanelSidebar(props: {
           <div class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("load.failed")}</div>
         </Match>
         <Match when={!props.diffs.length}>
-          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.noChanges")}</div>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">
+            {ctx.t("sidebar.noChanges")}
+          </div>
         </Match>
         <Match when={!views()}>
-          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.unavailable")}</div>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">
+            {ctx.t("sidebar.unavailable")}
+          </div>
         </Match>
         <Match when={true}>
           <Show
-            when={props.searching}
+            when={props.searching || props.groups}
             fallback={
               <Show when={views()}>
                 {(views) => (
@@ -555,7 +594,11 @@ function ReviewPanelSidebar(props: {
           >
             <Show
               when={props.filteredFiles.length > 0}
-              fallback={<div class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("palette.empty")}</div>}
+              fallback={
+                <Show when={!props.listFolderNotices.size}>
+                  <div class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("palette.empty")}</div>
+                </Show>
+              }
             >
               <Show when={views()}>
                 {(views) => (
@@ -564,6 +607,8 @@ function ReviewPanelSidebar(props: {
                     screen={props.screen}
                     session={props.session}
                     files={props.filteredFiles}
+                    groups={props.groups}
+                    labels={props.folderLabels}
                     kinds={props.kinds}
                     active={props.activeDiff}
                     highlighted={highlightedPath()}

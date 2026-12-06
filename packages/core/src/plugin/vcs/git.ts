@@ -1039,6 +1039,7 @@ const review = Effect.fn("VcsGit.review")(function* (
         )
           return [
             {
+              submodule: true,
               file: `${item.file}/`,
               patch: "",
               additions: 0,

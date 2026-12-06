@@ -270,18 +270,25 @@ describe("allowed expansion", () => {
     expect(tree.take()).toEqual([{ type: "sync-expansion", expand: ["src"], collapse: [] }])
   })
 
-  test("new allowed paths reset the rows and collapse the closed folders again", () => {
+  test("new changed paths reveal only their branches and keep the active file", () => {
     const tree = drive()
-    tree.dispatch(synced(allowedInput(buildAllowedTreeInput(["src/a.ts"])), "src/a.ts"))
+    const paths = ["src/a.ts", "other/b.ts", "keep.ts"]
+    tree.dispatch(synced(allowedInput(buildAllowedTreeInput(paths), ["src", "other"]), "keep.ts"))
     tree.take()
 
-    tree.dispatch(synced(allowedInput(buildAllowedTreeInput(["src/a.ts", "docs/b.md"]), ["docs"]), "src/a.ts"))
+    const next = [...paths, "src/nested/new.ts", "src/nested/second.ts", "src/lazy/"]
+    const model = buildAllowedTreeInput(next)
+    tree.dispatch(synced(allowedInput(model, ["src", "other", "src/lazy"]), "keep.ts"))
     expect(tree.take()).toEqual([
       { type: "select", path: "" },
-      { type: "reset-paths", paths: ["src/a.ts", "docs/b.md"], expanded: undefined },
-      { type: "sync-expansion", expand: [], collapse: ["docs"] },
-      { type: "select", path: "src/a.ts" },
+      { type: "reset-paths", paths: next, expanded: undefined },
+      { type: "sync-expansion", expand: [], collapse: ["other"] },
+      { type: "persist-expansion", path: "src", expanded: true, list: false },
+      { type: "persist-expansion", path: "src/lazy", expanded: true, list: false },
+      { type: "select", path: "keep.ts" },
     ])
+    tree.dispatch(synced(allowedInput(model, ["other"]), "keep.ts"))
+    expect(tree.take()).toEqual([])
   })
 
   test("changed folder labels re-render the rows", () => {

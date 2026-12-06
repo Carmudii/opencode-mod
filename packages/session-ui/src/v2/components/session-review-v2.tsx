@@ -64,6 +64,10 @@ export type SessionReviewV2SidebarProps = {
   stats?: JSX.Element
   /** Controls at the header's end, after the stats. */
   actions?: JSX.Element
+  /** Layout of the changed files. Omitted by sidebars without a layout switch. */
+  fileView?: "tree" | "list"
+  onFileViewChange?: (view: "tree" | "list") => void
+  feedback?: JSX.Element
   filter: string
   onFilterChange: (value: string) => void
   onFilterKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>
@@ -169,7 +173,29 @@ export function SessionReviewV2Sidebar(props: SessionReviewV2SidebarProps) {
                 </svg>
               }
             />
+            <Show when={props.onFileViewChange}>
+              <SegmentedControl
+                class="session-review-v2-file-view"
+                aria-label={i18n.t("ui.sessionReviewV2.fileView")}
+                value={props.fileView ?? "tree"}
+                onChange={(value) => {
+                  if (value === "tree" || value === "list") props.onFileViewChange?.(value)
+                }}
+              >
+                <Tooltip value={i18n.t("ui.sessionReviewV2.treeView")}>
+                  <SegmentedControlItem value="tree" aria-label={i18n.t("ui.sessionReviewV2.treeView")}>
+                    <Icon name="filetree" />
+                  </SegmentedControlItem>
+                </Tooltip>
+                <Tooltip value={i18n.t("ui.sessionReviewV2.listView")}>
+                  <SegmentedControlItem value="list" aria-label={i18n.t("ui.sessionReviewV2.listView")}>
+                    <Icon name="bullet-list" />
+                  </SegmentedControlItem>
+                </Tooltip>
+              </SegmentedControl>
+            </Show>
           </div>
+          {props.feedback}
           <div data-slot="session-review-v2-sidebar-tree" class="group/file-tree-v2">
             <div
               data-slot="session-review-v2-sidebar-viewport"
@@ -209,23 +235,12 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
     getWorkerPool()
   })
 
-  const fileIndex = () => {
-    const files = props.files
-
-    if (files.length === 0) return -1
-
-    const active = props.activeFile
-    const i = active ? files.indexOf(active) : -1
-
-    if (i >= 0) return i
-
-    return 0
-  }
+  const fileIndex = createMemo(() => (props.activeFile ? props.files.indexOf(props.activeFile) : -1))
 
   const prev = () => {
     if (!canCycle()) return
 
-    return props.files[(fileIndex() - 1 + props.files.length) % props.files.length]
+    return props.files[fileIndex() > 0 ? fileIndex() - 1 : props.files.length - 1]
   }
 
   const next = () => {
@@ -279,11 +294,6 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
             <div data-slot="session-review-v2-toolbar-title">{title()}</div>
           </Show>
           {stats()}
-          <Show when={canCycle()}>
-            <span data-slot="session-review-v2-file-position">
-              {fileIndex() + 1}/{props.files.length}
-            </span>
-          </Show>
         </div>
       </Show>
       <div class="flex items-center">
@@ -308,6 +318,13 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
             aria-label={i18n.t("ui.sessionReviewV2.previousFile")}
           />
         </Tooltip>
+        <output
+          data-slot="session-review-v2-file-position"
+          aria-label={i18n.t("ui.sessionReviewV2.filePosition")}
+          dir="ltr"
+        >
+          {fileIndex() + 1} / {props.files.length}
+        </output>
         <Tooltip
           openDelay={2000}
           inactive={!next()}

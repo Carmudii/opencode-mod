@@ -80,6 +80,7 @@ export type FileDiffInfo = {
   additions: number
   deletions: number
   status: "added" | "deleted" | "modified"
+  submodule?: true
   more?: true
 }
 
@@ -4262,6 +4263,7 @@ export type ExperimentalSessionImportInput = {
         readonly additions: number
         readonly deletions: number
         readonly status: "added" | "deleted" | "modified"
+        readonly submodule?: true
         readonly more?: true
       }>
     }

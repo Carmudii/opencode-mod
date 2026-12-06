@@ -27,8 +27,10 @@ import {
 import {
   INITIAL_REVIEW_FOLDER_STATE,
   reviewExpandedDiffs,
+  reviewAddedFileAncestors,
   reviewFolderCandidates,
   reviewFolderLabels,
+  reviewListFolderNotices,
   sameReviewFolderSource,
   transitionReviewFolders,
   type ReviewFolderEffect,
@@ -407,26 +409,6 @@ export function createReviewModel(input: {
     dispatchFolders({ type: "refresh" })
   }, 100)
 
-  // The server reports file changes in the directory; its event stream follows a restarted server. Routing another
-  // session of the same directory and server keeps the listener.
-  createKeyed(
-    () => ({ directory: directory(), data: view().server.data }),
-    (current) => {
-      onCleanup(refresh.clear)
-      onCleanup(
-        current.data.listen(({ details }) => {
-          // Location eviction releases the native watch. A visible diff read attaches to its replacement.
-          if (
-            (details.type === "filesystem.changed" || details.type === "location.shutdown") &&
-            details.location?.directory === current.directory
-          )
-            refresh()
-        }),
-      )
-    },
-    { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },
-  )
-
   // Opening the side region refreshes changes a tree already shows. Otherwise it loads them once, so the
   // pinned tab reads "N files changed": v2 opened the region on the review tab before selecting another.
   // A region restored open does not load them until something shows them.
@@ -541,13 +523,27 @@ export function createReviewModel(input: {
 
   // The tree's expanded state belongs to the session screen's file model, which the change tree and the file
   // browser share.
+  const listFolders = () =>
+    input.demand.panel > 0 && !layout.narrow() && layout.sidebar.opened() && ctx.stores.panel.value.fileView === "list"
+
   const expandedFolders = createMemo(
-    () =>
-      new Set(
-        reviewFolderCandidates(rows(), folderState()).filter(
-          (folder) => screen.file.tree.state(normalizePath(folder))?.expanded === true,
-        ),
-      ),
+    () => {
+      const source = folderSource()
+      const cached = folderState()
+
+      const state =
+        source && cached.status === "active" && sameReviewFolderSource(source, cached.source)
+          ? cached
+          : INITIAL_REVIEW_FOLDER_STATE
+
+      const isOpen = (folder: string) => screen.file.tree.state(normalizePath(folder))?.expanded === true
+
+      return new Set(
+        listFolders()
+          ? reviewFolderCandidates(rows(), state, isOpen)
+          : reviewFolderCandidates(rows(), state).filter(isOpen),
+      )
+    },
     undefined,
     { equals: (previous, next) => previous.size === next.size && [...previous].every((folder) => next.has(folder)) },
   )
@@ -559,6 +555,7 @@ export function createReviewModel(input: {
       connected: view().server.connected,
       rows: rows(),
       expanded: expandedFolders(),
+      list: listFolders(),
     }),
     (context) => dispatchFolders({ type: "context.changed", context }),
     {
@@ -566,12 +563,58 @@ export function createReviewModel(input: {
         previous.source === next.source &&
         previous.connected === next.connected &&
         previous.rows === next.rows &&
-        previous.expanded === next.expanded,
+        previous.expanded === next.expanded &&
+        previous.list === next.list,
     },
   )
   onCleanup(() => dispatchFolders({ type: "disposed" }))
 
   const diffs = createMemo(() => reviewExpandedDiffs(rows(), folderState()))
+
+  // The server reports file changes in the directory; its event stream follows a restarted server. Routing another
+  // session of the same directory and server keeps the listener.
+  createKeyed(
+    () => ({ directory: directory(), data: view().server.data }),
+    (current) => {
+      onCleanup(refresh.clear)
+      onCleanup(
+        current.data.listen(({ details }) => {
+          if (
+            details.type === "filesystem.changed" &&
+            details.data.event === "add" &&
+            input.demand.panel > 0 &&
+            !layout.narrow() &&
+            layout.sidebar.opened() &&
+            ctx.stores.panel.value.fileView !== "list"
+          ) {
+            const source = folderSource()
+
+            if (source) {
+              const ancestors = reviewAddedFileAncestors(
+                diffs(),
+                source.root,
+                current.directory,
+                details.location?.directory,
+                details.data.file,
+              )
+
+              for (const folder of ancestors) screen.file.tree.expand(folder, { list: false })
+
+              if (ancestors.length && !details.location?.directory) refresh()
+            }
+          }
+
+          // Location eviction releases the native watch. A visible diff read attaches to its replacement.
+          if (
+            (details.type === "filesystem.changed" || details.type === "location.shutdown") &&
+            details.location?.directory === current.directory
+          )
+            refresh()
+        }),
+      )
+    },
+    { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },
+  )
 
   // A loaded folder's entry count, whether its listing stopped before showing or checking every entry, or its failure.
   const folderLabels = createMemo(() =>
@@ -579,6 +622,10 @@ export function createReviewModel(input: {
       more: (count) => ctx.t("folder.more", { count }),
       failed: ctx.t("folder.failed"),
     }),
+  )
+
+  const listFolderNotices = createMemo(() =>
+    reviewListFolderNotices(folderState(), folderLabels(), ctx.t("common.loading")),
   )
 
   const renderable = createMemo(() => diffs().filter(filterRenderableDiff))
@@ -1052,6 +1099,7 @@ export function createReviewModel(input: {
     },
     diffs,
     folderLabels,
+    listFolderNotices,
     renderable,
     kinds,
     focusFile,

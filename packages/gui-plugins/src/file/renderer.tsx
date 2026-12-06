@@ -684,6 +684,8 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             session={props.session}
             screen={props.screen}
             files={props.files}
+            groups={props.groups}
+            labels={props.labels}
             kinds={props.kinds}
             active={props.active}
             highlighted={props.highlighted}
