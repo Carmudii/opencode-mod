@@ -75,7 +75,7 @@ export const frame = Effect.fn(function* (udid: string, mode?: "calibrated" | "p
     { concurrency: 2 },
   )
   return ready && "logicalWidth" in image && image.logicalWidth && image.logicalHeight
-    ? { ...image, pointer: true }
+    ? { ...image, pointer: true, ...(image.pointerGeometry && { scrollBegin: true as const }) }
     : image
 })
 export const simulatorDevices = () => Simulator.simulatorDevices().pipe(Effect.mapError(unavailable))

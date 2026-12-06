@@ -29,6 +29,7 @@ export function liveHierarchy(
   source: () => Device | undefined,
   initial: (key: Device) => { capture: Capture; index?: number } | undefined,
   displayed: () => Picture | undefined,
+  scrollLane?: () => (() => object | undefined) | undefined,
 ) {
   const device = createMemo(source)
   const [confirmation, confirm] = createSignal<{ cursor: string; picture: Picture }>()
@@ -36,6 +37,7 @@ export function liveHierarchy(
   const [selected, select] = createSignal<number>()
   const [unavailable, setUnavailable] = createSignal(false)
   const [checking, setChecking] = createSignal(false)
+  const [settledLane, setSettledLane] = createSignal<object>()
   const [settledUpdate, setSettledUpdate] = createSignal<number>()
   const [probe, setProbe] = createSignal<{ device: Device; index: number }>()
 
@@ -103,6 +105,8 @@ export function liveHierarchy(
     })
     let timer: ReturnType<typeof setTimeout>
     let settling = key.afterScroll && (manual || refreshed || !tree()?.cursor)
+    const lane = key.afterScroll && scrollLane?.()
+    let quiet: { stamp: object; since: number; tree: Tree } | undefined
     let observed: Tree | undefined
     let settlingReads = 0
     let failures = 0
@@ -117,6 +121,15 @@ export function liveHierarchy(
       const signal = controller.signal
 
       try {
+        const laneActive = lane && scrollLane?.() === lane
+        const beforeLane = laneActive ? lane() : undefined
+        const started = performance.now()
+
+        if (laneActive && (!settledLane() || beforeLane !== settledLane())) {
+          settling = true
+          cursor = undefined
+        }
+
         const query = fresh ? { udid: key.udid, fresh: true } : { udid: key.udid, after: cursor }
         fresh = false
         const before = displayed()
@@ -125,6 +138,27 @@ export function liveHierarchy(
         if (signal.aborted) return
 
         if (next.udid !== key.udid || !next.cursor) throw new Error("Invalid live hierarchy identity")
+
+        let acceptedLane: object | undefined
+
+        if (laneActive && settling) {
+          const stamp = lane()
+
+          if (!stamp || beforeLane !== stamp || next.kind !== "hierarchy") quiet = undefined
+          else if (!quiet || quiet.stamp !== stamp || !sameTargetGeometry(quiet.tree, next))
+            quiet = { stamp, since: started, tree: next }
+          else if (performance.now() - quiet.since >= 100) {
+            acceptedLane = stamp
+            settling = false
+          }
+
+          if (settling) {
+            setChecking(true)
+            timer = setTimeout(() => void read(), 65)
+
+            return
+          }
+        }
 
         if (settling && next.kind === "hierarchy") {
           const stable = observed && (observed.cursor === next.cursor || sameTargetGeometry(observed, next))
@@ -169,7 +203,13 @@ export function liveHierarchy(
           cursor = next.cursor
           setChecking(false)
 
-          if (next.kind === "hierarchy") setSettledUpdate(key.scrollUpdate)
+          if (next.kind === "hierarchy") {
+            batch(() => {
+              setSettledUpdate(key.scrollUpdate)
+
+              if (acceptedLane) setSettledLane(acceptedLane)
+            })
+          }
         }
 
         setUnavailable(false)
@@ -232,5 +272,6 @@ export function liveHierarchy(
     unavailable,
     checking,
     settledUpdate,
+    settledLane,
   }
 }

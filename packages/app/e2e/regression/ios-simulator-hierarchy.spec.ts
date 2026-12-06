@@ -10,11 +10,15 @@ import {
 } from "../utils/ios-review"
 import { holdRoute } from "../utils/app"
 import { openSession } from "../utils/workspace"
-import { mockKeyboardScroll } from "../utils/ios-keyboard-scroll"
+import { installNativeVideo } from "../utils/ios-live-video"
+import { mockKeyboardScroll, observeScrollPixels } from "../utils/ios-keyboard-scroll"
 
 const content = [0, 0, 0, 0, 0]
+
 const labelPath = [...content, 1, 0]
+
 const titlePath = [...content, 3, 1]
+
 const titleFrames: [number, number, number, number][] = [
   [27, 78, 46, 28],
   [31, 82, 38, 20],
@@ -22,6 +26,7 @@ const titleFrames: [number, number, number, number][] = [
   [36, 87, 28, 11],
   [36, 87, 28, 11],
 ]
+
 const deepPath = [1, 0, 0, 1, 0, 2, 0, 0]
 
 function element(
@@ -37,12 +42,15 @@ function element(
 async function openHierarchy(page: Page, extraRows = 0) {
   const sessionID = "ses_hierarchyfixture"
   const prompts: string[] = []
+
   const { editor } = await openSession(page, {
     name: "HierarchyFixture",
     seed: { panes: { [sessionID]: { review: true } } },
     onPrompt: ({ sessionID }) => prompts.push(sessionID),
   })
+
   const image = await mockReviewPhones(page)
+
   // Full AX captures can omit roles, repeat the button title on a child, and expose each SwiftUI modifier separately.
   const elements = [
     element([0], "", "Demo", [0, 0, 100, 200]),
@@ -57,6 +65,7 @@ async function openHierarchy(page: Page, extraRows = 0) {
     ...Array.from({ length: extraRows }, (_, i) => element([0, i + 1], "", "Row " + i, [0, i, 10, 1])),
     element(deepPath, "fixture.deep.element", "Nested indicator", [16, 2, 9, 4], "StaticText"),
   ]
+
   await page.route("**/ios-simulator/snapshot?*", (route) =>
     route.fulfill({ json: { image, width: 100, height: 200, hierarchyKind: "full", elements } }),
   )
@@ -65,6 +74,7 @@ async function openHierarchy(page: Page, extraRows = 0) {
   const hierarchy = panel.getByRole("region", { name: "View hierarchy" })
   const tree = hierarchy.getByRole("tree", { name: "View hierarchy" })
   const filter = hierarchy.getByRole("textbox", { name: "Filter by name, identifier or source file" })
+
   return { panel, hierarchy, tree, filter, editor, prompts, sessionID }
 }
 
@@ -162,7 +172,308 @@ test("the focused hierarchy preserves each raw accessibility target through sear
   await expect(cards).toHaveCount(0)
 })
 
+for (const released of [true, false]) {
+  test(`cold Inspect takes one immediate step when the arrow is ${released ? "released before calibration" : "held through calibration"}`, async ({
+    page,
+  }) => {
+    const sim = await mockKeyboardScroll(page, { pointer: true })
+    const lease = await holdRoute(page, "**/ios-simulator/frame?*mode=calibrated*")
+    sim.deliver.resolve()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await panel.getByRole("button", { name: "Line Chart", exact: true }).click()
+      await lease.arrived
+      await page.keyboard.down("ArrowDown")
+
+      if (released) await page.keyboard.up("ArrowDown")
+      await expect.poll(() => sim.actions.length).toBe(1)
+      expect(sim.actions[0]).toMatchObject({ type: "swipe", durationMs: 400 })
+      expect(sim.actions[0].fromY - sim.actions[0].toY).toBe(24)
+      expect(sim.pointers).toHaveLength(0)
+      const delivered = page.waitForResponse((response) => response.request() === lease.requests[0])
+      lease.release()
+      await (await delivered).finished()
+
+      if (released) {
+        await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+        expect(sim.pointers).toHaveLength(0)
+        await panel.locator(".sim-center").focus()
+        await page.keyboard.down("ArrowUp")
+      }
+
+      await expect.poll(() => sim.pointers.some((packet) => packet.phase === "move")).toBe(true)
+      await page.keyboard.up(released ? "ArrowUp" : "ArrowDown")
+      await expect.poll(() => sim.pointers.at(-1)?.phase).toBe("up")
+      const first = sim.pointers[0]
+      const move = sim.pointers.find((packet) => packet.phase === "move")!
+      expect(Math.sign(move.y - first.y)).toBe(released ? 1 : -1)
+      expect(sim.pointers.filter((p) => p.phase === "scrollBegin")).toHaveLength(1)
+      expect(sim.actions).toHaveLength(1)
+    } finally {
+      lease.release()
+      await page.keyboard.up("ArrowDown")
+      await page.keyboard.up("ArrowUp")
+    }
+  })
+}
+
+test("a calibrated pointer host without scrollBegin uses one legacy swipe", async ({ page }) => {
+  const sim = await mockKeyboardScroll(page, { pointer: true, oldPointerHost: true })
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const calibrated = page.waitForResponse((r) => r.url().includes("mode=calibrated"))
+  sim.deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Line Chart", exact: true }).click()
+  await (await calibrated).finished()
+  await page.keyboard.press("ArrowDown")
+  await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+  expect(sim.actions).toHaveLength(1)
+  expect(sim.actions[0]).toMatchObject({ type: "swipe", durationMs: 400 })
+  expect(sim.pointers).toHaveLength(0)
+})
+
+test("legacy Inspect scrolling skips a fixed button above the scroll view", async ({ page }) => {
+  const sim = await mockKeyboardScroll(page)
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  sim.deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Fixed header", exact: true }).click()
+  await page.keyboard.press("ArrowDown")
+  await panel.getByRole("button", { name: "Alphabet", exact: true }).click()
+  await page.keyboard.press("ArrowDown")
+  await expect.poll(() => sim.actions.map((action) => action.fromY)).toEqual([expect.any(Number)])
+  expect(sim.actions[0].fromY).toBeGreaterThan(62)
+  expect(sim.pointers).toHaveLength(0)
+})
+
+test("Inspect moves a scroll-view button gesture into a neutral side margin", async ({ page }) => {
+  const sim = await mockKeyboardScroll(page)
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  sim.deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Wide offer", exact: true }).click()
+  await page.keyboard.press("ArrowDown")
+  await expect.poll(() => sim.actions.length).toBe(1)
+  const swipe = sim.actions[0]
+  expect(swipe.fromX).toBe(swipe.toX)
+  expect(swipe.fromX < 48 || swipe.fromX > 348).toBe(true)
+  expect(swipe.fromY - swipe.toY).toBe(24)
+})
+
+for (const status of ["unavailable", "rejected"] as const) {
+  test(`Inspect handles the ${status} first pointer contact without duplicating the scroll`, async ({ page }) => {
+    const sim = await mockKeyboardScroll(page, { pointer: true, beginStatus: status })
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    sim.deliver.resolve()
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await panel.getByRole("button", { name: "Line Chart", exact: true }).click()
+    const response = page.waitForResponse("**/ios-simulator/pointer")
+    await page.keyboard.press("ArrowDown")
+    await (await response).finished()
+
+    if (status === "unavailable") {
+      await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+      expect(sim.actions).toHaveLength(1)
+      expect(sim.actions[0]).toMatchObject({ type: "swipe", durationMs: 400 })
+    } else {
+      await expect(panel.getByRole("button", { name: "Line Chart", exact: true })).toBeVisible()
+      expect(sim.actions).toHaveLength(0)
+    }
+
+    expect(sim.pointers.filter((packet) => packet.phase === "scrollBegin")).toHaveLength(1)
+    expect(sim.pointers.filter((packet) => packet.phase === "move")).toHaveLength(0)
+  })
+}
+
+for (const released of [false, true]) {
+  test(`Inspect coalesces a queued reverse arrow when its key is ${released ? "released" : "still held"}`, async ({
+    page,
+  }) => {
+    const ack = Promise.withResolvers<void>()
+    const sim = await mockKeyboardScroll(page, { pointer: true, holdTerminal: ack.promise })
+    sim.deliver.resolve()
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await panel.getByRole("button", { name: "Line Chart", exact: true }).click()
+      await page.keyboard.down("ArrowDown")
+      await expect.poll(() => sim.pointers.some((packet) => packet.phase === "move")).toBe(true)
+      await page.keyboard.down("ArrowUp")
+      await expect.poll(() => sim.pointers.at(-1)?.phase).toBe("up")
+      await page.keyboard.up("ArrowDown")
+      await page.keyboard.down("ArrowUp")
+
+      if (released) await page.keyboard.up("ArrowUp")
+      expect(sim.pointers.filter((packet) => packet.phase === "scrollBegin")).toHaveLength(1)
+      ack.resolve()
+
+      if (!released) {
+        await expect
+          .poll(() =>
+            sim.pointers.some((packet) => packet.phase === "move" && packet.gesture !== sim.pointers[0].gesture),
+          )
+          .toBe(true)
+        await page.keyboard.up("ArrowUp")
+      }
+
+      await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+      const contacts = sim.pointers.filter((packet) => packet.phase === "scrollBegin")
+      expect(contacts).toHaveLength(released ? 1 : 2)
+
+      if (!released) {
+        const moves = sim.pointers.filter((packet) => packet.gesture === contacts[1].gesture && packet.phase === "move")
+        expect(moves[0].y).toBeGreaterThan(contacts[1].y)
+      }
+
+      expect(sim.actions).toHaveLength(0)
+    } finally {
+      ack.resolve()
+      await page.keyboard.up("ArrowDown")
+      await page.keyboard.up("ArrowUp")
+    }
+  })
+}
+
+test("Live withholds stale measured rows while the viewport coasts after keyup", async ({ page }) => {
+  await installNativeVideo(page)
+  const sim = await mockKeyboardScroll(page, { pointer: true, coast: true })
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  sim.deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.__nativeVideo.ready)).toBe(true)
+  await page.evaluate(({ image, size }) => window.__nativeVideo.send(image, size), {
+    image: sim.pictures[0].jpeg,
+    size: sim.size,
+  })
+  await expect(panel.getByRole("button", { name: "Line Chart", exact: true })).toBeVisible()
+  const bounds = await image.boundingBox()
+
+  if (!bounds) throw new Error("Missing simulator viewport")
+  await page.mouse.move(bounds.x + (bounds.width * 40) / 402, bounds.y + (bounds.height * 407) / 874)
+  await panel.locator(".sim-center").focus()
+  const monitor = await observeScrollPixels(panel, "stock")
+
+  try {
+    await page.keyboard.press("ArrowDown")
+    await expect.poll(() => sim.pointers.at(-1)?.phase).toBe("up")
+
+    for (let i = 0; i < 12; i++) {
+      const frame = await sim.publishCoast(i)
+      await expect(image).toHaveAttribute("src", frame)
+    }
+
+    await expect.poll(() => monitor.evaluate((m) => m.read().distinct)).toBeGreaterThanOrEqual(8)
+    expect((await monitor.evaluate((m) => m.read())).wrong).toBe(0)
+    const frames = [await sim.publishCoast(12), await sim.publishCoast(0)]
+
+    const animation = await page.evaluateHandle(
+      ({ frames, size }) => {
+        let i = 0
+        const timer = setInterval(() => window.__nativeVideo.send(frames[++i % 2], size), 40)
+
+        return () => clearInterval(timer)
+      },
+      { frames, size: sim.size },
+    )
+
+    try {
+      await expect.poll(() => monitor.evaluate((m) => m.read().colors)).toBe(2)
+      await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+    } finally {
+      await animation.evaluate((stop) => stop())
+    }
+  } finally {
+    await monitor.evaluate((m) => m.stop())
+  }
+})
+
+for (const phase of ["scrollBegin", "move"] as const) {
+  test(`leaving Inspect during unacknowledged keyboard ${phase} ends its contact`, async ({ page }) => {
+    const ack = Promise.withResolvers<void>()
+
+    const sim = await mockKeyboardScroll(page, {
+      pointer: true,
+      ...(phase === "move" ? { holdMove: ack.promise } : { holdBegin: ack.promise }),
+    })
+
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await panel.getByRole("button", { name: "Line Chart", exact: true }).click()
+      await page.keyboard.down("ArrowDown")
+      await expect.poll(() => sim.pointers.at(-1)?.phase).toBe(phase)
+      await page.keyboard.up("ArrowDown")
+      await panel.getByRole("button", { name: "Interact", exact: true }).click()
+      ack.resolve()
+      await expect.poll(() => sim.pointers.at(-1)?.phase).toMatch(/^(up|cancel)$/)
+      expect(sim.pointers.filter((packet) => packet.phase === "move")).toHaveLength(phase === "move" ? 1 : 0)
+      expect(new Set(sim.pointers.map((packet) => packet.gesture)).size).toBe(1)
+      expect(sim.actions).toHaveLength(0)
+    } finally {
+      ack.resolve()
+      sim.deliver.resolve()
+      await page.keyboard.up("ArrowDown")
+    }
+  })
+}
+
 for (const mode of ["Capture", "Live"] as const) {
+  test(`holding one arrow advances calibrated Inspect pixels until keyup in ${mode}`, async ({ page }) => {
+    const simulator = await mockKeyboardScroll(page, { pointer: true })
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    const image = panel.getByRole("img", { name: "Simulator screenshot" })
+    const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
+
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
+    if (mode === "Live") await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+    await chart.click()
+    await expect(panel.getByRole("heading", { name: "Line Chart", exact: true })).toBeVisible()
+
+    const monitor = await observeScrollPixels(panel, "chart")
+
+    simulator.deliver.resolve()
+    simulator.pauseMetadata()
+
+    try {
+      await page.keyboard.down("ArrowDown")
+      await expect.poll(() => monitor.evaluate((m) => m.read().distinct)).toBeGreaterThanOrEqual(3)
+      await expect(chart).toHaveCount(0)
+      await page.keyboard.up("ArrowDown")
+      await expect.poll(() => simulator.pointers.at(-1)?.phase).toBe("up")
+      const length = simulator.pointers.length
+      const first = simulator.pointers[0]
+      expect(first.phase).toBe("scrollBegin")
+      const moves = simulator.pointers.filter((p) => p.phase === "move" && p.gesture === first.gesture)
+      expect(moves.length).toBeGreaterThan(1)
+      expect(moves.every((p) => p.x === first.x && p.y <= first.y)).toBe(true)
+      await expect(image).toBeVisible()
+      await expect(chart).toHaveCount(0)
+      simulator.metadata.resolve()
+      await expect(panel.getByRole("button", { name: "Alphabet", exact: true })).toBeVisible()
+      expect(simulator.pointers).toHaveLength(length)
+      await panel.locator(".sim-center").focus()
+      await page.keyboard.press("ArrowUp")
+      await expect.poll(() => simulator.pointers.slice(length).at(-1)?.phase).toBe("up")
+      const tap = simulator.pointers.slice(length)
+      expect(tap[0].phase).toBe("scrollBegin")
+      expect(tap.at(-1)?.phase).toBe("up")
+      expect(tap.slice(1, -1).every((packet) => packet.phase === "move")).toBe(true)
+      expect(tap.at(-1)!.y - tap[0].y).toBe(24)
+      expect(simulator.actions).toHaveLength(0)
+    } finally {
+      simulator.metadata.resolve()
+      await page.keyboard.up("ArrowDown")
+      await monitor.evaluate((m) => m.stop())
+    }
+  })
+
   test(`keyboard scrolling keeps the image visible and drops stale chart hits on stock rows in ${mode}`, async ({
     page,
   }) => {
@@ -194,6 +505,7 @@ for (const mode of ["Capture", "Live"] as const) {
       const received = page.waitForResponse(
         (response) => new URL(response.url()).pathname.endsWith("/ios-simulator/action") && response.ok(),
       )
+
       await page.keyboard.press(key)
       await (await received).finished()
     }
@@ -338,10 +650,13 @@ test("Live waits for the displayed stock pixels before enabling the refreshed hi
   const stock = panel.getByRole("button", { name: "Alphabet", exact: true })
   await expect(image).toHaveAttribute("src", pictures[0].jpeg)
   await chart.click()
+
   const settled = page.waitForRequest((request) => {
     const url = new URL(request.url())
+
     return url.pathname.endsWith("/ios-simulator/live-hierarchy") && url.searchParams.get("after") === "stocks"
   })
+
   try {
     await page.keyboard.press("ArrowDown")
     await settled
@@ -352,6 +667,7 @@ test("Live waits for the displayed stock pixels before enabling the refreshed hi
   } finally {
     pixels.resolve()
   }
+
   await expect(image).toHaveAttribute("src", pictures[1].jpeg)
   await stock.click()
   await expect(
@@ -365,6 +681,7 @@ test("Inspect can scroll again after a background Capture hierarchy read fails",
   const { actions, deliver, pictures } = await mockKeyboardScroll(page, {
     rejectFirstRefresh: true,
   })
+
   deliver.resolve()
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
   const panel = page.getByRole("region", { name: "Simulator workspace" })
@@ -422,6 +739,7 @@ test("Inspect keeps arrow navigation in the hierarchy and filter and validates a
 test("Inspect guards the selected action when fresh geometry belongs to a replacement", async ({ page }) => {
   const { actions, target, tree, panel, properties } = await openInspectActionTarget(page)
   const refresh = await holdRoute(page, "**/ios-simulator/snapshot?*")
+
   try {
     await properties.getByRole("button", { name: "Click selected element", exact: true }).click()
     await refresh.arrived
@@ -430,6 +748,7 @@ test("Inspect guards the selected action when fresh geometry belongs to a replac
   } finally {
     refresh.release()
   }
+
   await expect(tree.getByRole("treeitem", { name: /Departed/ })).toBeVisible()
   await expect(properties.getByRole("heading", { name: "Reserve", exact: true })).toHaveCount(0)
   await expect(panel.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true")
@@ -442,11 +761,13 @@ test("Interact keeps the filtered hierarchy and selected properties until the si
   const properties = panel.getByRole("region", { name: "Properties", exact: true })
   const selected = tree.getByRole("treeitem", { name: /^Row 24\b/ })
   const detail = properties.getByRole("heading", { name: "Row 24", exact: true })
+
   const bounds = properties
     .getByRole("region", { name: "Element details", exact: true })
     .locator(":scope > section")
     .filter({ has: page.getByRole("heading", { name: "Bounds", exact: true }) })
     .getByRole("definition")
+
   const port = hierarchy.locator(".sim-tree-scroll")
   await filter.fill("Row")
   await selected.click()
@@ -468,6 +789,7 @@ test("Interact keeps the filtered hierarchy and selected properties until the si
   await expect(properties).toHaveJSProperty("scrollTop", propertiesTop)
 
   const held = await holdRoute(page, /\/ios-simulator\/(?:frame|snapshot)\?/)
+
   try {
     const device = panel.getByRole("button", { name: /^Simulator device/ })
     await device.click()
@@ -619,6 +941,7 @@ test("keyboard navigation survives a folded AX label disappearing and a whitespa
   await expect(review).toBeVisible()
   await expect(child).toHaveCount(0)
   const image = await panel.getByRole("img", { name: "Simulator screenshot" }).boundingBox()
+
   if (!image) throw new Error("Missing simulator screenshot")
   // The label is smaller than its control. Select it on the image to reveal its original tree row.
   await page.mouse.click(image.x + (15 * image.width) / 100, image.y + (19 * image.height) / 200)
@@ -649,14 +972,17 @@ for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme })
     const { panel, hierarchy, tree, filter, editor } = await openHierarchy(page)
     const colors = await composerColors(editor)
+
     const field = hierarchy
       .locator('[data-slot="input-wrapper"]')
       .filter({ has: page.getByRole("textbox", { name: "Filter by name, identifier or source file" }) })
+
     async function checkGutters(view: "desktop" | "drawer") {
       await expect(tree.getByRole("treeitem", { name: "Demo", exact: true })).toBeVisible()
       await expect(field).toBeInViewport()
       const side = await hierarchy.boundingBox()
       const box = await field.boundingBox()
+
       if (!side || !box) throw new Error("Missing visible hierarchy search field")
       expect(box.x - side.x).toBeGreaterThanOrEqual(10)
       expect(side.x + side.width - box.x - box.width).toBeGreaterThanOrEqual(10)
@@ -666,6 +992,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(await filter.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
       await hierarchy.screenshot({ path: info.outputPath(view + "-" + theme + ".png") })
     }
+
     await expect(page.locator("html")).toHaveAttribute("data-color-scheme", theme)
     await expect(panel.getByRole("region", { name: "Properties", exact: true })).toBeVisible()
     await checkGutters("desktop")
@@ -685,6 +1012,7 @@ for (const view of ["desktop", "drawer"] as const) {
   test(`scrolled hierarchy rows stay outside the focused filter in the ${view}`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1280, height: 850 })
     const { panel, hierarchy, tree, filter } = await openHierarchy(page, view === "desktop" ? 260 : 60)
+
     if (view === "drawer") {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.getByRole("tab", { name: "More...", exact: true }).click()
@@ -694,6 +1022,7 @@ for (const view of ["desktop", "drawer"] as const) {
         .click()
       await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
     }
+
     const row = tree.getByRole("treeitem").first()
     await expect(row).toBeVisible()
     await filter.focus()
@@ -704,19 +1033,25 @@ for (const view of ["desktop", "drawer"] as const) {
     await expect.poll(async () => start.y - (await row.boundingBox())!.y).toBeGreaterThan(100)
     await expect(filter).toBeFocused()
     await hierarchy.screenshot({ path: info.outputPath("scrolled-filter.png") })
+
     const hits = await filter.evaluate((input) => {
       const box = input.getBoundingClientRect()
       const pane = input.closest('[role="region"], section, aside')!.getBoundingClientRect()
       const rows = new Set<string>()
+
       for (let y = Math.ceil(box.top); y < box.bottom; y++) {
         for (let x = Math.ceil(pane.left); x < pane.right; x++) {
           const hit = document.elementFromPoint(x, y)?.closest('[role="treeitem"]')
+
           if (hit) rows.add(hit.textContent ?? "")
         }
       }
+
       return [...rows]
     })
+
     expect(hits).toEqual([])
+
     if (view === "desktop") {
       await row.focus()
       await page.keyboard.press("End")
@@ -785,6 +1120,7 @@ test("selecting Photos keeps review explicit and its SDK actions readable in a n
   await photo.click()
   await expect(properties.getByRole("heading", { name: "Photos", exact: true })).toBeVisible()
   await expect(photo).toHaveAttribute("aria-pressed", "true")
+
   // Compare the edge with its adjacent fill on the fixture's uniform background.
   async function edgeContrast() {
     const screenshot = await photo.screenshot()
@@ -1240,8 +1576,10 @@ test("3D hierarchy picks overlapping runtime instances and sends only the review
   await expect(back).toHaveAttribute("data-selected", "true")
   await expect(properties.getByRole("heading", { name: "Balance", exact: true })).toBeVisible()
   await expect.poll(() => lookups.at(-1)?.get("nativeInstanceId")).toBe(backId)
+
   const section = (name: string) =>
     properties.getByRole("heading", { name, exact: true }).locator("xpath=ancestor::section[1]")
+
   await expect(section("Screen frame")).toContainText("UIKit runtime · screen points")
   const measurements = section("Screen frame").locator("dd")
   await expect(measurements).toContainText(["30 pt", "102 pt", "100 pt", "52 pt"])

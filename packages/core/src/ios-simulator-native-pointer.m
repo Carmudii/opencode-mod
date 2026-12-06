@@ -201,7 +201,8 @@ static double now(void) {
 
 - (NSString *)apply:(NSDictionary *)op {
     NSString *phase = op[@"phase"], *gesture = op[@"gesture"];
-    BOOL down = [phase isEqual:@"down"], move = [phase isEqual:@"move"], up = [phase isEqual:@"up"];
+    BOOL scrollBegin = [phase isEqual:@"scrollBegin"];
+    BOOL down = scrollBegin || [phase isEqual:@"down"], move = [phase isEqual:@"move"], up = [phase isEqual:@"up"];
     NSInteger sequence = [op[@"sequence"] integerValue];
     if (self.gesture && now() >= self.expires && ![self releaseContact]) return nil;
     if ([phase isEqual:@"prepareKey"] || [phase isEqual:@"key"])
@@ -223,6 +224,20 @@ static double now(void) {
     }
     CGPoint point;
     if (![self positionFor:op result:&point]) return [self releaseContact] ? @"rejected" : nil;
+    CGPoint onset[3];
+    if (scrollBegin) {
+        NSInteger x = [op[@"x"] integerValue], y = [op[@"y"] integerValue];
+        NSInteger dx = [op[@"scrollX"] integerValue] - x, dy = [op[@"scrollY"] integerValue] - y;
+        if (!op[@"scrollX"] || !op[@"scrollY"] || !((labs(dx) == 17 && dy == 0) || (dx == 0 && labs(dy) == 17)))
+            return @"rejected";
+        const NSInteger distances[] = {6, 12, 17};
+        NSMutableDictionary *step = [op mutableCopy];
+        for (int i = 0; i < 3; ++i) {
+            step[@"x"] = @(x + distances[i] * (dx / 17));
+            step[@"y"] = @(y + distances[i] * (dy / 17));
+            if (![self positionFor:step result:&onset[i]]) return @"rejected";
+        }
+    }
     if (down) {
         self.gesture = gesture;
         self.geometry = op[@"geometry"];
@@ -236,6 +251,17 @@ static double now(void) {
         if (![self send:down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseDragged]) return nil;
         self.lastEvent = now();
         self.moved = move;
+    }
+    // Finish the scroll onset before servicing cancellation or EOF. Releasing a bare
+    // down while the drag is below UIKit's threshold can activate the control beneath it.
+    if (scrollBegin) {
+        for (int i = 0; i < 3; ++i) {
+            [NSThread sleepForTimeInterval:1.0 / 30];
+            self.position = onset[i];
+            if (![self send:NSEventTypeLeftMouseDragged]) return nil;
+            self.lastEvent = now();
+        }
+        self.moved = YES;
     }
     self.expires = fmin(self.deadline, now() + 2);
     return @"accepted";

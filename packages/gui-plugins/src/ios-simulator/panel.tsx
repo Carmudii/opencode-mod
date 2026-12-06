@@ -24,7 +24,9 @@ import {
 import ViewDebugger from "./view-debugger"
 import debuggerCss from "./view-debugger.css?inline"
 import InspectorCanvas, { InspectorOverlay, type CommentAnchor } from "./inspector-canvas"
-import { inspectTap, keyboardSwipe } from "./inspect-action"
+import { guardKeyboardSwipe, inspectTap, keyboardSwipe } from "./inspect-action"
+import { inspectScrollInput } from "./inspect-scroll-input"
+import { createScrollLaneEvidence } from "./scroll-lane"
 import { InspectorDetails } from "./inspector-details"
 import type Simulator from "./index"
 import { SimulatorLoading } from "./loading"
@@ -299,6 +301,18 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const refreshLive = () => watching() && !frozen() && !!deviceId()
 
   const [observed, setObserved] = createSignal<() => Picture | undefined>()
+  const [pixels, setPixels] = createSignal<() => HTMLImageElement | undefined>()
+  const [scrollLane, setScrollLane] = createSignal<ReturnType<typeof createScrollLaneEvidence>>()
+
+  const laneStamp = createMemo(() => {
+    const sample = scrollLane()
+
+    if (!sample || awaitingScroll() === undefined) return
+    const picture = observed()?.()
+    const image = pixels()?.()
+
+    if (picture && image?.currentSrc === picture.image) return sample(image)
+  })
 
   const live = liveHierarchy(
     () => {
@@ -323,6 +337,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       if (seed?.capture.udid === key.udid && seed.sessionID === key.sessionID && seed.scene === key.scene) return seed
     },
     () => observed()?.(),
+    () => (awaitingScroll() !== undefined && scrollLane() ? laneStamp : undefined),
   )
 
   createKeyed(
@@ -500,8 +515,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       },
     }
   })
-
-  const [pixels, setPixels] = createSignal<() => HTMLImageElement | undefined>()
 
   type Projection = { rect?: Pick<Component, "x" | "y" | "width" | "height"> }
 
@@ -1564,8 +1577,30 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   let keyboardSurface: HTMLDivElement | undefined
   let pointer: { x: number; y: number } | undefined
-  let scrollSession: { controller: AbortController; width: number; height: number } | undefined
-  let lastStep = -Infinity
+
+  let scrollSession:
+    | {
+        controller: AbortController
+        width: number
+        height: number
+        capture: SceneCapture
+        origin: { x: number; y: number }
+      }
+    | undefined
+
+  let scrollInput: ReturnType<typeof inspectScrollInput> | undefined
+  const scrollTargets = ".sim-center,.sim-stage,.sim-screen,.sim-inspection-overlay,.sim-hit"
+
+  function matchesScrollSurface(viewport: { width: number; height: number }) {
+    const image = keyboardSurface?.querySelector<HTMLImageElement>(".sim-screen > img")
+
+    return (
+      !!image?.complete &&
+      image.naturalWidth > 0 &&
+      Math.abs(image.naturalWidth * viewport.height - image.naturalHeight * viewport.width) <=
+        Math.max(viewport.width, viewport.height)
+    )
+  }
 
   const keyboardScope = createMemo(() =>
     inspect() &&
@@ -1589,8 +1624,24 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       : undefined,
   )
 
-  createKeyed(keyboardScope, () =>
+  createKeyed(keyboardScope, (scope) => {
+    const controller = new AbortController()
+
+    const input = inspectScrollInput(scope.api, scope.udid, controller.signal, matchesScrollSurface, (size, swipe) => {
+      if (scope.watch && !packet())
+        setScrollLane(() =>
+          createScrollLaneEvidence(swipe.fromX / size.width, swipe.fromY / size.height, swipe.fromX !== swipe.toX),
+        )
+    })
+
+    scrollInput = input
+    input.warm()
+    window.addEventListener("keyup", (event) => input.release(event.key), { capture: true, signal: controller.signal })
+    window.addEventListener("blur", input.cancel, { signal: controller.signal })
+    window.addEventListener("pagehide", input.cancel, { signal: controller.signal })
     onCleanup(() => {
+      controller.abort()
+      scrollInput = undefined
       scrollSession?.controller.abort()
       scrollSession = undefined
       setSwiping(false)
@@ -1598,8 +1649,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       setAwaitingScroll(undefined)
       setScrollPending(false)
       setScrollPicture(undefined)
-    }),
-  )
+      setScrollLane(undefined)
+    })
+  })
 
   function trackPointer(event: PointerEvent) {
     const screen = event.target instanceof Element && event.target.closest(".sim-screen")
@@ -1626,7 +1678,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       event.metaKey ||
       event.shiftKey ||
       !(event.target instanceof HTMLElement) ||
-      !event.target.matches(".sim-center,.sim-stage,.sim-screen,.sim-inspection-overlay,.sim-hit")
+      !event.target.matches(scrollTargets)
     )
       return
 
@@ -1634,7 +1686,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     event.preventDefault()
     event.stopPropagation()
 
-    if (sendingAction() || swiping() || (event.repeat && performance.now() - lastStep < 400)) return
+    if (sendingAction() || !scrollInput || (event.repeat && swiping())) return
     // Once this viewport is calibrated, subsequent steps use its dimensions while AX catches up.
     const source = sdkCapture() ?? (scope.watch ? liveScreen() : current())
 
@@ -1647,30 +1699,29 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     )
       return
 
-    const viewport =
-      scrollSession ??
-      (source && { controller: new AbortController(), width: source.shot.width, height: source.shot.height })
-
-    if (!viewport) return
-    const screen = keyboardSurface?.querySelector<HTMLImageElement>(".sim-screen > img")
-
-    if (
-      !screen?.complete ||
-      !screen.naturalWidth ||
-      Math.abs(screen.naturalWidth * viewport.height - screen.naturalHeight * viewport.width) >
-        Math.max(viewport.width, viewport.height)
-    )
-      return
     const point = pointer ?? { x: 0.5, y: 0.5 }
-    const action = keyboardSwipe(event.key, point.x, point.y, viewport.width, viewport.height)
+
+    const capture = source ?? scrollSession?.capture
+
+    if (!capture) return
+    const { width, height } = capture.shot
+    const viewport = scrollSession ?? { controller: new AbortController(), width, height, capture, origin: point }
+
+    if (viewport.width !== width || viewport.height !== height || !matchesScrollSurface(viewport)) return
+    const requested = keyboardSwipe(event.key, point.x, point.y, width, height)
+    // During a pending AX read, moving the pointer may select another previously measured scrollport.
+    const retargeted = !source && (viewport.origin.x !== point.x || viewport.origin.y !== point.y)
+    const action = requested && guardKeyboardSwipe(capture, requested, retargeted)
 
     if (!action) return
     keyboardSurface?.focus({ preventScroll: true })
+    const drained = scrollInput.press(event.key, viewport, action, event.repeat)
+
+    if (!drained || swiping()) return
     scrollSession = viewport
     scrollPacket = packet()
     requestInspection(undefined)
     const signal = viewport.controller.signal
-    lastStep = performance.now()
     resume.scrolledDevice = scope.udid
     resume.received = undefined
     batch(() => {
@@ -1680,7 +1731,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     })
 
     try {
-      await scope.api.action({ udid: scope.udid, action }, { signal })
+      await drained
     } catch (error) {
       if (!signal.aborted) ctx.toast.show({ title: String(error), variant: "error" })
     } finally {
@@ -1803,6 +1854,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
         return (
           live.settledUpdate() === expected &&
+          (!scrollLane() || (!!laneStamp() && live.settledLane() === laneStamp())) &&
           head?.update === expected &&
           !!shown &&
           (shown.image === head.image || (shown.capturedAt ?? -Infinity) > head.capturedAt)
@@ -1824,6 +1876,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     setAwaitingScroll(undefined)
     setScrollPending(false)
     setScrollPicture(undefined)
+    setScrollLane(undefined)
   }
 
   function InspectActions(actionProps: { children: JSX.Element }) {
@@ -2448,6 +2501,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           ref={keyboardSurface}
           tabindex={-1}
           onKeyDown={(event) => void scrollWithKey(event)}
+          onFocusIn={() => scrollInput?.warm()}
+          onFocusOut={(event) => {
+            const target = event.relatedTarget
+
+            if (!(target instanceof Element && keyboardSurface?.contains(target) && target.matches(scrollTargets)))
+              scrollInput?.cancel()
+          }}
+          onPointerEnter={() => scrollInput?.warm()}
           onPointerMove={trackPointer}
           onPointerLeave={() => {
             pointer = undefined
@@ -2602,7 +2663,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                               drawing={drawing()}
                               onTools={(tools) => setLiveTools(() => tools)}
                               onDeselect={() => live.select(undefined)}
-                              onSelect={pickLive}
+                              onSelect={(index) => {
+                                // A new AX read can replace the clicked button while the user reaches for an arrow.
+                                if (document.activeElement?.matches(".sim-hit:not(:focus-visible)"))
+                                  keyboardSurface?.focus({ preventScroll: true })
+                                pickLive(index)
+                              }}
                               onHover={setHover}
                               onComment={(index, point) => {
                                 pickLive(index)

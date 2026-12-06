@@ -10,9 +10,11 @@ export const Input = Schema.Struct({
   gesture: id,
   geometry: Schema.optionalKey(id),
   sequence: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 })),
-  phase: Schema.Literals(["down", "move", "up", "cancel", "keepalive"]),
+  phase: Schema.Literals(["down", "scrollBegin", "move", "up", "cancel", "keepalive"]),
   x: point,
   y: point,
+  scrollX: Schema.optionalKey(point),
+  scrollY: Schema.optionalKey(point),
   width: size,
   height: size,
 })

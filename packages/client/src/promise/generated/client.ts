@@ -1938,6 +1938,8 @@ export function make(options: ClientOptions) {
                 phase: input["phase"],
                 x: input["x"],
                 y: input["y"],
+                scrollX: input["scrollX"],
+                scrollY: input["scrollY"],
                 width: input["width"],
                 height: input["height"],
               },

@@ -12,7 +12,7 @@ type VideoQuery = Parameters<Api["liveFrame"]>[0]
 
 const videoBackoff = new WeakMap<Api, number>()
 
-function missingVideoRoute(cause: unknown) {
+export function missingSimulatorRoute(cause: unknown) {
   return (
     cause instanceof ClientError &&
     ((cause.reason === "UnexpectedStatus" &&
@@ -131,7 +131,7 @@ export function nativeVideo(api: Api, query: VideoQuery, scope: AbortSignal) {
         return item
       } catch (cause) {
         if (!scope.aborted && !request.aborted && (!signal.aborted || signal.reason?.name !== "AbortError"))
-          videoBackoff.set(api, missingVideoRoute(cause) ? Infinity : performance.now() + 30_000)
+          videoBackoff.set(api, missingSimulatorRoute(cause) ? Infinity : performance.now() + 30_000)
         throw cause
       }
     },
@@ -569,7 +569,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
           if (request.signal.aborted) return
           cursor = undefined
 
-          monitorAfter = missingVideoRoute(cause)
+          monitorAfter = missingSimulatorRoute(cause)
             ? Infinity
             : performance.now() + Math.min(30_000, 1000 * 2 ** Math.min(5, monitorFailures++))
         } finally {

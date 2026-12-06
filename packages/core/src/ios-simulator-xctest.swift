@@ -94,7 +94,8 @@ private func quickView(_ root: XCUIElementSnapshot, bundleIdentifier: String) ->
         if !node.identifier.isEmpty || !node.label.isEmpty || !node.title.isEmpty { return true }
         switch node.elementType {
         case .button, .checkBox, .radioButton, .link, .textField, .secureTextField, .textView,
-             .searchField, .slider, .switch, .stepper, .pickerWheel, .key, .menuItem, .toggle:
+             .searchField, .slider, .switch, .stepper, .pickerWheel, .key, .menuItem, .toggle,
+             .scrollView, .table, .collectionView:
             return true
         default: return false
         }

@@ -3229,6 +3229,7 @@ export type ExperimentalIosSimulatorFrameOutput = {
   readonly logicalHeight?: number
   readonly pointer?: boolean
   readonly pointerGeometry?: string
+  readonly scrollBegin?: true
   readonly capturedAt: string
   readonly reference?: { readonly pixelWidth: number; readonly pixelHeight: number; readonly capturedAt: string }
 }
@@ -3274,9 +3275,11 @@ export type ExperimentalIosSimulatorPointerInput = {
   readonly gesture: string
   readonly geometry?: string
   readonly sequence: number
-  readonly phase: "down" | "move" | "up" | "cancel" | "keepalive"
+  readonly phase: "down" | "scrollBegin" | "move" | "up" | "cancel" | "keepalive"
   readonly x: number
   readonly y: number
+  readonly scrollX?: number
+  readonly scrollY?: number
   readonly width: number
   readonly height: number
 }

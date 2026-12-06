@@ -14864,6 +14864,10 @@
                     "pointerGeometry": {
                       "type": "string"
                     },
+                    "scrollBegin": {
+                      "type": "boolean",
+                      "enum": [true]
+                    },
                     "capturedAt": {
                       "type": "string"
                     },
@@ -15226,7 +15230,7 @@
                   },
                   "phase": {
                     "type": "string",
-                    "enum": ["down", "move", "up", "cancel", "keepalive"]
+                    "enum": ["down", "scrollBegin", "move", "up", "cancel", "keepalive"]
                   },
                   "x": {
                     "type": "integer",
@@ -15234,6 +15238,16 @@
                     "maximum": 16383
                   },
                   "y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16383
+                  },
+                  "scrollX": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16383
+                  },
+                  "scrollY": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 16383

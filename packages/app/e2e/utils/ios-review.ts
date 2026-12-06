@@ -22,11 +22,13 @@ export async function expectSimulatorFieldColors(field: Locator, colors: Awaited
         // SDK TextInput paints the field's surface on its wrapper.
         const wrapper = el.closest('[data-component="text-input-v2"]')
         const background = getComputedStyle(el).backgroundColor
+
         return wrapper && background === "rgba(0, 0, 0, 0)" ? getComputedStyle(wrapper).backgroundColor : background
       }),
     )
     .toBe(colors.background)
   await expect(field).toHaveCSS("color", colors.text)
+
   if (await field.getAttribute("placeholder")) {
     expect(await field.evaluate((el) => getComputedStyle(el, "::placeholder").color)).toBe(colors.placeholder)
   }
@@ -176,6 +178,7 @@ export async function openInspectActionTarget(page: Page) {
   await openSession(page, { name: "ActionFixture", seed: { panes: { [sessionID]: { review: true } } } })
   const image = await mockReviewPhones(page)
   const actions: (typeof IosSimulator.Action.Type)[] = []
+
   const target = {
     path: [0, 0],
     role: "Button",
@@ -186,6 +189,7 @@ export async function openInspectActionTarget(page: Page) {
     width: 48,
     height: 64,
   }
+
   await page.route("**/ios-simulator/snapshot?*", (route) =>
     route.fulfill({
       json: {
@@ -223,6 +227,7 @@ export async function openInspectActionTarget(page: Page) {
     const packet = Schema.decodeUnknownSync(IosSimulator.ActionInput)(route.request().postDataJSON())
     expect(packet.udid).toBe("a")
     actions.push(packet.action)
+
     return route.fulfill({ json: { ok: true } })
   })
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()
@@ -231,6 +236,7 @@ export async function openInspectActionTarget(page: Page) {
   const properties = panel.getByRole("region", { name: "Properties", exact: true })
   await tree.getByRole("treeitem", { name: /Reserve/ }).click()
   await expect(properties.getByRole("heading", { name: "Reserve", exact: true })).toBeVisible()
+
   return { actions, target, tree, panel, properties }
 }
 
@@ -327,6 +333,7 @@ export async function mockTimetableCapture(page: Page, scrolled = false) {
           brush.rect(viewport.x, viewport.y, viewport.width, viewport.height)
           brush.clip()
         }
+
         brush.fillStyle = color
         brush.fillRect(box.x, box.y, box.width, box.height)
       }
@@ -346,6 +353,7 @@ export async function mockTimetableCapture(page: Page, scrolled = false) {
         brush.fillStyle = colors.ink
         brush.fillRect(tab.x, tab.y, tab.width, tab.height)
       }
+
       return canvas.toDataURL()
     },
     { colors, elements, scrolled },
@@ -708,6 +716,7 @@ export async function openInteractScreen(
   const validation = Promise.withResolvers<void>()
   const pointers: IosSimulatorPointer.Input[] = []
   const actions: (typeof IosSimulator.Action.Type)[] = []
+  let interactReady = false
   let calibrations = 0
   let anchor = ""
   await page.route("**/ios-simulator/devices", (r) => r.fulfill({ json: { devices: [{ udid, name: "Test Phone" }] } }))
@@ -721,7 +730,10 @@ export async function openInteractScreen(
         json: { image: boarding, pixelWidth: 472, pixelHeight: 1022, capturedAt: new Date().toISOString() },
       })
 
-    if (++calibrations > 1) {
+    if ((await page.getByRole("button", { name: "Interact", exact: true }).getAttribute("aria-pressed")) === "true")
+      calibrations++
+
+    if (interactReady && (pointers.length > 0 || options.pointer === false)) {
       validation.resolve()
       await options.confirm
     }
@@ -793,6 +805,7 @@ export async function openInteractScreen(
   const screen = panel.getByRole("region", { name: "Control simulator screen" })
   const image = panel.getByRole("img", { name: "Simulator screenshot" })
   await expect(screen).toHaveAttribute("aria-disabled", "false")
+  interactReady = true
   const rect = await screen.boundingBox()
 
   if (!rect) throw new Error("Missing simulator control surface")

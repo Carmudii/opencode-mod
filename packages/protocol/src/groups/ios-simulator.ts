@@ -112,6 +112,7 @@ export const IosSimulatorEndpoints = [
       logicalHeight: Schema.optionalKey(Schema.Number),
       pointer: Schema.optionalKey(Schema.Boolean),
       pointerGeometry: Schema.optionalKey(Schema.String),
+      scrollBegin: Schema.optionalKey(Schema.Literal(true)),
       capturedAt: Schema.String,
       reference: Schema.optionalKey(frameReference),
     }),

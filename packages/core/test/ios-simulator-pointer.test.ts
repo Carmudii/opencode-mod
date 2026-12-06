@@ -34,6 +34,27 @@ test("a contact requires a measured explicit device and in-bounds logical points
   await expect(nativeHardwareKey(udid, "Delete", AbortSignal.abort())).rejects.toHaveProperty("name", "AbortError")
 })
 
+test("scroll onset requires one calibrated axis and exactly 17 points before opening a contact", async () => {
+  const decode = Schema.decodeUnknownSync(IosSimulatorPointer.Input)
+  const geometry = recordPointerGeometry(udid, "UI Orientation: Portrait", 393, 852)!
+  const onset = { ...input, geometry, phase: "scrollBegin" as const, scrollX: 37, scrollY: 40 }
+  try {
+    expect(decode(onset)).toEqual(onset)
+    for (const invalid of [
+      { ...onset, scrollY: 41 },
+      { ...onset, scrollX: 36 },
+      { ...input, geometry, phase: onset.phase },
+      { ...onset, x: 389, scrollX: 406 },
+      { ...onset, sequence: 1 },
+      { ...onset, geometry: crypto.randomUUID() },
+    ]) {
+      expect(await nativePointer(invalid, new AbortController().signal)).toEqual({ status: "rejected" })
+    }
+  } finally {
+    forgetPointerGeometry(udid)
+  }
+})
+
 test("calibration survives same-device measurements and expires on an ambiguous or same-size rotated screen", () => {
   const token = recordPointerGeometry(udid, "UI Orientation: Landscape Left", 852, 393)!
   expect(recordPointerGeometry(udid, "UI Orientation: Landscape Left", 852, 393)).toBe(token)

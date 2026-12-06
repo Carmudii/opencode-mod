@@ -178,11 +178,15 @@ class PointerProcess {
       const cancel = { phase: "cancel", gesture: op.gesture }
       const geometry = pointerGeometry(this.udid, op.geometry, op.width, op.height)
       if (signal.aborted || (op.phase !== "cancel" && !geometry)) {
-        if (op.phase !== "down") await this.exchange(cancel)
+        if (op.phase !== "down" && op.phase !== "scrollBegin") await this.exchange(cancel)
         signal.throwIfAborted()
         return { status: "rejected" }
       }
-      const reply = await this.exchange({ ...op, orientation: geometry?.orientation })
+      // The onset acknowledges four ordered HID writes, each with its own 1s native deadline.
+      const reply = await this.exchange(
+        { ...op, orientation: geometry?.orientation },
+        op.phase === "scrollBegin" ? 5000 : undefined,
+      )
       if (signal.aborted) {
         // An aborted write may have reached UIKit. Release this gesture before the next queued write.
         if (op.phase !== "up" && op.phase !== "cancel" && reply.status === "accepted") await this.exchange(cancel)
@@ -257,11 +261,22 @@ export async function nativePointer(
   const op = Schema.decodeUnknownSync(IosSimulatorPointer.Input)(input)
   const udid = op.udid.toUpperCase()
   if (op.x >= op.width || op.y >= op.height) return { status: "rejected" }
-  if (op.phase === "down" && (op.sequence !== 0 || !pointerGeometry(udid, op.geometry, op.width, op.height))) {
+  const begin = op.phase === "down" || op.phase === "scrollBegin"
+  if (op.phase === "scrollBegin") {
+    const { scrollX, scrollY } = op
+    if (scrollX === undefined || scrollY === undefined || scrollX >= op.width || scrollY >= op.height)
+      return { status: "rejected" }
+    if (
+      !(scrollX === op.x && Math.abs(scrollY - op.y) === 17) &&
+      !(scrollY === op.y && Math.abs(scrollX - op.x) === 17)
+    )
+      return { status: "rejected" }
+  }
+  if (begin && (op.sequence !== 0 || !pointerGeometry(udid, op.geometry, op.width, op.height))) {
     return { status: "rejected" }
   }
-  const worker = await connection(udid, signal, op.phase === "down")
-  if (!worker) return { status: op.phase === "down" ? "unavailable" : "rejected" }
+  const worker = await connection(udid, signal, begin)
+  if (!worker) return { status: begin ? "unavailable" : "rejected" }
   return worker.call(op, signal)
 }
 
