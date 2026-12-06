@@ -6,6 +6,138 @@ import { capture } from "./api"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 
+type VideoUpdate = Awaited<ReturnType<Api["liveFrame"]>>
+
+type VideoQuery = Parameters<Api["liveFrame"]>[0]
+
+const videoBackoff = new WeakMap<Api, number>()
+
+function missingVideoRoute(cause: unknown) {
+  return (
+    cause instanceof ClientError &&
+    ((cause.reason === "UnexpectedStatus" &&
+      Predicate.hasProperty(cause.cause, "status") &&
+      (cause.cause.status === 404 || cause.cause.status === 405)) ||
+      (cause.reason === "UnsupportedContentType" && cause.message.includes("text/html")))
+  )
+}
+
+// One frame can be decoding while the reader keeps only the newest pending JPEG.
+// Missing routes and broken streams fall through to the existing cursor reader.
+export function nativeVideo(api: Api, query: VideoQuery, scope: AbortSignal) {
+  if (performance.now() < (videoBackoff.get(api) ?? 0)) return
+  const controller = new AbortController()
+  const signal = AbortSignal.any([scope, controller.signal])
+  let latest: { update: VideoUpdate; received: number } | undefined
+  let waiting: (() => void) | undefined
+  let ended = false
+  let failure: unknown
+  let deadline = -Infinity
+  let connected = false
+  let silence = performance.now() + 15_000
+  let watchdog = setTimeout(checkSilence, 15_000)
+
+  function checkSilence() {
+    const remaining = silence - performance.now()
+
+    if (remaining > 0) watchdog = setTimeout(checkSilence, remaining)
+    else controller.abort(new Error("Simulator video stream stopped responding"))
+  }
+
+  function close() {
+    clearTimeout(watchdog)
+    controller.abort()
+    waiting?.()
+  }
+
+  const wake = () => {
+    clearTimeout(watchdog)
+    waiting?.()
+  }
+
+  signal.addEventListener("abort", wake, { once: true })
+  void (async () => {
+    try {
+      for await (const update of api.liveFrames(query, { signal })) {
+        if (signal.aborted) break
+
+        if (update.kind !== "frame" && update.kind !== "idle") throw new Error("Invalid simulator video response")
+        const received = performance.now()
+        silence = received + 9000
+
+        if (!connected) {
+          connected = true
+          clearTimeout(watchdog)
+          watchdog = setTimeout(checkSilence, 9000)
+        }
+
+        if (update.kind === "frame" || latest?.update.kind !== "frame") latest = { update, received }
+        waiting?.()
+      }
+    } catch (cause) {
+      failure = cause
+    } finally {
+      clearTimeout(watchdog)
+      signal.removeEventListener("abort", wake)
+      ended = true
+      waiting?.()
+    }
+  })()
+
+  return {
+    close,
+    async take(request: AbortSignal, previousImage?: string) {
+      try {
+        if (!latest && !ended && !signal.aborted && !request.aborted) {
+          const next = Promise.withResolvers<void>()
+          waiting = next.resolve
+          request.addEventListener("abort", waiting, { once: true })
+          await next.promise
+          request.removeEventListener("abort", waiting)
+          waiting = undefined
+        }
+
+        request.throwIfAborted()
+        signal.throwIfAborted()
+        const item = latest
+        latest = undefined
+
+        if (!item) throw failure ?? new Error("Simulator video stream ended")
+        const frame = item.update
+
+        if (frame.kind === "frame") {
+          if (frame.image !== previousImage) {
+            if (!frame.image.startsWith("data:image/jpeg;base64,")) throw new Error("Invalid simulator video image")
+            const image = new Image()
+            image.src = frame.image
+            await image.decode()
+
+            if (image.naturalWidth !== frame.pixelWidth || image.naturalHeight !== frame.pixelHeight)
+              throw new Error("Invalid simulator video dimensions")
+          }
+
+          const now = performance.now()
+          // Carry the deadline across late ticks without building up a catch-up burst.
+
+          if (deadline < now - 1000 / 90) deadline = now
+          const remaining = deadline - now
+          deadline += 1000 / 90
+
+          if (remaining >= 1) await new Promise((resolve) => setTimeout(resolve, remaining))
+          request.throwIfAborted()
+          signal.throwIfAborted()
+        }
+
+        return item
+      } catch (cause) {
+        if (!scope.aborted && !request.aborted && (!signal.aborted || signal.reason?.name !== "AbortError"))
+          videoBackoff.set(api, missingVideoRoute(cause) ? Infinity : performance.now() + 30_000)
+        throw cause
+      }
+    },
+  }
+}
+
 export type FrameProps = { api: Api; udid: string; revision: number; interactive?: boolean }
 
 export type Picture = {
@@ -157,6 +289,8 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
       let monitorFailures = 0
       let cursor: string | undefined
       let waiting: AbortController | undefined
+      let feed: ReturnType<typeof nativeVideo>
+      let receivedAt: number | undefined
       let calibratedOnly = false
       let displayedThisActivation = false
       let lastAttempt = -Infinity
@@ -255,6 +389,8 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
       }
 
       const showStill = (picture: Picture) => {
+        feed?.close()
+        feed = undefined
         forgetReference()
         previousSample = undefined
         sample = undefined
@@ -358,6 +494,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
         previousSample = undefined
         sample = undefined
         referenceFloor = -Infinity
+        feed?.close()
         controller.abort()
         waiting?.abort()
         clearTimeout(timer)
@@ -375,11 +512,36 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
         waiting = request
 
         try {
-          const result = await key.api.liveFrame(
-            { udid: key.udid, after: cursor, ...(key.interactive ? { responsive: true } : { visualOnly: true }) },
-            { signal: request.signal },
-          )
+          const query = {
+            udid: key.udid,
+            after: cursor,
+            ...(key.interactive ? { responsive: true } : { visualOnly: true }),
+          }
 
+          let result: VideoUpdate | undefined
+          receivedAt = undefined
+
+          const active = (feed ??= nativeVideo(key.api, query, signal))
+
+          if (active) {
+            try {
+              const item = await active.take(request.signal, photo()?.image)
+              result = item.update
+              receivedAt = item.received
+
+              if (active !== feed) return
+            } catch (cause) {
+              if (signal.aborted || request.signal.aborted) throw cause
+
+              if (active !== feed) return
+              active.close()
+              feed = undefined
+              result = undefined
+              receivedAt = undefined
+            }
+          }
+
+          result ??= await key.api.liveFrame(query, { signal: request.signal })
           signal.throwIfAborted()
           request.signal.throwIfAborted()
           // Older hosts can answer unknown API paths with their HTML shell.
@@ -407,14 +569,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
           if (request.signal.aborted) return
           cursor = undefined
 
-          const unsupported =
-            cause instanceof ClientError &&
-            ((cause.reason === "UnexpectedStatus" &&
-              Predicate.hasProperty(cause.cause, "status") &&
-              cause.cause.status === 404) ||
-              (cause.reason === "UnsupportedContentType" && cause.message.includes("text/html")))
-
-          monitorAfter = unsupported
+          monitorAfter = missingVideoRoute(cause)
             ? Infinity
             : performance.now() + Math.min(30_000, 1000 * 2 ** Math.min(5, monitorFailures++))
         } finally {
@@ -438,6 +593,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
 
               return
             }
+
             const frame = update ?? (await key.api.frame({ udid: key.udid, mode }, { signal }))
             signal.throwIfAborted()
 
@@ -566,7 +722,9 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
 
             if (performance.now() >= holdUntil) {
               const received =
-                sample && sample.picture.capturedAt === picture.capturedAt ? sample.received : performance.now()
+                sample && sample.picture.capturedAt === picture.capturedAt
+                  ? sample.received
+                  : (receivedAt ?? performance.now())
 
               if (sample?.picture.image !== picture.image) previousSample = sample
               sample = { picture, received, geometry: basis?.pointerGeometry }
@@ -618,6 +776,10 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
           if (!signal.aborted) {
             if (failures) schedule(Math.min(6000, 400 * 2 ** Math.min(4, failures - 1)))
             else if (pending) schedule(0)
+            else if (feed && cursor && !calibratedOnly && performance.now() >= holdUntil)
+              queueMicrotask(() => {
+                if (!signal.aborted && !running) void next()
+              })
             else if (monitorAfter === 0 && cursor && !calibratedOnly)
               schedule(Math.max(0, started + motionPeriod - performance.now(), holdUntil - performance.now()))
             else if (again || !legacy) {

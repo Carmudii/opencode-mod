@@ -1,6 +1,8 @@
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { ServiceUnavailableError } from "../../../protocol/src/errors"
+import { mockKeyboardScroll } from "../utils/ios-keyboard-scroll"
+import { holdVideoDecode, installNativeVideo, videoColors } from "../utils/ios-live-video"
 import { mockIosReview, openInteractScreen } from "../utils/ios-review"
 import { openSession } from "../utils/workspace"
 
@@ -341,3 +343,179 @@ test("an unavailable native touch checks the legacy target while live frames kee
     phone.close()
   }
 })
+
+test("Interact displays native video bursts on one connection and cancels it when hidden", async ({ page }) => {
+  await installNativeVideo(page)
+  let cursorReads = 0
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.endsWith("/ios-simulator/live-frame")) cursorReads++
+  })
+  const sim = await openInteractScreen(page)
+  try {
+    const source = await page.evaluateHandle(() => window.__nativeVideo)
+    const colors = await videoColors(page)
+    await expect
+      .poll(() =>
+        source.evaluate((s) => s.connections.filter((url) => new URL(url).searchParams.has("responsive")).length),
+      )
+      .toBe(1)
+    const img = sim.image
+    await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+    await source.evaluate((s, red) => s.send(red), colors[0])
+    await expect(img).toHaveAttribute("src", colors[0])
+    const before = cursorReads
+    const decoder = await holdVideoDecode(page, colors)
+    try {
+      await source.evaluate((s, green) => s.send(green), colors[1])
+      await expect.poll(() => decoder.evaluate((d) => d.entered.length)).toBe(1)
+      await source.evaluate((s, images) => {
+        for (let i = 0; i < 32; i++) s.send(images[i % 2 ? 2 : 0])
+        s.idle()
+      }, colors)
+      await expect.poll(() => source.evaluate((s) => s.drained())).toBe(true)
+      await expect(img).toHaveAttribute("src", colors[0])
+    } finally {
+      await decoder.evaluate((d) => d.release())
+    }
+    await expect(img).toHaveAttribute("src", colors[2])
+    expect(await decoder.evaluate((d) => d.entered.length)).toBe(2)
+    const pixel = await img.evaluate(async (node) => {
+      const image = node as HTMLImageElement
+      await image.decode()
+      const ctx = document.createElement("canvas").getContext("2d")!
+      ctx.drawImage(image, 0, 0)
+      return [...ctx.getImageData(10, 10, 1, 1).data]
+    })
+    expect(pixel[2]).toBeGreaterThan(190)
+    expect(pixel[0]).toBeLessThan(32)
+    expect(cursorReads).toBe(before)
+    const aborted = await source.evaluate((s) => s.aborted)
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true })
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    await expect.poll(() => source.evaluate((s) => s.aborted)).toBe(aborted + 1)
+  } finally {
+    sim.close()
+  }
+})
+
+test("Capture scroll uses a temporary native stream and enables the new row after hierarchy settles", async ({
+  page,
+}) => {
+  await installNativeVideo(page)
+  const fixture = await mockKeyboardScroll(page)
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const chart = panel.getByRole("button", { name: "Line Chart", exact: true })
+  const stock = panel.getByRole("button", { name: "Alphabet", exact: true })
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  await chart.click()
+  const source = await page.evaluateHandle(() => window.__nativeVideo)
+  await expect(image).toHaveAttribute("src", fixture.pictures[0].png)
+  const initial = await source.evaluate((s) => s.connections.length)
+  const abortedBefore = await source.evaluate((s) => s.aborted)
+  fixture.pauseMetadata()
+  fixture.deliver.resolve()
+  try {
+    await page.keyboard.press("ArrowDown")
+    await fixture.reading
+    await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+    await expect
+      .poll(() =>
+        source.evaluate(
+          (s, count) => s.connections.slice(count).map((url) => new URL(url).searchParams.get("visualOnly")),
+          initial,
+        ),
+      )
+      .toEqual(["true"])
+    await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+    await source.evaluate((s, frame) => s.send(frame.image, frame.size), {
+      image: fixture.pictures[1].jpeg,
+      size: fixture.size,
+    })
+    await expect(image).toHaveAttribute("src", fixture.pictures[1].jpeg)
+    await expect(chart).toHaveCount(0)
+    await expect(stock).toHaveCount(0)
+  } finally {
+    fixture.metadata.resolve()
+  }
+  await expect.poll(() => source.evaluate((s) => s.aborted)).toBeGreaterThan(abortedBefore)
+  await stock.click()
+  await expect(
+    panel
+      .getByRole("region", { name: "Properties", exact: true })
+      .getByRole("heading", { name: "Alphabet", exact: true }),
+  ).toBeVisible()
+})
+
+test("a native stream that falls silent after a heartbeat resumes through the cursor endpoint", async ({ page }) => {
+  await installNativeVideo(page)
+  const phone = await openInteractScreen(page)
+  try {
+    const source = await page.evaluateHandle(() => window.__nativeVideo)
+    await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+    await page.clock.install()
+    const fallback = page.waitForRequest((req) => {
+      const url = new URL(req.url())
+      return url.pathname.endsWith("/ios-simulator/live-frame") && url.searchParams.get("responsive") === "true"
+    })
+    await source.evaluate((s) => s.idle())
+    await page.clock.fastForward(10_000)
+    await fallback
+    await phone.play()
+    expect(
+      await source.evaluate((s) => s.connections.filter((u) => new URL(u).searchParams.has("responsive")).length),
+    ).toBe(1)
+  } finally {
+    phone.close()
+  }
+})
+
+test("a native video frame cannot authorize a tap when calibration finds the target has moved", async ({ page }) => {
+  await installNativeVideo(page)
+  const confirm = Promise.withResolvers<void>()
+  const phone = await openInteractScreen(page, { pointer: false, movedButton: true, confirm: confirm.promise })
+  try {
+    const source = await page.evaluateHandle(() => window.__nativeVideo)
+    await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+    await source.evaluate((s, image) => s.send(image), phone.departing)
+    await expect(phone.image).toHaveAttribute("src", phone.departing)
+    await page.mouse.click(phone.target.x, phone.target.y)
+    await phone.validation
+    expect(phone.actions).toEqual([])
+    confirm.resolve()
+    await expect(phone.panel.getByRole("alert")).toContainText("changed")
+    expect(phone.actions).toEqual([])
+    expect(phone.pointers).toEqual([])
+  } finally {
+    confirm.resolve()
+    phone.close()
+  }
+})
+
+for (const response of ["404", "HTML"] as const) {
+  test(`an old native stream host (${response}) keeps its working cursor endpoint after the retry interval`, async ({
+    page,
+  }) => {
+    await installNativeVideo(page, response)
+    const phone = await openInteractScreen(page)
+    try {
+      await phone.play()
+      const discoveryCount = await page.evaluate(() => window.__nativeVideo.connections.length)
+      expect(discoveryCount).toBeGreaterThan(0)
+      await page.clock.install()
+      await page.clock.fastForward(31_000)
+      const waiting = page.waitForRequest((req) => {
+        const url = new URL(req.url())
+        return url.pathname.endsWith("/ios-simulator/live-frame") && url.searchParams.get("after") === "departing"
+      })
+      phone.advance()
+      await waiting
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
+      expect(await page.evaluate(() => window.__nativeVideo.connections.length)).toBe(discoveryCount)
+    } finally {
+      phone.close()
+    }
+  })
+}

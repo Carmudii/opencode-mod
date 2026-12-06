@@ -9,6 +9,9 @@ import { isAbsolute, join, sep } from "node:path"
 const Profile = Schema.Struct({
   version: Schema.Literal(1),
   directory: Schema.String,
+  sdk: Schema.optionalKey(Schema.Boolean),
+  configuration: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[^-\s\x00-\x1f][^\x00-\x1f\x7f]{0,254}$/))),
+  plainBuilder: Schema.optionalKey(Schema.Boolean),
   project: Schema.String,
   scheme: Schema.NonEmptyString,
   bundleId: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+$/i)),
@@ -55,6 +58,11 @@ export async function inspectorProfile(root: string, home = homedir()) {
   )
     throw new Error("Inspector profile does not match workspace")
   const builder = join(dir, "build")
+  await validateBuilder(builder)
+  return { ...profile, builder }
+}
+
+export async function validateBuilder(builder: string) {
   const executable = await lstat(builder)
   if (
     !executable.isFile() ||
@@ -63,10 +71,10 @@ export async function inspectorProfile(root: string, home = homedir()) {
     !(executable.mode & 0o100)
   )
     throw new Error("Invalid registered inspector builder")
-  return { ...profile, builder }
+  return builder
 }
 
-export async function inspectorProduct(output: string) {
+export async function inspectorProduct(output: string, sdk = true) {
   const product = Schema.decodeUnknownSync(Schema.Struct({ app: Schema.NonEmptyString }))(
     await jsonFile(join(output, "product.json"), 65536),
   )
@@ -74,9 +82,20 @@ export async function inspectorProduct(output: string) {
   const app = join(output, product.app)
   if ((await realpath(app)) !== app || !(await lstat(app)).isDirectory())
     throw new Error("Invalid inspector app location")
+  if (!sdk) {
+    await requirePlainProduct(app)
+    return app
+  }
   const manifest = Schema.decodeUnknownSync(IosSimulator.EvidenceManifest)(
     await jsonFile(join(app, "InspectorEvidence.json"), 8 * 1024 * 1024),
   )
   if (!manifest.build.id.trim()) throw new Error("Missing inspector evidence build id")
   return app
+}
+
+export async function requirePlainProduct(app: string) {
+  const evidence = await lstat(join(app, "InspectorEvidence.json")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  if (evidence) throw new Error("Plain build unexpectedly contains InspectorEvidence.json")
 }

@@ -17,7 +17,8 @@ export default function Project(props: {
   const [launched, setLaunched] = createSignal<{ udid: string; bundleId: string }>()
   const [override, setOverride] = createSignal<boolean>()
   const [registration, setRegistration] = createSignal<IosProject.Output["inspector"]>()
-  const inspect = () => override() ?? (registration()?.project === project() && registration()?.scheme === scheme())
+  const registered = () => registration()?.project === project() && registration()?.scheme === scheme()
+  const inspect = () => override() ?? (registered() && (registration()?.sdk ?? true))
   const [pending, setPending] = createSignal("")
   const [log, setLog] = createSignal("")
   const [error, setError] = createSignal("")
@@ -198,7 +199,7 @@ export default function Project(props: {
             checked={inspect()}
             onChange={(e) => setOverride(e.currentTarget.checked)}
           />
-          Enable inspector on relaunch
+          {registered() ? "Build with Inspector SDK" : "Enable inspector on relaunch"}
         </label>
         <div class="flex flex-wrap gap-2">
           <button
@@ -237,7 +238,9 @@ export default function Project(props: {
                 onClick={() => {
                   const selected = { project: project(), scheme: scheme(), udid: udid() }
                   void run(
-                    action === "relaunch" ? { action, ...selected, inspect: inspect() } : { action, ...selected },
+                    action !== "test" && (action === "relaunch" || registered())
+                      ? { action, ...selected, inspect: inspect() }
+                      : { action, ...selected },
                   )
                 }}
               >

@@ -32,6 +32,12 @@ assert props['hasAmbiguousLayout'] is False
 assert next(n for n in nodes if n.get('identifier') == 'demo.ambiguous')['properties']['hasAmbiguousLayout'] is True
 assert badge['geometry']['bounds']['width'] == badge['frame']['width'] == expected
 assert badge['frame']['height'] == 32 and badge['appearance']['backgroundColor']['alpha'] == 1
+# Inspecting UIKit-managed subviews must preserve the button's default title alignment.
+title_frame = next(n['frame'] for n in nodes if n.get('identifier') == 'demo.badge.title')
+for axis, size in [('x', 'width'), ('y', 'height')]:
+    title_center = title_frame[axis] + title_frame[size] / 2
+    button_center = badge['frame'][axis] + badge['frame'][size] / 2
+    assert math.isclose(title_center, button_center, abs_tol=1), (axis, title_center, button_center)
 previewBadge = next(n for n in preview['nodes'] if n['instanceId'] == badge['instanceId'])
 assert previewBadge['frame']['width'] == 110
 assert previewBadge['properties']['isEnabled'] is False and previewBadge['appearance']['alpha'] == 0.5

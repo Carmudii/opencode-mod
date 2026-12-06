@@ -77,6 +77,8 @@ export default function InspectorStatus(props: {
     )
       return "Receiving frames"
 
+    if (app.state === "sdk-missing" && app.sdk === false) return "Installed without SDK"
+
     return labels[app.state ?? "unknown"]
   }
 

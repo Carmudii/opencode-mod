@@ -172,35 +172,44 @@ test("the simulator panel follows external SDK installs, launches and ordinary r
   expect(fixture.operations).toEqual([])
 })
 
-test("registered project actions follow the selected scheme and explicit relaunch preference", async ({ page }) => {
-  const fixture = await registeredInspectorProject(page)
-  await expect(page.getByRole("status", { name: "Inspector SDK" })).toContainText("App not installed")
-  await page.getByRole("button", { name: "Tools", exact: true }).click()
-  const dialog = page.getByRole("dialog", { name: "Tools" })
-  await dialog.getByText("Project and build", { exact: true }).click()
-  const toolbar = dialog.getByRole("region", { name: "Xcode project" })
-  await toolbar.getByRole("button", { name: "Discover projects and simulators" }).click()
-  await toolbar.getByLabel("Xcode project", { exact: true }).selectOption(fixture.project)
-  await expect(toolbar.getByLabel("Xcode scheme")).toHaveValue(fixture.scheme)
-  await toolbar.getByLabel("Project simulator").selectOption("a")
-  const inspect = toolbar.getByRole("checkbox", { name: "Enable inspector on relaunch" })
-  await expect(inspect).toBeChecked()
-  for (const action of ["build", "install", "relaunch"]) {
-    await toolbar.getByRole("button", { name: action, exact: true }).click()
-    await expect(toolbar.getByText(action + " completed", { exact: true })).toBeVisible()
-  }
-  await inspect.uncheck()
-  await toolbar.getByRole("button", { name: "relaunch", exact: true }).click()
-  const selected = { project: fixture.project, scheme: fixture.scheme, udid: "a" }
-  await expect
-    .poll(() => fixture.operations)
-    .toEqual([
-      { action: "build", ...selected },
-      { action: "install", ...selected },
-      { action: "relaunch", ...selected, inspect: true },
-      { action: "relaunch", ...selected, inspect: false },
-    ])
-})
+for (const sdk of [false, undefined] as const) {
+  test(`registered build, install and relaunch respect the ${sdk === false ? "SDK-free" : "legacy SDK-enabled"} default and manual override`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const fixture = await registeredInspectorProject(page, { sdk })
+    const status = page.getByRole("status", { name: "Inspector SDK" })
+    await expect(status).toContainText("App not installed")
+    fixture.setState("sdk-missing")
+    await page.clock.fastForward(16_000)
+    await expect(status).toContainText(sdk === false ? "Installed without SDK" : "SDK missing")
+    await page.getByRole("button", { name: "Tools", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "Tools" })
+    await dialog.getByText("Project and build", { exact: true }).click()
+    const toolbar = dialog.getByRole("region", { name: "Xcode project" })
+    await toolbar.getByRole("button", { name: "Discover projects and simulators" }).click()
+    await toolbar.getByLabel("Xcode project", { exact: true }).selectOption(fixture.project)
+    await expect(toolbar.getByLabel("Xcode scheme")).toHaveValue(fixture.scheme)
+    await toolbar.getByLabel("Project simulator").selectOption("a")
+    const inspect = toolbar.getByRole("checkbox")
+    const enabled = sdk !== false
+    await expect(inspect).toBeChecked({ checked: enabled })
+    await expect(inspect).toHaveAccessibleName("Build with Inspector SDK")
+    const selected = { project: fixture.project, scheme: fixture.scheme, udid: "a" }
+    for (const preference of [enabled, !enabled]) {
+      if (preference !== enabled) await inspect.setChecked(preference)
+      for (const action of ["build", "install", "relaunch"]) {
+        await toolbar.getByRole("button", { name: action, exact: true }).click()
+        await expect(toolbar.getByText(action + " completed", { exact: true })).toBeVisible()
+      }
+    }
+    expect(fixture.operations).toEqual(
+      [enabled, !enabled].flatMap((inspect) =>
+        ["build", "install", "relaunch"].map((action) => ({ action, ...selected, inspect })),
+      ),
+    )
+  })
+}
 
 test("changing simulator drops the previous registration and its polling timer", async ({ page }) => {
   await page.clock.install()

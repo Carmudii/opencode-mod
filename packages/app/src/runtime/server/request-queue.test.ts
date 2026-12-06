@@ -631,6 +631,40 @@ describe("createRequestQueue", () => {
     expect(input.queue.inflight()).toBe(0)
   })
 
+  test("closing the native video panel aborts the fetch body after headers have arrived", async () => {
+    const input = setup()
+    const controller = new AbortController()
+    const response = input.queue.fetch("http://server/api/experimental/ios-simulator/live-frames?udid=one", {
+      signal: controller.signal,
+    })
+    input.pending[0]!.resolve()
+    await response
+    expect(input.queue.inflight()).toBe(0)
+    controller.abort()
+    expect(input.pending[0]!.signal.aborted).toBe(true)
+  })
+
+  test("gives simulator build, install and relaunch the setup budget while status keeps the regular deadline", async () => {
+    jest.useFakeTimers()
+    const input = setup({ prefix: "/team", limit: 6, slowLimit: 6 })
+    try {
+      const calls = ["build", "install", "relaunch", "inspectorStatus"].map((action) =>
+        input.queue.fetch("http://server/team/api/experimental/ios-project/run", {
+          method: "POST",
+          body: JSON.stringify({ sessionID: "ses_test", command: { action } }),
+        }),
+      )
+      const results = Promise.allSettled(calls)
+      jest.advanceTimersByTime(161_189)
+      expect(input.pending.map((request) => request.signal.aborted)).toEqual([false, false, false, true])
+      input.pending.forEach((request) => request.resolve())
+      expect((await results).filter((result) => result.status === "fulfilled")).toHaveLength(3)
+    } finally {
+      input.queue.dispose()
+      jest.useRealTimers()
+    }
+  })
+
   test("a burst that drains promptly is not thrashing", async () => {
     const input = setup({ stallMs: 5 })
     const responses = Array.from({ length: 12 }, (_, index) => input.queue.fetch(`http://server/api/${index}`))

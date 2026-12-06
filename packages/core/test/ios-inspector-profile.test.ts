@@ -185,3 +185,120 @@ test.skipIf(!process.env.IOS_PROJECT_PROFILE_BUILD_TEST)(
   },
   180000,
 )
+
+test.skipIf(!process.env.IOS_PROJECT_PROFILE_BUILD_TEST)(
+  "SDK-off enrollment builds the original Dev scheme and explicit opt-in selects the adapter",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "profile-vanilla-")))
+    const project = "Vanilla.xcodeproj",
+      scheme = "Vanilla",
+      bundleId = "org.opencode.fixture.Vanilla"
+    const dir = join(
+      homedir(),
+      "Library/Application Support/OpenCode/ios-inspector/projects",
+      createHash("sha256").update(root).digest("hex"),
+    )
+    const signal = new AbortController().signal
+    let cache: string | undefined
+    let enrolled = false
+    try {
+      await writeFile(
+        join(root, "App.swift"),
+        '#if !VANILLA_DEV\n#error("Expected original Dev configuration")\n#endif\nimport UIKit\n@main final class App: UIResponder, UIApplicationDelegate {}',
+      )
+      await writeFile(
+        join(root, "project.yml"),
+        JSON.stringify({
+          name: scheme,
+          configs: { Debug: "debug", Dev: "debug", Release: "release" },
+          targets: {
+            Vanilla: {
+              type: "application",
+              platform: "iOS",
+              sources: ["App.swift"],
+              settings: {
+                base: {
+                  GENERATE_INFOPLIST_FILE: "YES",
+                  PRODUCT_BUNDLE_IDENTIFIER: bundleId,
+                  IPHONEOS_DEPLOYMENT_TARGET: "18.0",
+                },
+                configs: { Dev: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: "VANILLA_DEV" } },
+              },
+            },
+          },
+          schemes: { Vanilla: { build: { targets: { Vanilla: "all" } }, run: { config: "Dev" } } },
+        }),
+      )
+      execFileSync("xcodegen", ["generate"], { cwd: root })
+      const catalog = await runProject(root, { action: "discover" }, signal)
+      const udid = catalog.devices?.[0]?.udid
+      if (!udid) throw Error("A simulator build destination is required")
+      cache = join(
+        homedir(),
+        "Library/Caches/OpenCode/ios-project",
+        createHash("sha256")
+          .update(JSON.stringify([root, join(root, project), scheme, udid.toLowerCase()]))
+          .digest("hex"),
+      )
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      enrolled = true
+      await writeFile(
+        join(dir, "profile.json"),
+        JSON.stringify({ version: 1, directory: root, project, scheme, bundleId, sdk: false, configuration: "Dev" }),
+      )
+      await writeFile(join(dir, "build"), "#!/bin/sh\necho SDK_ADAPTER_CALLED >&2\nexit 9\n", { mode: 0o700 })
+      const command = { action: "build" as const, project, scheme, udid }
+      const result = await runProject(root, command, signal)
+      expect(result.log).toContain("BUILD SUCCEEDED")
+      const app = join(cache, "DerivedData/Build/Products/Dev-iphonesimulator/Vanilla.app")
+      expect(await Bun.file(join(app, "Vanilla")).exists()).toBe(true)
+      expect(await Bun.file(join(app, "InspectorEvidence.json")).exists()).toBe(false)
+      await expect(runProject(root, { ...command, inspect: true }, signal)).rejects.toThrow("SDK_ADAPTER_CALLED")
+      const profile = {
+        version: 1,
+        directory: root,
+        project,
+        scheme,
+        bundleId,
+        sdk: false,
+        configuration: "Dev",
+        plainBuilder: true,
+      }
+      await writeFile(join(dir, "profile.json"), JSON.stringify(profile))
+      await expect(runProject(root, command, signal)).rejects.toThrow("build-plain")
+      const plain = join(dir, "build-plain")
+      // The plain adapter must publish its own product. Here it copies the already built fixture.
+      await writeFile(
+        plain,
+        '#!/bin/sh\nset -eu\ncp -R "$SOURCE" "$2/Vanilla.app"\nprintf %s \'{"app":"Vanilla.app"}\' > "$2/product.json"\necho PLAIN_ADAPTER_CALLED\n'.replace(
+          '"$SOURCE"',
+          JSON.stringify(app),
+        ),
+        { mode: 0o700 },
+      )
+      expect((await runProject(root, command, signal)).log).toContain("PLAIN_ADAPTER_CALLED")
+      await writeFile(join(app, "InspectorEvidence.json"), "{}")
+      await expect(runProject(root, command, signal)).rejects.toThrow("Plain build unexpectedly contains")
+      await expect(runProject(root, { ...command, inspect: true }, signal)).rejects.toThrow("SDK_ADAPTER_CALLED")
+      const schemes = await runProject(root, { action: "schemes", project }, signal)
+      expect(schemes.inspector?.sdk).toBe(false)
+      for (const action of ["build", "install", "relaunch"] as const) {
+        for (const choice of [undefined, false, true]) {
+          const effective = await Effect.runPromise(
+            effectiveProjectCommand(root, { ...command, action, ...(choice !== undefined && { inspect: choice }) }),
+          )
+          expect(effective).toMatchObject({ inspect: choice ?? false })
+          const resource = JSON.parse(permissionFor(root, effective).resources[0]!)
+          expect(resource.includes(action === "relaunch" ? "--export-inspector" : "--inspector-sdk")).toBe(
+            choice ?? false,
+          )
+        }
+      }
+    } finally {
+      if (enrolled) await rm(dir, { recursive: true, force: true })
+      if (cache) await rm(cache, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  120000,
+)

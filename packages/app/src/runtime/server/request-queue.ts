@@ -20,9 +20,7 @@ import {
 // instead of wedging every later API call; the body may still stream for as long as it needs.
 const requestHeadersTimeoutMs = 60_000
 
-// Creating a worktree runs the project's setup script (dependency installs, fetches) before the
-// server answers, so it needs a budget measured in minutes rather than seconds. Cutting it off
-// kills the script midway and leaves a registered but half-initialised worktree behind.
+// Worktree setup and simulator app builds can take several minutes before the server answers.
 const setupRequestHeadersTimeoutMs = 10 * 60_000
 
 // XCTest can wait for the device, build and start the runner (240s), then perform the operation (120s).
@@ -40,6 +38,12 @@ const usesRunnerAction = Schema.decodeUnknownOption(
 
 const rotatesSimulator = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ command: Schema.Struct({ action: Schema.Literal("orientation") }) })),
+)
+
+const buildsSimulatorApp = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ command: Schema.Struct({ action: Schema.Literals(["build", "install", "relaunch"]) }) }),
+  ),
 )
 
 export function createRequestQueue(input: {
@@ -170,10 +174,12 @@ export function createRequestQueue(input: {
 
       const controller = new AbortController()
       controllers.set(id, controller)
-      const abort = () => controller.abort(request.signal.reason)
-      request.signal.addEventListener("abort", abort, { once: true })
 
-      let deadline = kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs
+      const projectBuild =
+        request.method === "POST" &&
+        url.pathname === prefix + "/api/experimental/ios-project/run" &&
+        Option.isSome(buildsSimulatorApp(init?.body))
+      let deadline = kind.setup || projectBuild ? setupHeadersTimeoutMs : headersTimeoutMs
 
       if (simulatorRunner) deadline = simulatorRunnerHeadersTimeoutMs
 
@@ -182,9 +188,10 @@ export function createRequestQueue(input: {
         deadline,
       )
 
-      return base(new Request(request, { signal: controller.signal })).finally(() => {
+      // The caller still owns the response body after headers release the queue slot.
+      const signal = AbortSignal.any([request.signal, controller.signal])
+      return base(new Request(request, { signal })).finally(() => {
         clearTimeout(timer)
-        request.signal.removeEventListener("abort", abort)
         controllers.delete(id)
         dispatch({ type: "request.settled", id, now: now() })
       })

@@ -37,7 +37,7 @@ import {
 } from "./inspection-prefetch"
 import { inspectionFrames, packetCapture } from "./inspection-frames"
 import { liveHierarchy } from "./live-hierarchy"
-import type { Picture } from "./live-frame"
+import { nativeVideo, type Picture } from "./live-frame"
 import type { LayoutState } from "./layout-overlay"
 import Project from "./project"
 import InspectorStatus from "./inspector-status"
@@ -1423,22 +1423,36 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     once: boolean,
   ) {
     let after: string | undefined
+    const query = { udid: scope.udid, visualOnly: true }
+    let feed = once ? undefined : nativeVideo(scope.api, query, signal)
 
     try {
       while (!signal.aborted && keyboardScope() === scope) {
         const nextFrameAt = performance.now() + 1000 / 30
-        const next = await scope.api.liveFrame({ udid: scope.udid, after, visualOnly: true }, { signal })
+
+        const item = await feed?.take(signal, scrollPicture()).catch(() => {
+          feed?.close()
+          feed = undefined
+        })
+
+        if (signal.aborted) return
+        const next = item?.update ?? (await scope.api.liveFrame({ ...query, after }, { signal }))
 
         if (signal.aborted || !next.cursor) return
 
         if (
           next.kind === "frame" &&
+          next.image !== scrollPicture() &&
           next.image.startsWith("data:image/jpeg;base64,") &&
           Math.abs(next.pixelWidth * height - next.pixelHeight * width) <= Math.max(width, height)
         ) {
-          const image = new Image()
-          image.src = next.image
-          await image.decode()
+          if (!item) {
+            const image = new Image()
+            image.src = next.image
+            await image.decode()
+
+            if (image.naturalWidth !== next.pixelWidth || image.naturalHeight !== next.pixelHeight) return
+          }
 
           if (!signal.aborted) setScrollPicture(next.image)
         }
@@ -1447,10 +1461,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         after = next.cursor
         const remaining = nextFrameAt - performance.now()
 
-        if (remaining > 0 && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, remaining))
+        if (!feed && remaining > 0 && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, remaining))
       }
     } catch {
       // The paired inspection screenshot replaces the last painted frame if streaming is unavailable.
+    } finally {
+      feed?.close()
     }
   }
 

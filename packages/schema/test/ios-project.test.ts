@@ -19,3 +19,17 @@ test("simulator SDK status describes the installed app independently of build ou
   expect(output({ log: "" })).toEqual({ log: "" })
   expect(() => output({ log: "", inspector: { ...profile, state: "streaming" } })).toThrow()
 })
+
+test("SDK build choice survives the lifecycle command and registration round trips", () => {
+  const project = "Demo.xcworkspace",
+    scheme = "Dev",
+    udid = "00000000-0000-4000-8000-000000000001"
+  for (const action of ["build", "install", "relaunch"] as const) {
+    for (const inspect of [true, false]) {
+      const command = { action, project, scheme, udid, inspect }
+      expect(Schema.decodeUnknownSync(IosProject.Command)(command)).toEqual(command)
+    }
+  }
+  const value = { log: "", inspector: { project, scheme, bundleId: "app.demo", sdk: false } }
+  expect(Schema.decodeUnknownSync(IosProject.Output)(value)).toEqual(value)
+})

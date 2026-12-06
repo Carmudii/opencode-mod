@@ -24,6 +24,7 @@ import { makeAutomation } from "./automation"
 import {
   frame,
   liveFrame,
+  liveFrames,
   liveHierarchy,
   makeSourceMap,
   capabilities,
@@ -81,6 +82,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("iosSimulator.devices", simulatorDevices)
       .handle("iosSimulator.liveHierarchy", (ctx) => liveHierarchy(ctx.query.udid, ctx.query.after))
       .handle("iosSimulator.liveFrame", (ctx) => liveFrame(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive))
+      .handleRaw("iosSimulator.liveFrames", (ctx) =>
+        liveFrames(ctx.query.udid, ctx.query.after, ctx.query.visualOnly, ctx.query.responsive),
+      )
       .handle("iosSimulator.frame", (ctx) => frame(ctx.query.udid, ctx.query.mode))
       .handle("iosSimulator.snapshot", (ctx) => simulatorSnapshot(ctx.query.udid, ctx.query.detail, ctx.query.allowFullFallback))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))

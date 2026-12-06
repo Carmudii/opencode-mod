@@ -3,6 +3,7 @@
 #import <ImageIO/ImageIO.h>
 #import <IOSurface/IOSurface.h>
 #import <dlfcn.h>
+#import <mach/mach_time.h>
 
 // Host-side selectors from Xcode's CoreSimulator. Keep this interface inside the
 // sender process so an incompatible Xcode can fall back to simctl screenshots.
@@ -73,12 +74,15 @@ int main(int argc, const char *argv[]) {
             if (!screen) return 1;
             CIContext *context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
             CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            mach_timebase_info_data_t clock;
+            mach_timebase_info(&clock);
+            const uint64_t interval = (uint64_t)(1e9 * clock.denom / (90.0 * clock.numer));
             for (;;) @autoreleasepool {
-                NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+                const uint64_t deadline = mach_absolute_time() + interval;
                 NSData *jpeg = frame(screen, context, color);
                 if (!jpeg.length || fwrite(jpeg.bytes, 1, jpeg.length, stdout) != jpeg.length || fflush(stdout)) break;
-                NSTimeInterval wait = 1.0 / 30.0 - (NSProcessInfo.processInfo.systemUptime - start);
-                if (wait > 0) [NSThread sleepForTimeInterval:wait];
+                // A slow capture or a blocked consumer skips its wait without queuing missed samples.
+                mach_wait_until(deadline);
             }
             CGColorSpaceRelease(color);
         } @catch (NSException *exception) {

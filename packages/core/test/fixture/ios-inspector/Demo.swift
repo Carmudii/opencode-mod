@@ -76,6 +76,7 @@ final class Demo: UIResponder, UIApplicationDelegate {
                                      ambiguous.topAnchor.constraint(equalTo: controller.view.topAnchor),
                                      ambiguous.widthAnchor.constraint(equalToConstant: 10)])
         #endif
+        badge.titleLabel?.accessibilityIdentifier = "demo.badge.title"
         badge.titleLabel?.font = UIFont(name: "HelveticaNeue", size: 19)
         badge.setContentHuggingPriority(UILayoutPriority(253), for: .horizontal)
         badge.setContentHuggingPriority(UILayoutPriority(257), for: .vertical)

@@ -2477,14 +2477,9 @@ export type ExperimentalIosProjectRunInput = {
     | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
     | { readonly action: "schemes"; readonly project: string }
     | { readonly action: "boot" | "shutdown"; readonly udid: string }
+    | { readonly action: "test"; readonly project: string; readonly scheme: string; readonly udid: string }
     | {
-        readonly action: "build" | "test" | "install"
-        readonly project: string
-        readonly scheme: string
-        readonly udid: string
-      }
-    | {
-        readonly action: "relaunch"
+        readonly action: "build" | "install" | "relaunch"
         readonly project: string
         readonly scheme: string
         readonly udid: string
@@ -2507,6 +2502,7 @@ export type ExperimentalIosProjectRunOutput = {
         readonly project: string
         readonly scheme: string
         readonly bundleId: string
+        readonly sdk?: boolean | undefined
         readonly state?: ("app-missing" | "sdk-missing" | "installed" | "active" | "unknown") | undefined
         readonly buildId?: string | undefined
         readonly runtimeSessionId?: string | undefined
@@ -3198,6 +3194,27 @@ export type ExperimentalIosSimulatorLiveFrameOutput =
 export type ExperimentalIosSimulatorLiveFrameOperation<E = never> = (
   input: ExperimentalIosSimulatorLiveFrameInput,
 ) => Effect.Effect<ExperimentalIosSimulatorLiveFrameOutput, E>
+
+export type ExperimentalIosSimulatorLiveFramesInput = {
+  readonly udid: string
+  readonly after?: string
+  readonly visualOnly?: boolean
+  readonly responsive?: boolean
+}
+export type ExperimentalIosSimulatorLiveFramesOutput =
+  | {
+      readonly kind: "frame"
+      readonly cursor: string
+      readonly image: string
+      readonly pixelWidth: number
+      readonly pixelHeight: number
+      readonly capturedAt: string
+      readonly reference?: { readonly pixelWidth: number; readonly pixelHeight: number; readonly capturedAt: string }
+    }
+  | { readonly kind: "idle"; readonly cursor: string }
+export type ExperimentalIosSimulatorLiveFramesOperation<E = never> = (
+  input: ExperimentalIosSimulatorLiveFramesInput,
+) => Stream.Stream<ExperimentalIosSimulatorLiveFramesOutput, E>
 
 export type ExperimentalIosSimulatorFrameInput = { readonly udid: string; readonly mode?: "calibrated" | "passive" }
 export type ExperimentalIosSimulatorFrameOutput = {
@@ -3943,6 +3960,7 @@ export interface ExperimentalApi<E = never> {
     readonly devices: ExperimentalIosSimulatorDevicesOperation<E>
     readonly liveHierarchy: ExperimentalIosSimulatorLiveHierarchyOperation<E>
     readonly liveFrame: ExperimentalIosSimulatorLiveFrameOperation<E>
+    readonly liveFrames: ExperimentalIosSimulatorLiveFramesOperation<E>
     readonly frame: ExperimentalIosSimulatorFrameOperation<E>
     readonly snapshot: ExperimentalIosSimulatorSnapshotOperation<E>
     readonly pointer: ExperimentalIosSimulatorPointerOperation<E>

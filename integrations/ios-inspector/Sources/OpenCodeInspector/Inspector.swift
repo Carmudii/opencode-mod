@@ -183,7 +183,8 @@ public enum OpenCodeInspector {
             let inactive = (registered?.allObjects ?? []).filter { !$0.isActive }
             let edges = installed.map { Edge($0, owner: view, registration: registered?.contains($0) == true ? view : nil) }
                 + inactive.map { Edge($0, owner: nil, registration: view) }
-            let safeAreaFrame = view.convert(view.safeAreaLayoutGuide.layoutFrame, to: screen)
+            // Accessing safeAreaLayoutGuide can install constraints on UIKit-managed title labels.
+            let safeAreaFrame = view.convert(view.bounds.inset(by: view.safeAreaInsets), to: screen)
             nodes.append(Node(path: path, className: NSStringFromClass(type(of: view)),
                               identifier: view.accessibilityIdentifier,
                               instanceId: Metadata.of(view).id, layoutGuides: view.layoutGuides.map { Guide($0, owner: view, screen: screen) },

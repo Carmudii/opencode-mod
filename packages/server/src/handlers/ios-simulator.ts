@@ -41,6 +41,31 @@ export const liveFrame = (udid: string, after?: string, visualOnly?: boolean, re
     Effect.mapError(failed),
   )
 }
+function frameEvents<A, E>(frames: Stream.Stream<A, E>) {
+  return HttpServerResponse.stream(
+    frames.pipe(
+      Stream.map((sample) => `data: ${JSON.stringify(sample)}\n\n`),
+      Stream.encodeText,
+    ),
+    {
+      contentType: "text/event-stream",
+      headers: { "Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no" },
+    },
+  )
+}
+export const liveFrames = Effect.fn(function* (
+  udid: string,
+  after?: string,
+  visualOnly?: boolean,
+  responsive?: boolean,
+) {
+  const read = (cursor?: string) => liveFrame(udid, cursor, visualOnly, responsive)
+  const first = yield* read(after)
+  const more = Stream.paginate(first.cursor, (cursor) =>
+    read(cursor).pipe(Effect.map((sample) => [[sample], Option.some(sample.cursor)] as const)),
+  )
+  return frameEvents(Stream.make(first).pipe(Stream.concat(more)))
+})
 export const frame = Effect.fn(function* (udid: string, mode?: "calibrated" | "passive") {
   const capture = simulatorFrame(udid, mode).pipe(Effect.mapError(failed))
   if (mode === "passive" || !isFrameDeviceId(udid)) return yield* capture
@@ -121,17 +146,7 @@ export const makeSourceMap = Effect.gen(function* () {
                 ),
               ),
             )
-      return HttpServerResponse.stream(
-        Stream.make(first).pipe(
-          Stream.concat(more),
-          Stream.map((sample) => `data: ${JSON.stringify(sample)}\n\n`),
-          Stream.encodeText,
-        ),
-        {
-          contentType: "text/event-stream",
-          headers: { "Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no" },
-        },
-      )
+      return frameEvents(Stream.make(first).pipe(Stream.concat(more)))
     }),
     scene: Effect.fn(function* ({
       sessionID,

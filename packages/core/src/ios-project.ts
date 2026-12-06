@@ -3,10 +3,10 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { lstat, mkdir, mkdtemp, opendir, realpath, rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { basename, extname, isAbsolute, join, relative, sep } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path"
 import { invalidateNativePointer } from "./ios-simulator-native-pointer.js"
 import { invalidateSimulatorVideo } from "./ios-simulator-video.js"
-import { inspectorProfile, inspectorProduct } from "./ios-inspector-profile.js"
+import { inspectorProfile, inspectorProduct, requirePlainProduct, validateBuilder } from "./ios-inspector-profile.js"
 import { inspectorStatus } from "./ios-inspector-status.js"
 import { IosProject } from "@opencode/schema/ios-project"
 import { Flock } from "@opencode/util/flock"
@@ -156,6 +156,7 @@ export function permissionFor(directory: string, command: IosProject.Command) {
         ...("udid" in command ? [command.udid] : []),
         ...(command.action === "runtimeLogs" ? [command.bundleId] : []),
         ...(command.action === "relaunch" && command.inspect ? ["--export-inspector"] : []),
+        ...((command.action === "build" || command.action === "install") && command.inspect ? ["--inspector-sdk"] : []),
       ]),
     ],
     metadata: { directory, command },
@@ -165,9 +166,13 @@ export function permissionFor(directory: string, command: IosProject.Command) {
 export const effectiveProjectCommand = (directory: string, command: IosProject.Command) =>
   Effect.tryPromise({
     try: async () => {
-      if (command.action !== "relaunch" || command.inspect !== undefined) return command
+      if (command.action !== "relaunch" && command.action !== "build" && command.action !== "install") return command
+      if (command.inspect !== undefined) return command
       const profile = await inspectorProfile(await realpath(directory))
-      return { ...command, inspect: profile?.project === command.project && profile.scheme === command.scheme }
+      return {
+        ...command,
+        inspect: profile?.project === command.project && profile.scheme === command.scheme && (profile.sdk ?? true),
+      }
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   })
@@ -211,7 +216,13 @@ export async function runProject(
     const { project, scheme, bundleId } = profile
     return {
       log: "",
-      inspector: { project, scheme, bundleId, ...(await inspectorStatus(command.udid, bundleId, signal)) },
+      inspector: {
+        project,
+        scheme,
+        bundleId,
+        sdk: profile.sdk ?? true,
+        ...(await inspectorStatus(command.udid, bundleId, signal)),
+      },
     }
   }
   if (command.action === "discover") {
@@ -224,7 +235,14 @@ export async function runProject(
       log: "",
       projects,
       devices: available,
-      ...(profile && { inspector: { project: profile.project, scheme: profile.scheme, bundleId: profile.bundleId } }),
+      ...(profile && {
+        inspector: {
+          project: profile.project,
+          scheme: profile.scheme,
+          bundleId: profile.bundleId,
+          sdk: profile.sdk ?? true,
+        },
+      }),
     }
   }
   if ("udid" in command) {
@@ -340,7 +358,7 @@ export async function runProject(
       schemes,
       log: "",
       ...(profile?.project === project && {
-        inspector: { project, scheme: profile.scheme, bundleId: profile.bundleId },
+        inspector: { project, scheme: profile.scheme, bundleId: profile.bundleId, sdk: profile.sdk ?? true },
       }),
     }
   }
@@ -370,30 +388,32 @@ export async function runProject(
   try {
     signal.throwIfAborted()
     const profile = command.action === "test" ? undefined : await inspectorProfile(root)
-    if (profile?.project === project && profile.scheme === command.scheme) {
+    const registration = profile?.project === project && profile.scheme === command.scheme ? profile : undefined
+    const sdk = command.action !== "test" && (command.inspect ?? registration?.sdk ?? !!registration)
+    if (sdk && !registration && command.action !== "relaunch")
+      throw new Error("Building with the Inspector SDK requires a registered scheme")
+    if (registration && (sdk || registration.plainBuilder)) {
+      const builder = sdk
+        ? registration.builder
+        : await validateBuilder(join(dirname(registration.builder), "build-plain"))
       const output = await mkdtemp(join(cache, "inspector-"))
       try {
-        const log = await execute({ builder: profile.builder }, [command.udid, output], root, signal)
-        const app = await inspectorProduct(output)
+        const log = await execute({ builder }, [command.udid, output], root, signal)
+        const app = await inspectorProduct(output, sdk)
         const plist = join(app, "Info.plist")
         if ((await realpath(plist)) !== plist) throw new Error("Invalid inspector application Info.plist")
         const value = async (key: string) => (await run("plutil", ["-extract", key, "raw", "-o", "-", plist])).trim()
         const [bundle, platform, packageType, executable] = await Promise.all(
           ["CFBundleIdentifier", "DTPlatformName", "CFBundlePackageType", "CFBundleExecutable"].map(value),
         )
-        if (bundle !== profile.bundleId || platform !== "iphonesimulator" || packageType !== "APPL")
+        if (bundle !== registration.bundleId || platform !== "iphonesimulator" || packageType !== "APPL")
           throw new Error("Inspector product does not match registered simulator application")
         if (!executable || executable !== basename(executable) || executable === "." || executable === "..")
           throw new Error("Invalid inspector app executable")
         const binary = await lstat(join(app, executable))
         if (!binary.isFile() || !(binary.mode & 0o111)) throw new Error("Invalid inspector app executable")
-        if (command.action === "build") return { log, bundleId: profile.bundleId }
-        return await installProduct(
-          app,
-          profile.bundleId,
-          log,
-          command.action === "relaunch" && command.inspect !== false,
-        )
+        if (command.action === "build") return { log, bundleId: registration.bundleId }
+        return await installProduct(app, registration.bundleId, log, command.action === "relaunch" && sdk)
       } finally {
         await rm(output, { recursive: true, force: true })
       }
@@ -401,12 +421,12 @@ export async function runProject(
     const build = join(cache, "DerivedData")
     await mkdir(build, { recursive: true, mode: 0o700 })
     if ((await realpath(build)) !== build) throw new Error("Invalid Xcode derived data directory")
+    const configuration = registration ? registration.configuration : "Debug"
     const args = [
       ...selector,
       "-scheme",
       command.scheme,
-      "-configuration",
-      "Debug",
+      ...(configuration ? ["-configuration", configuration] : []),
       "-sdk",
       "iphonesimulator",
       "-destination",
@@ -418,7 +438,7 @@ export async function runProject(
       ...args,
       ...(command.action === "test" ? ["-parallel-testing-enabled", "NO", "test"] : ["build"]),
     ])
-    if (command.action === "build" || command.action === "test") return { log }
+    if (command.action === "test" || (command.action === "build" && !registration)) return { log }
     const settings = Schema.decodeUnknownSync(Settings)(
       JSON.parse(await run("xcodebuild", [...args, "-showBuildSettings", "-json"], true)),
     )
@@ -437,6 +457,11 @@ export async function runProject(
     const bundleId = (await run("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", plist])).trim()
     if (!/^[a-z\d][a-z\d-]*(?:\.[a-z\d-]+)+$/i.test(bundleId))
       throw new Error("Invalid built application bundle identifier")
+    if (registration) {
+      if (bundleId !== registration.bundleId) throw new Error("Plain product does not match registered application")
+      await requirePlainProduct(app)
+    }
+    if (command.action === "build") return { log, bundleId }
     return await installProduct(app, bundleId, log, command.action === "relaunch" && command.inspect === true)
   } finally {
     await lease.release()

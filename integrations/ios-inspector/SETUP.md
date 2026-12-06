@@ -80,12 +80,12 @@ startInspectorIfNeeded()
 ## 4. Build, relaunch, and verify the hierarchy
 
 1. Build the app target in **Debug** for an iOS simulator and install the new build.
-2. In OpenCode, open **iOS Simulator → Tools → Project and build**. Select the same project, scheme, and simulator, check **Enable inspector on relaunch**, then choose **Relaunch**. If you launch from Xcode, enable `--export-inspector` under **Edit Scheme → Run → Arguments → Arguments Passed On Launch** and run the app again.
+2. In OpenCode, open **iOS Simulator → Tools → Project and build**. Select the same project, scheme, and simulator, select **Build with Inspector SDK** for a registered scheme (or **Enable inspector on relaunch** for a manually integrated app), then choose **Relaunch**. If you launch from Xcode, enable `--export-inspector` under **Edit Scheme → Run → Arguments → Arguments Passed On Launch** and run the app again.
 3. Bring the app to the foreground and open **Inspect 2D**. The tree may initially show **Accessibility hierarchy**. When the label changes to **UIKit view hierarchy**, select a view and check its class name in **Properties**. **Live** can also pick from UIKit geometry paired with the displayed image while the app scrolls. To enable this after upgrading the SDK, rebuild and reinstall the Debug app with the packaged manifest and relaunch it as above. Unsupported apps or scenes use the accessibility hierarchy.
 
-For simulator schemes registered with a local Inspector builder, the dashboard and
-the `ios_project` agent tool use that builder for **Build**, **Install** and
-**Relaunch**. **Relaunch** enables the Inspector by default. The **Inspector SDK**
+For a registered scheme, **Build**, **Install** and **Relaunch** use the host profile’s SDK default. With `sdk: false`, all three build the plain app. With `sdk: true` or the field omitted, all three build the instrumented app. You can override that default with **Build with Inspector SDK** in the dashboard or with `inspect: true` or `inspect: false` in the `ios_project` command. **Relaunch** passes `--export-inspector` only when the instrumented build is selected.
+
+The **Inspector SDK**
 status reflects the app installed on the selected simulator, including installs
 made outside OpenCode. **Active** means that the current app started the SDK.
 **Receiving frames** appears when the dashboard decodes fresh frames from that
@@ -93,7 +93,7 @@ build and running instance. **Target 60 fps** shows the app’s configured rate.
 
 ### If Inspect still shows XCTest elements
 
-Run these commands on the Mac hosting the simulator to check the installed build. If multiple simulators are running, replace `booted` with the UDID selected in OpenCode. For a different app, substitute its bundle identifier.
+For an instrumented build, run these commands on the Mac hosting the simulator to check the installed app. A plain build is expected to have no Inspector manifest. If multiple simulators are running, replace `booted` with the UDID selected in OpenCode. For a different app, substitute its bundle identifier.
 
 ```sh
 bundle_id=com.mandirisekuritas.growin.dev

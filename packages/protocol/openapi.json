@@ -12796,6 +12796,45 @@
                     },
                     "bundleId": {
                       "type": "string"
+                    },
+                    "inspector": {
+                      "type": "object",
+                      "properties": {
+                        "project": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "scheme": {
+                          "type": "string"
+                        },
+                        "bundleId": {
+                          "type": "string",
+                          "maxLength": 255
+                        },
+                        "sdk": {
+                          "type": "boolean"
+                        },
+                        "state": {
+                          "$ref": "#/components/schemas/IosProject.InspectorState"
+                        },
+                        "buildId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "runtimeSessionId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "targetFPS": {
+                          "type": "number",
+                          "enum": [30, 60]
+                        }
+                      },
+                      "required": ["project", "scheme", "bundleId"],
+                      "additionalProperties": false
                     }
                   },
                   "required": ["log"],
@@ -12874,6 +12913,20 @@
                         "properties": {
                           "action": {
                             "type": "string",
+                            "enum": ["inspectorStatus"]
+                          },
+                          "udid": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["action", "udid"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "string",
                             "enum": ["runtimeLogs"]
                           },
                           "udid": {
@@ -12922,7 +12975,7 @@
                         "properties": {
                           "action": {
                             "type": "string",
-                            "enum": ["build", "test", "install"]
+                            "enum": ["test"]
                           },
                           "project": {
                             "type": "string",
@@ -12944,7 +12997,7 @@
                         "properties": {
                           "action": {
                             "type": "string",
-                            "enum": ["relaunch"]
+                            "enum": ["build", "install", "relaunch"]
                           },
                           "project": {
                             "type": "string",
@@ -14484,6 +14537,249 @@
         },
         "description": "Use visualOnly for passive display, or responsive for immediate display with a reference only on independently confirmed native pixels. Both modes reacquire orientation after size changes or expiry. A same-aspect external rotation may show transitional display pixels until remeasurement, for up to four seconds. Use a calibrated frame for input coordinates.",
         "summary": "Wait for a changed simulator frame or an idle heartbeat"
+      }
+    },
+    "/api/experimental/ios-simulator/live-frames": {
+      "get": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.iosSimulator.liveFrames",
+        "parameters": [
+          {
+            "name": "udid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false
+          },
+          {
+            "name": "visualOnly",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false
+          },
+          {
+            "name": "responsive",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": ["frame"]
+                              },
+                              "cursor": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              },
+                              "image": {
+                                "type": "string"
+                              },
+                              "pixelWidth": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "pixelHeight": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "capturedAt": {
+                                "type": "string"
+                              },
+                              "reference": {
+                                "type": "object",
+                                "properties": {
+                                  "pixelWidth": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "pixelHeight": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "capturedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["pixelWidth", "pixelHeight", "capturedAt"],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": ["kind", "cursor", "image", "pixelWidth", "pixelHeight", "capturedAt"],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": ["idle"]
+                              },
+                              "cursor": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              }
+                            },
+                            "required": ["kind", "cursor"],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": ["event", "data"],
+                  "additionalProperties": false
+                },
+                "x-effect-stream": {
+                  "encoding": "sse",
+                  "causeSchema": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Fail"]
+                            },
+                            "error": {
+                              "not": {}
+                            }
+                          },
+                          "required": ["_tag", "error"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Die"]
+                            },
+                            "defect": {}
+                          },
+                          "required": ["_tag", "defect"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": ["Interrupt"]
+                            },
+                            "fiberId": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": ["_tag", "fiberId"],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "errorSchema": {
+                    "not": {}
+                  },
+                  "failureEvent": "effect/http-api/stream/failure"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Uses the same display modes, cursors and calibration as liveFrame. Pass the last cursor to resume. An idle heartbeat keeps a stationary display connected.",
+        "summary": "Stream changed simulator display frames over one connection"
       }
     },
     "/api/experimental/ios-simulator/frame": {
@@ -30284,6 +30580,10 @@
         },
         "required": ["_tag", "message"],
         "additionalProperties": false
+      },
+      "IosProject.InspectorState": {
+        "type": "string",
+        "enum": ["app-missing", "sdk-missing", "installed", "active", "unknown"]
       },
       "IosReview.Comment": {
         "type": "object",

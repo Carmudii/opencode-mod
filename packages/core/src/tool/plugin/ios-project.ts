@@ -16,7 +16,7 @@ export const Plugin = {
         editor.add({
           name: "ios_project",
           description:
-            "Discover local Xcode projects and available iOS simulators, list schemes, boot or shut down a simulator, or build, test, install or relaunch the selected Debug scheme. Install and relaunch rebuild the app. Registered inspector schemes use their local SDK builder and enable export on relaunch by default. Set inspect:false to disable export or inspect:true to enable it. inspectorStatus reports the registered simulator app’s SDK state. runtimeLogs reads up to two minutes of unified logs for one live simulator app identified by udid and bundleId, including Auto Layout diagnostics. Xcode runs the project's own build steps.",
+            "Discover local Xcode projects and available iOS simulators, list schemes, boot or shut down a simulator, or build, test, install or relaunch the selected scheme. Install and relaunch rebuild the app. On registered schemes, Build, Install and Relaunch use the project’s SDK default. Set inspect:false for a plain app, or inspect:true to build with the Inspector SDK and enable export on relaunch. On unregistered schemes inspect:true on Relaunch requests export from an app with an existing SDK integration. inspectorStatus reports the registered simulator app’s SDK state. runtimeLogs reads up to two minutes of unified logs for one live simulator app identified by udid and bundleId, including Auto Layout diagnostics. Xcode runs the project's own build steps.",
           options: { codemode: false },
           input: Schema.Struct({ command: IosProject.Command }),
           output: IosProject.Output,

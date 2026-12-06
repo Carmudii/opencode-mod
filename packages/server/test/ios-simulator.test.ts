@@ -31,6 +31,7 @@ it.live(
       "devices",
       "frame?udid=any",
       "live-frame?udid=any",
+      "live-frames?udid=any",
       "live-hierarchy?udid=any",
       "inspection-frames",
       "snapshot?udid=any",
@@ -40,12 +41,15 @@ it.live(
       expect((yield* request(path, false)).status).toBe(401)
     for (const path of ["live-hierarchy?udid=any", "frame?udid=any&mode=invalid", "live-frame?udid=any", "snapshot?udid=any&detail=invalid", "snapshot?udid=any&detail=quick&allowFullFallback=invalid"])
       expect((yield* request(path, true)).status).toBe(400)
-    const conflict = yield* request(
-      "live-frame?udid=00000000-0000-4000-8000-000000000000&visualOnly=true&responsive=true",
-      true,
-    )
-    expect(conflict.status).toBe(400)
-    expect(yield* Effect.promise(() => conflict.text())).toContain("Choose one live display mode")
+    for (const route of ["live-frame", "live-frames"]) {
+      const conflict = yield* request(
+        route + "?udid=00000000-0000-4000-8000-000000000000&visualOnly=true&responsive=true",
+        true,
+      )
+      expect(conflict.status).toBe(400)
+      expect(yield* Effect.promise(() => conflict.text())).toContain("Choose one live display mode")
+    }
+    expect((yield* request("live-frames?udid=any&visualOnly=true", true)).status).toBe(400)
     expect((yield* request("inspection-frames?udid=any&bundleId=test.inspector", true)).status).toBe(400)
     for (const [path, body] of [
       ["action", { udid: "device", action: { type: "tap", x: -2, y: 4 } }],
@@ -501,6 +505,43 @@ if (device && fixtureDirectory && fixtureBundle && process.env.INSPECTOR_PAIRED_
       })
     }),
     20000,
+  )
+
+const movingDevice = process.env.OPENCODE_LIVE_VIDEO_TEST_UDID
+if (movingDevice)
+  it.live(
+    "streams new native simulator pixels after the last display cursor",
+    Effect.gen(function* () {
+      const handler = yield* sourceServer
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        headers: { authorization: "Basic " + btoa("opencode:test") },
+        fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      yield* Effect.promise(async () => {
+        const api = client.experimental.iosSimulator
+        const query = { udid: movingDevice, visualOnly: true }
+        const signal = AbortSignal.timeout(20000)
+        const head = await api.liveFrame(query, { signal })
+        if (head.kind !== "frame") throw new Error("Expected an initial display frame")
+        let previous = head
+        let count = 0
+        for await (const sample of api.liveFrames({ ...query, after: head.cursor }, { signal })) {
+          if (sample.kind === "idle") continue
+          expect(sample.cursor).not.toBe(previous.cursor)
+          expect(sample.image === previous.image).toBe(false)
+          expect(sample.reference).toBeUndefined()
+          expect(sample.pixelWidth).toBeGreaterThan(0)
+          expect(sample.pixelHeight).toBeGreaterThan(0)
+          previous = sample
+          if (++count === 3) break
+        }
+        expect(count).toBe(3)
+      })
+    }),
+    30000,
   )
 
 const liveDevice = process.env.OPENCODE_LIVE_AX_TEST_UDID

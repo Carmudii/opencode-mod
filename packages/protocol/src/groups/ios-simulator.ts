@@ -30,6 +30,24 @@ const booleanQuery = Schema.Literals(["true", "false"]).pipe(
   }),
 )
 const cursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
+const liveFrameQuery = {
+  udid: Schema.String,
+  after: Schema.optionalKey(cursor),
+  visualOnly: Schema.optionalKey(booleanQuery),
+  responsive: Schema.optionalKey(booleanQuery),
+}
+const liveFrameResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("frame"),
+    cursor,
+    image: Schema.String,
+    pixelWidth: Schema.Int,
+    pixelHeight: Schema.Int,
+    capturedAt: Schema.String,
+    reference: Schema.optionalKey(frameReference),
+  }),
+  Schema.Struct({ kind: Schema.Literal("idle"), cursor }),
+])
 
 export const IosSimulatorEndpoints = [
   HttpApiEndpoint.get("iosSimulator.devices", "/api/experimental/ios-simulator/devices", {
@@ -62,30 +80,26 @@ export const IosSimulatorEndpoints = [
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.liveFrame", "/api/experimental/ios-simulator/live-frame", {
-    query: {
-      udid: Schema.String,
-      after: Schema.optionalKey(cursor),
-      visualOnly: Schema.optionalKey(booleanQuery),
-      responsive: Schema.optionalKey(booleanQuery),
-    },
-    success: Schema.Union([
-      Schema.Struct({
-        kind: Schema.Literal("frame"),
-        cursor,
-        image: Schema.String,
-        pixelWidth: Schema.Int,
-        pixelHeight: Schema.Int,
-        capturedAt: Schema.String,
-        reference: Schema.optionalKey(frameReference),
-      }),
-      Schema.Struct({ kind: Schema.Literal("idle"), cursor }),
-    ]),
+    query: liveFrameQuery,
+    success: liveFrameResult,
     error: [InvalidRequestError, ServiceUnavailableError],
   }).annotateMerge(
     OpenApi.annotations({
       identifier: "experimental.iosSimulator.liveFrame",
       summary: "Wait for a changed simulator frame or an idle heartbeat",
       description: "Use visualOnly for passive display, or responsive for immediate display with a reference only on independently confirmed native pixels. Both modes reacquire orientation after size changes or expiry. A same-aspect external rotation may show transitional display pixels until remeasurement, for up to four seconds. Use a calibrated frame for input coordinates.",
+    }),
+  ),
+  HttpApiEndpoint.get("iosSimulator.liveFrames", "/api/experimental/ios-simulator/live-frames", {
+    query: liveFrameQuery,
+    success: HttpApiSchema.StreamSse({ data: liveFrameResult }),
+    error: [InvalidRequestError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.iosSimulator.liveFrames",
+      summary: "Stream changed simulator display frames over one connection",
+      description:
+        "Uses the same display modes, cursors and calibration as liveFrame. Pass the last cursor to resume. An idle heartbeat keeps a stationary display connected.",
     }),
   ),
   HttpApiEndpoint.get("iosSimulator.frame", "/api/experimental/ios-simulator/frame", {

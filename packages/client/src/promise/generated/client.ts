@@ -275,6 +275,8 @@ import type {
   ExperimentalIosSimulatorLiveHierarchyOutput,
   ExperimentalIosSimulatorLiveFrameInput,
   ExperimentalIosSimulatorLiveFrameOutput,
+  ExperimentalIosSimulatorLiveFramesInput,
+  ExperimentalIosSimulatorLiveFramesOutput,
   ExperimentalIosSimulatorFrameInput,
   ExperimentalIosSimulatorFrameOutput,
   ExperimentalIosSimulatorSnapshotInput,
@@ -1867,6 +1869,26 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/ios-simulator/live-frame`,
+              query: {
+                udid: input["udid"],
+                after: input["after"],
+                visualOnly: input["visualOnly"],
+                responsive: input["responsive"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        liveFrames: (
+          input: ExperimentalIosSimulatorLiveFramesInput,
+          requestOptions?: RequestOptions,
+        ): AsyncIterable<ExperimentalIosSimulatorLiveFramesOutput> =>
+          sse<ExperimentalIosSimulatorLiveFramesOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/ios-simulator/live-frames`,
               query: {
                 udid: input["udid"],
                 after: input["after"],

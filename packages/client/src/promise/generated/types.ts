@@ -5008,14 +5008,9 @@ export type ExperimentalIosProjectRunInput = {
     | { readonly action: "runtimeLogs"; readonly udid: string; readonly bundleId: string }
     | { readonly action: "schemes"; readonly project: string }
     | { readonly action: "boot" | "shutdown"; readonly udid: string }
+    | { readonly action: "test"; readonly project: string; readonly scheme: string; readonly udid: string }
     | {
-        readonly action: "build" | "test" | "install"
-        readonly project: string
-        readonly scheme: string
-        readonly udid: string
-      }
-    | {
-        readonly action: "relaunch"
+        readonly action: "build" | "install" | "relaunch"
         readonly project: string
         readonly scheme: string
         readonly udid: string
@@ -5033,6 +5028,7 @@ export type ExperimentalIosProjectRunOutput = {
     project: string
     scheme: string
     bundleId: string
+    sdk?: boolean
     state?: IosProjectInspectorState
     buildId?: string
     runtimeSessionId?: string
@@ -5254,6 +5250,25 @@ export type ExperimentalIosSimulatorLiveFrameInput = {
 }
 
 export type ExperimentalIosSimulatorLiveFrameOutput =
+  | {
+      kind: "frame"
+      cursor: string
+      image: string
+      pixelWidth: number
+      pixelHeight: number
+      capturedAt: string
+      reference?: { pixelWidth: number; pixelHeight: number; capturedAt: string }
+    }
+  | { kind: "idle"; cursor: string }
+
+export type ExperimentalIosSimulatorLiveFramesInput = {
+  readonly udid: string
+  readonly after?: string | undefined
+  readonly visualOnly?: boolean | undefined
+  readonly responsive?: boolean | undefined
+}
+
+export type ExperimentalIosSimulatorLiveFramesOutput =
   | {
       kind: "frame"
       cursor: string

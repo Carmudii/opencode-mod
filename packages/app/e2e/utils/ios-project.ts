@@ -3,7 +3,7 @@ import { ServiceUnavailableError } from "../../../protocol/src/errors"
 import { mockReviewPhones, mockViewHierarchy } from "./ios-review"
 import { openSession } from "./workspace"
 
-export async function registeredInspectorProject(page: Page, options: { frames?: boolean } = {}) {
+export async function registeredInspectorProject(page: Page, options: { frames?: boolean; sdk?: boolean } = {}) {
   await openSession(page, {
     name: "Inspector SDK",
     sessions: [
@@ -55,6 +55,7 @@ export async function registeredInspectorProject(page: Page, options: { frames?:
   const project = "Demo.xcworkspace"
   const scheme = "Demo"
   const bundleId = frames?.bundleId ?? "org.example.demo"
+  const registration = { project, scheme, bundleId, ...(options.sdk !== undefined && { sdk: options.sdk }) }
   let state: "app-missing" | "sdk-missing" | "installed" | "active" = options.frames ? "active" : "app-missing"
   let failStatus = false
   const identity = { buildId: frames?.scene.buildId, runtimeSessionId: frames?.scene.runtimeSessionId, targetFPS: 60 }
@@ -71,13 +72,13 @@ export async function registeredInspectorProject(page: Page, options: { frames?:
           status: 503,
           json: new ServiceUnavailableError({ message: "Simulator unavailable", service: "Xcode" }),
         })
-      const inspector = command.udid === "a" ? { project, scheme, bundleId, state, ...(frames && identity) } : undefined
+      const inspector = command.udid === "a" ? { ...registration, state, ...(frames && identity) } : undefined
       return route.fulfill({ json: { log: "", inspector } })
     }
     if (command.action === "discover")
       return route.fulfill({
         json: {
-          inspector: { project, scheme, bundleId },
+          inspector: registration,
           log: "",
           projects: [project],
           devices: [{ udid: "a", name: "Phone A", runtime: "iOS", state: "Booted" }],
