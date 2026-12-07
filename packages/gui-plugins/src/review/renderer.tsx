@@ -29,7 +29,7 @@ import { BuiltinPanel, onIdle, type BuiltinPanelTab } from "@opencode/plugin/gui
 import { Changes, type ChangeKind } from "@opencode/plugin/gui/review"
 import type Review from "./index"
 import { ReviewDetails, type ReviewDetailsView } from "./contract"
-import { createReviewModel, type Demand, type ReviewModel } from "./model"
+import { createReviewModel, type Demand, type ReviewModel, type ReviewSessionViews } from "./model"
 import {
   INITIAL_REVIEW_SCREEN_STATE,
   reviewScreenDemand,
@@ -50,6 +50,7 @@ const setup: Plugin.Setup<typeof Review> = (ctx) => {
   const layout = ctx.layout
   const diff = ctx.stores.diff
   const panel = ctx.stores.panel
+  const sessionViews: ReviewSessionViews = new WeakMap()
 
   // One review model per session screen, like the review the screen created before plugins. The screen keeps it while
   // it is routed, a review panel renders it, or a view watches its changes; it follows the routed session through `view`.
@@ -105,6 +106,7 @@ const setup: Plugin.Setup<typeof Review> = (ctx) => {
               ctx,
               screen,
               view,
+              sessionViews,
               demand: {
                 get tree() {
                   return demand().tree

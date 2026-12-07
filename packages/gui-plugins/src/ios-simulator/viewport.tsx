@@ -1,9 +1,12 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createKeyed } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import type { CameraMemory } from "./resume"
 import { bindTrackpadZoom } from "./trackpad-zoom"
 
 export default function Viewport(props: {
+  memory: CameraMemory
+  udid: string
   passive?: boolean
   dragToPan?: boolean
   trackpadZoom?: boolean
@@ -18,6 +21,17 @@ export default function Viewport(props: {
   let viewport: HTMLDivElement | undefined
   let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
   let source: { gesture: number; x: number; y: number } | undefined
+
+  let active: CameraMemory["saved"]
+  let restoring = false
+
+  function remember() {
+    if (!active || !viewport || restoring) return
+    active.zoom = zoom()
+    active.pan = pan()
+    active.left = viewport.scrollLeft
+    active.top = viewport.scrollTop
+  }
 
   function release(event: PointerEvent) {
     if (event.pointerId === drag?.id) drag = undefined
@@ -42,6 +56,7 @@ export default function Viewport(props: {
       }
     }
 
+    restoring = false
     setZoom(next)
 
     if (next === 1) {
@@ -51,12 +66,48 @@ export default function Viewport(props: {
       const after = screen.getBoundingClientRect()
       viewport?.scrollBy(after.left + source.x * after.width - anchor.x, after.top + source.y * after.height - anchor.y)
     }
+
+    remember()
   }
 
   onMount(() => {
     const view = viewport
 
     if (!view) return
+    createKeyed(
+      () => {
+        const width = props.imageWidth
+        const aspect = props.aspect
+
+        return width && aspect ? { width, aspect, udid: props.udid } : undefined
+      },
+      (key) => {
+        const saved = props.memory.saved
+        active =
+          saved?.udid === key.udid && saved.width === key.width && saved.aspect === key.aspect
+            ? saved
+            : { ...key, zoom: 1, pan: false, left: 0, top: 0 }
+        props.memory.saved = active
+        setZoom(active.zoom)
+        setPan(active.pan)
+        restoring = true
+
+        const restore = () => {
+          if (!restoring || !active || !view.clientWidth || !view.querySelector("img")?.naturalWidth) return
+          view.scrollTo(active.left, active.top)
+          restoring = false
+        }
+
+        const raf = requestAnimationFrame(restore)
+        view.addEventListener("load", restore, true)
+        onCleanup(() => {
+          cancelAnimationFrame(raf)
+          view.removeEventListener("load", restore, true)
+          active = undefined
+        })
+      },
+      { equals: (a, b) => a.udid === b.udid && a.width === b.width && a.aspect === b.aspect },
+    )
     createKeyed(
       () => props.trackpadZoom && !props.passive,
       () => {
@@ -72,6 +123,7 @@ export default function Viewport(props: {
         class="sim-stage"
         classList={{ "cursor-grab active:cursor-grabbing": props.dragToPan && zoom() > 1 }}
         ref={viewport}
+        onScroll={remember}
         role="region"
         aria-label="Simulator image viewport"
         tabindex={0}
@@ -126,7 +178,10 @@ export default function Viewport(props: {
             size="small"
             aria-pressed={locked()}
             disabled={zoom() === 1 || props.dragToPan === false}
-            onClick={() => setPan(!pan())}
+            onClick={() => {
+              setPan(!pan())
+              remember()
+            }}
           >
             Pan
           </Button>

@@ -1790,3 +1790,42 @@ for (const interruption of ["switching browser tabs", "clicking outside"] as con
     }
   })
 }
+
+test("returning to a chat restores its Live preview and selection while rechecking the device", async ({ page }) => {
+  const sim = await openStation(page)
+  const launch = page.getByRole("button", { name: /^iOS Simulator/ })
+  const row = sim.tree.getByRole("treeitem", { name: /Departure board/ })
+
+  try {
+    await launch.click()
+    sim.publishHierarchy("a", [{ ...gateRow(0), label: "Departure board" }])
+    await sim.watch.click()
+    await row.click()
+    await expect(row).toHaveAttribute("aria-selected", "true")
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
+    await launch.click()
+    await expect(sim.watch).toBeVisible()
+    await expect(row).toHaveCount(0)
+    const read = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+    const video = await holdRoute(page, "**/ios-simulator/live-frame?*")
+
+    try {
+      await page.locator(`[data-titlebar-tab-link][href="${sessionHref(sim.sessionID)}"]`).click()
+      await read.arrived
+      await expect(sim.capture).toBeVisible()
+      await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+      await expect(row).toHaveAttribute("aria-selected", "true")
+      await expect(sim.properties.getByRole("button", { name: "Add review comment" })).toBeDisabled()
+      sim.publish("a", 1)
+    } finally {
+      video.release()
+      read.release()
+    }
+
+    await expect(sim.tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(sim.tree.getByRole("treeitem", { selected: true })).toHaveCount(0)
+  } finally {
+    sim.stop()
+  }
+})

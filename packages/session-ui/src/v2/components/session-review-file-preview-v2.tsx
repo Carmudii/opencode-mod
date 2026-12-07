@@ -25,6 +25,8 @@ import type {
 } from "../../components/session-review"
 import type { SessionReviewExpandMode } from "./session-review-v2"
 import { createLineCommentControllerV2, type LineCommentSendAction } from "./line-comment-annotations-v2"
+import { createLocalLineCommentMachine } from "../../components/line-comment-annotations"
+import type { LineCommentMode } from "../../components/line-comment-machine"
 import { createReviewFocusDriver } from "../../components/review-focus-driver"
 import { shouldVirtualizeReviewDiff } from "./session-review-file-preview-v2-virtualize"
 import { LineCommentMenu } from "@opencode/ui/line-comment"
@@ -32,7 +34,15 @@ import "./session-review-v2.css"
 
 type ReviewDiff = (PresentationFileDiff & { file: string }) | FileDiffInfo
 
+export type SessionReviewFileViewState = {
+  scrollTop?: number
+  scrollLeft?: number
+  draft?: Extract<LineCommentMode, { status: "drafting" | "editing" }>
+}
+
 export type SessionReviewFilePreviewV2Props = {
+  /** Window-local state owned by this mounted session and file. */
+  viewState?: SessionReviewFileViewState
   selectionAction?: (range: { start: number; end: number; matches: (contents: string) => boolean }) => JSX.Element
   file: string
   diff: ReviewDiff
@@ -96,7 +106,73 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
   const commentedLines = createMemo(() => comments().map((comment) => comment.selection))
   const lineCommentsEnabled = () => props.onLineComment != null
 
+  const state = props.viewState
+  const initialDraft = state?.draft
+  const machine = createLocalLineCommentMachine(initialDraft)
+  let restoreScroll = !!(state?.scrollTop || state?.scrollLeft)
+  let sizes: ResizeObserver | undefined
+  let childrenChanged: MutationObserver | undefined
+
+  function rememberScroll() {
+    if (!state || !scrollRef?.clientHeight || restoreScroll) return
+    state.scrollTop = scrollRef.scrollTop
+    state.scrollLeft = scrollRef.scrollLeft
+  }
+
+  function finishRestore() {
+    restoreScroll = false
+    sizes?.disconnect()
+    childrenChanged?.disconnect()
+  }
+
+  function takeScrollControl() {
+    if (!restoreScroll) return
+    finishRestore()
+    rememberScroll()
+  }
+
+  function restorePosition() {
+    if (!restoreScroll || !state || !scrollRef?.clientHeight) return
+    scrollRef.scrollTop = state.scrollTop ?? 0
+    scrollRef.scrollLeft = state.scrollLeft ?? 0
+
+    if (
+      Math.abs(scrollRef.scrollTop - (state.scrollTop ?? 0)) <= 1 &&
+      Math.abs(scrollRef.scrollLeft - (state.scrollLeft ?? 0)) <= 1
+    )
+      finishRestore()
+  }
+
+  createEffect(() => {
+    const root = scrollRef
+
+    if (!restoreScroll || !root) return
+    // Rows can acquire their layout before the diff announces its completed draw.
+    sizes = new ResizeObserver(restorePosition)
+
+    const observeContent = () => {
+      sizes?.disconnect()
+      sizes?.observe(root)
+
+      for (const child of root.children) sizes?.observe(child)
+      restorePosition()
+    }
+
+    childrenChanged = new MutationObserver(observeContent)
+    childrenChanged.observe(root, { childList: true })
+    observeContent()
+    onCleanup(finishRestore)
+  })
+
+  createEffect(() => {
+    const mode = machine.mode()
+
+    if (state) state.draft = mode.status === "editing" || mode.status === "drafting" ? mode : undefined
+  })
+
   const commentsUi = createLineCommentControllerV2<SessionReviewComment>({
+    machine,
+    autofocus: () => machine.mode() !== initialDraft,
     comments,
     label: i18n.t("ui.lineComment.submit"),
     draftKey: () => props.file,
@@ -147,7 +223,10 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
 
       return anchor instanceof HTMLElement ? anchor : undefined
     },
-    scrollTo: (target) => target.scrollIntoView({ block: "center" }),
+    scrollTo: (target) => {
+      finishRestore()
+      target.scrollIntoView({ block: "center" })
+    },
     onOpenComment: (_, commentId) => {
       const comment = comments().find((item) => item.id === commentId)
 
@@ -248,7 +327,10 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
         deletionLines: view().fileDiff.deletionLines.length,
       })}
       hunkSeparators={view().fileDiff.isPartial ? "simple" : "line-info-basic"}
-      onRendered={focus.poke}
+      onRendered={() => {
+        restorePosition()
+        focus.poke()
+      }}
       enableLineSelection={lineCommentsEnabled()}
       enableGutterUtility={lineCommentsEnabled()}
       onLineSelected={(range: SelectedLineRange | null) => {
@@ -303,6 +385,17 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
           scrollRef = el
         }}
         data-slot="session-review-v2-diff-scroll"
+        onScroll={rememberScroll}
+        onWheel={takeScrollControl}
+        onPointerDown={takeScrollControl}
+        onKeyDown={(event) => {
+          if (
+            ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "].includes(
+              event.key,
+            )
+          )
+            takeScrollControl()
+        }}
         data-owns-typing
         tabIndex={0}
       >

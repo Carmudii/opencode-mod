@@ -88,6 +88,7 @@ type ReviewPanelProps = {
   diffVersion?: number
   /** Loads the full patch of a previewed file whose listed patch has no hunks. */
   detail: ReviewModel["detail"]
+  previewFor: ReviewModel["previewFor"]
   readFile: ReviewModel["readFile"]
   activeFile?: string
   onSelectFile: (path: string) => void
@@ -128,6 +129,7 @@ export default function ReviewPanelContent(props: {
       status={props.review.diff().status}
       diffVersion={props.review.diffVersion()}
       detail={props.review.detail}
+      previewFor={props.review.previewFor}
       readFile={props.review.readFile}
       activeFile={props.review.activeFile()}
       onSelectFile={props.review.focusFile}
@@ -276,6 +278,12 @@ function ReviewPanel(props: ReviewPanelProps) {
   })
 
   const sourceActiveItem = createMemo(() => diffs().find((diff) => diff.file === activeDiff()))
+
+  const activePreview = createMemo(() => {
+    const file = activeDiff()
+
+    return file ? props.previewFor(file) : undefined
+  })
 
   // The previewed file's full patch, when its listed patch has no hunks. The request lives as long as the panel.
   const [detailState, setDetailState] = createSignal<ReviewDetailState>(INITIAL_REVIEW_DETAIL_STATE)
@@ -437,17 +445,17 @@ function ReviewPanel(props: ReviewPanelProps) {
       onExpandModeChange={props.state.setExpandMode}
       hasDiffs={diffs().length > 0}
       preview={
-        // Key on the file path, not the diff object identity, so refreshed diff data
-        // updates the mounted preview instead of remounting the whole viewer.
-        <Show when={activeDiff()} keyed>
-          {(file) => (
+        // A file's preview follows its session and comparison across tab switches and diff refreshes.
+        <Show when={activePreview()} keyed>
+          {(preview) => (
             <Show when={activeItem()}>
               {(diff) => (
                 <SessionReviewFilePreviewV2
-                  file={file}
+                  file={preview.file}
+                  viewState={preview}
                   selectionAction={
-                    /\.swift$/i.test(file) && simulator().status === "active"
-                      ? (range) => selectionButton(file, range)
+                    /\.swift$/i.test(preview.file) && simulator().status === "active"
+                      ? (range) => selectionButton(preview.file, range)
                       : undefined
                   }
                   diff={diff()}

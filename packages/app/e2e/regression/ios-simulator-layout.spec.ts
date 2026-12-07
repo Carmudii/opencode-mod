@@ -992,3 +992,219 @@ test("dragging a zoomed inspection pans without selecting and a tap still inspec
   await expect(viewport).toHaveJSProperty("scrollLeft", 0)
   await expect(viewport).toHaveJSProperty("scrollTop", 0)
 })
+
+test("older open chats keep their simulator image while a fresh capture is pending", async ({ page }) => {
+  await pauseCaptureClock(page)
+  const ids = Array.from({ length: 9 }, (_, index) => "ses_chat" + index)
+  await openSession(page, {
+    name: "Three inspections",
+    sessions: ids.map((id) => ({ id, title: id })),
+    seed: { panes: Object.fromEntries(ids.map((id) => [id, { review: true }])), tabs: ids },
+  })
+  await mockReviewPhones(page)
+  const pictures = await screenImages(page, "image/png")
+  const screen = page.getByRole("img", { name: "Simulator screenshot" })
+  let current = 0
+  await page.route("**/ios-simulator/snapshot?*", (route) =>
+    route.fulfill({ json: badgeCapture(pictures[current], ids[current]) }),
+  )
+
+  for (const [index, id] of ids.entries()) {
+    current = index % pictures.length
+
+    if (index) await page.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`).click()
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(screen).toHaveAttribute("src", pictures[current])
+  }
+
+  await page.clock.fastForward(6_000)
+  const read = await holdRoute(page, "**/ios-simulator/snapshot?*")
+
+  try {
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref(ids[0])}"]`).click()
+    await read.arrived
+    await expect(screen).toHaveAttribute("src", pictures[0])
+  } finally {
+    read.release()
+  }
+
+  await expect(screen).toHaveAttribute("src", pictures[2])
+})
+
+test("resized simulator columns follow their titlebar chat and fit narrower windows", async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 900 })
+  const ids = ["ses_first", "ses_second"]
+  await openSession(page, {
+    name: "Resized simulator",
+    sessions: ids.map((id) => ({ id, title: id })),
+    seed: { panes: Object.fromEntries(ids.map((id) => [id, { review: true }])), tabs: ids },
+  })
+  await mockReviewPhones(page)
+  const launch = page.getByRole("button", { name: /^iOS Simulator/ })
+  await launch.click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const tree = panel.getByRole("region", { name: "View hierarchy" })
+  const properties = panel.getByRole("region", { name: "Properties", exact: true })
+  const widths = () => Promise.all([tree, properties].map((pane) => pane.evaluate((el) => el.clientWidth)))
+
+  async function resize(left: number, right: number) {
+    for (const [handle, dx] of [
+      [panel.locator(".sim-tree-resize"), left],
+      [panel.locator(".sim-properties-resize"), -right],
+    ] as const) {
+      await expect(handle).toBeVisible()
+      const box = await handle.boundingBox()
+
+      if (!box) throw new Error("Missing resize handle")
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + dx, y, { steps: 5 })
+      await page.mouse.up()
+    }
+  }
+
+  const initial = await widths()
+  await resize(60, 50)
+  const a = await widths()
+  expect(a[0]).toBeGreaterThan(initial[0] + 50)
+  expect(a[1]).toBeGreaterThan(initial[1] + 40)
+  const tab = (id: string) => page.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`)
+  await tab(ids[1]).click()
+  await launch.click()
+  await resize(-25, -35)
+  const b = await widths()
+  await tab(ids[0]).click()
+  await expect.poll(widths).toEqual(a)
+  await tab(ids[1]).click()
+  await expect.poll(widths).toEqual(b)
+  await tab(ids[0]).click()
+  await page.setViewportSize({ width: 1100, height: 900 })
+  const grid = await tree.evaluate((el) => el.parentElement!.clientWidth)
+  const constrained = await widths()
+  expect(Math.max(...constrained)).toBeLessThanOrEqual(Math.ceil(grid * 0.4))
+  await page.setViewportSize({ width: 1800, height: 900 })
+  await expect.poll(widths).toEqual(a)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole("tab", { name: "More...", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "More options" })
+    .getByRole("button", { name: /^iOS Simulator/ })
+    .click()
+  await expect(panel.locator(".sim-tree-resize")).toBeHidden()
+  await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
+  await expect(tree).toBeVisible()
+  await expect(properties).toBeHidden()
+})
+
+test("simulator zoom and pan return with their chat", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 850 })
+  const ids = ["ses_first", "ses_second"]
+  await openSession(page, {
+    name: "Simulator camera",
+    sessions: ids.map((id) => ({ id, title: id })),
+    seed: { panes: Object.fromEntries(ids.map((id) => [id, { review: true }])), tabs: ids },
+  })
+  const png = await mockReviewPhones(page)
+  await page.route("**/ios-simulator/snapshot?*", (route) =>
+    route.fulfill({ json: { ...badgeCapture(png, "Station"), width: 393, height: 852 } }),
+  )
+  const launch = page.getByRole("button", { name: /^iOS Simulator/ })
+  const tab = (id: string) => page.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`)
+  await launch.click()
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const view = panel.getByRole("region", { name: "Simulator image viewport" })
+  const plus = panel.getByRole("button", { name: "Zoom in", exact: true })
+  const zoom = panel.getByRole("button", { name: "Reset image zoom" })
+
+  for (let i = 0; i < 6; i++) await plus.click()
+  await view.evaluate((el) => el.scrollTo(42, 67))
+  await expect(view).toHaveJSProperty("scrollLeft", 42)
+  await expect(view).toHaveJSProperty("scrollTop", 67)
+  await tab(ids[1]).click()
+  await launch.click()
+  await expect(zoom).toHaveText("100%")
+  await plus.click()
+  await tab(ids[0]).click()
+  await expect(zoom).toHaveText("400%")
+  await expect(view).toHaveJSProperty("scrollLeft", 42)
+  await expect(view).toHaveJSProperty("scrollTop", 67)
+  await tab(ids[1]).click()
+  await expect(zoom).toHaveText("150%")
+  await panel.getByRole("button", { name: /^Simulator device/ }).click()
+  await page.getByRole("option", { name: "Phone B", exact: true }).click()
+  await expect(zoom).toHaveText("100%")
+  await expect(view).toHaveJSProperty("scrollTop", 0)
+})
+
+test("the filtered hierarchy, collapsed branch and scroll return with their chat", async ({ page }) => {
+  const ids = ["ses_first", "ses_second"]
+  await openSession(page, {
+    name: "Inspector hierarchy sessions",
+    sessions: ids.map((id) => ({ id, title: id })),
+    seed: { panes: Object.fromEntries(ids.map((id) => [id, { review: true }])), tabs: ids },
+  })
+  const image = await mockReviewPhones(page)
+
+  const elements = [
+    { identifier: "group", label: "Section", role: "Group", path: [0] },
+    ...Array.from({ length: 72 }, (_, i) => ({
+      identifier: "item-" + i,
+      label: "Item " + i,
+      role: "Button",
+      path: [1, i],
+    })),
+    { identifier: "child", label: "Child", role: "Button", path: [0, 0] },
+  ].map((element) => ({ ...element, x: 0, y: 0, width: 50, height: 20 }))
+
+  let pid = "391"
+  await page.route("**/ios-simulator/snapshot?*", (route) => {
+    const app = {
+      identifier: "",
+      label: "Station",
+      role: "Application",
+      path: [],
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 200,
+      attributes: { pid },
+    }
+
+    return route.fulfill({
+      json: { image, width: 100, height: 200, hierarchyKind: "full", elements: [app, ...elements] },
+    })
+  })
+  const tab = (id: string) => page.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`)
+  const launch = page.getByRole("button", { name: /^iOS Simulator/ })
+  await launch.click()
+  const pane = page.getByRole("region", { name: "View hierarchy" })
+  const section = pane.getByRole("treeitem", { name: "Section Group" })
+  const search = pane.getByRole("textbox")
+  const scroll = pane.locator(".sim-tree-scroll")
+  await section.focus()
+  await section.press("ArrowLeft")
+  await expect(section).toHaveAttribute("aria-expanded", "false")
+  await search.fill("Item")
+  await expect(pane.getByRole("treeitem", { name: "Item 71 Button", exact: true })).toBeAttached()
+  await scroll.evaluate((el) => el.scrollTo(0, 480))
+  await expect(scroll).toHaveJSProperty("scrollTop", 480)
+  await tab(ids[1]).click()
+  await launch.click()
+  await expect(search).toHaveValue("")
+  await expect(section).toHaveAttribute("aria-expanded", "true")
+  await tab(ids[0]).click()
+  await expect(search).toHaveValue("Item")
+  await expect(scroll).toHaveJSProperty("scrollTop", 480)
+  await search.fill("")
+  await expect(section).toHaveAttribute("aria-expanded", "false")
+  await page.getByRole("button", { name: /^Simulator device/ }).click()
+  await page.getByRole("option", { name: "Phone B", exact: true }).click()
+  await expect(section).toHaveAttribute("aria-expanded", "true")
+  await search.fill("Item")
+  pid = "692"
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(search).toHaveValue("")
+  await expect(section).toHaveAttribute("aria-expanded", "true")
+})

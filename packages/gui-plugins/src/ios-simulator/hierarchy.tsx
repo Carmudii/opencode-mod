@@ -4,9 +4,15 @@ import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
 import type Simulator from "./index"
+import type { HierarchyMemory } from "./resume"
 import { focusedHierarchy, hierarchy, visibleNodes, type ElementNode, type HierarchyElement } from "./hierarchy-model"
 
+function branchKey(node: ElementNode) {
+  return JSON.stringify([node.key, node.identifier, node.label, node.role, node.kind])
+}
+
 export default function Hierarchy(props: {
+  memory: HierarchyMemory
   elements: ReadonlyArray<HierarchyElement>
   live?: boolean
   native?: boolean
@@ -18,10 +24,12 @@ export default function Hierarchy(props: {
   sourceFile?(index: number): string | undefined
 }) {
   const ctx = usePlugin<typeof Simulator>()
-  const [query, setQuery] = createSignal("")
-  const [branches, setBranches] = createSignal(new Map<string, boolean>())
+  const memory = props.memory
+  const saved = memory.view
+  const [query, setQuery] = createSignal(saved?.query ?? "")
+  const [branches, setBranches] = createSignal(saved?.branches ?? new Map<string, boolean>())
   const [focused, focus] = createSignal("")
-  const [showAll, setShowAll] = createSignal<boolean>()
+  const [showAll, setShowAll] = createSignal(saved?.all)
   const full = () => showAll() ?? !props.live
   const raw = createMemo(() => hierarchy(props.elements, props.native))
   const compact = createMemo(() => (props.native ? raw() : focusedHierarchy(raw())))
@@ -57,7 +65,7 @@ export default function Hierarchy(props: {
     const saved = branches()
 
     for (const node of tree().nodes.values()) {
-      if (node.children.length && (saved.get(node.key) ?? !node.kind)) open.add(node.key)
+      if (node.children.length && (saved.get(branchKey(node)) ?? !node.kind)) open.add(node.key)
     }
 
     return open
@@ -71,7 +79,16 @@ export default function Hierarchy(props: {
   const [pane, setPane] = createSignal<HTMLElement>()
   let scroll!: HTMLDivElement
   let container: HTMLDivElement | undefined
-  onMount(() => setPane(scroll))
+  let top = saved?.top ?? 0
+
+  onMount(() => {
+    setPane(scroll)
+
+    if (top) scroll.scrollTop = top
+  })
+  onCleanup(() => {
+    memory.view = { query: query(), branches: branches(), top, all: showAll(), selected: selectedKey() }
+  })
 
   const virtualizer = createVirtualizer<HTMLElement, HTMLDivElement>({
     get enabled() {
@@ -120,11 +137,14 @@ export default function Hierarchy(props: {
     })
   }
 
+  let resumeFilter = !!saved?.query
   createKeyed(
     () => rows()[firstMatch()]?.node.key,
     (key) => {
       focus(key)
-      reveal(key)
+
+      if (!resumeFilter) reveal(key)
+      resumeFilter = false
     },
   )
 
@@ -140,7 +160,12 @@ export default function Hierarchy(props: {
       ? ctx.t("simTreeOther")
       : node.label || node.identifier || node.role || ctx.t("simTreeContainer")
 
+  let restoredSelection = saved?.selected
   createKeyed(selectedKey, (key) => {
+    const previous = restoredSelection
+    restoredSelection = undefined
+
+    if (previous === key) return
     const selected = raw().nodes.get(key)
 
     if (!selected) return
@@ -153,8 +178,8 @@ export default function Hierarchy(props: {
       const next = new Map(previous)
 
       for (let parent = node.parent; parent; parent = parent.parent) {
-        if (parent.kind) next.set(parent.key, true)
-        else next.delete(parent.key)
+        if (parent.kind) next.set(branchKey(parent), true)
+        else next.delete(branchKey(parent))
       }
 
       return next
@@ -168,8 +193,10 @@ export default function Hierarchy(props: {
     setBranches((previous) => {
       const next = new Map(previous)
 
-      if (next.has(node.key)) next.delete(node.key)
-      else next.set(node.key, !!node.kind)
+      const key = branchKey(node)
+
+      if (next.has(key)) next.delete(key)
+      else next.set(key, !!node.kind)
 
       return next
     })
@@ -252,7 +279,7 @@ export default function Hierarchy(props: {
           onInput={(event) => setQuery(event.currentTarget.value)}
         />
       </div>
-      <div class="sim-tree-scroll" ref={scroll}>
+      <div class="sim-tree-scroll" ref={scroll} onScroll={(event) => (top = event.currentTarget.scrollTop)}>
         <div
           role="tree"
           aria-label={ctx.t("simTreeTitle")}

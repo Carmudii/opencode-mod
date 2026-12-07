@@ -259,8 +259,8 @@ export function createLineCommentDriver<T extends SavedLineComment>(props: LineC
   }
 }
 
-function createLocalLineCommentMachine(): LineCommentMachine {
-  const [mode, setMode] = createSignal(IDLE_LINE_COMMENT_MODE)
+export function createLocalLineCommentMachine(initial: LineCommentMode = IDLE_LINE_COMMENT_MODE): LineCommentMachine {
+  const [mode, setMode] = createSignal(initial)
 
   return {
     mode,

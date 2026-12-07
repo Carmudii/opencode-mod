@@ -27,6 +27,7 @@ type LineCommentControllerV2Props<T extends SavedLineComment> = {
   comments: Accessor<T[]>
   draftKey: Accessor<string>
   label: string
+  autofocus?: Accessor<boolean>
   machine?: LineCommentMachine
   onSyncSelected?: (range: SelectedLineRange | null) => void
   getSide: (range: SelectedLineRange) => "additions" | "deletions"
@@ -50,6 +51,7 @@ type CommentProps = {
 }
 
 type DraftProps = {
+  autofocus?: boolean
   value: string
   onInput: (value: string) => void
   onCancel: VoidFunction
@@ -79,6 +81,7 @@ function lineCommentElementV2(view: Accessor<CommentProps>) {
       {(editor) => (
         <div data-prevent-autofocus="" data-comment-id={view().id} onMouseDown={(event) => event.stopPropagation()}>
           <LineCommentEditor
+            autofocus={editor().autofocus}
             value={editor().value}
             onInput={editor().onInput}
             onCancel={editor().onCancel}
@@ -98,6 +101,7 @@ function lineCommentDraftElementV2(view: Accessor<DraftProps>) {
   return (
     <div data-prevent-autofocus="" onMouseDown={(event) => event.stopPropagation()}>
       <LineCommentEditor
+        autofocus={view().autofocus}
         value={view().value}
         onInput={view().onInput}
         onCancel={view().onCancel}
@@ -153,6 +157,9 @@ export function createLineCommentControllerV2<T extends SavedLineComment>(props:
         get editor() {
           return item().editing
             ? {
+                get autofocus() {
+                  return props.autofocus?.()
+                },
                 get value() {
                   return item().editText
                 },
@@ -176,6 +183,9 @@ export function createLineCommentControllerV2<T extends SavedLineComment>(props:
       }
     },
     renderDraft: () => ({
+      get autofocus() {
+        return props.autofocus?.()
+      },
       get value() {
         return driver.view().draftText
       },

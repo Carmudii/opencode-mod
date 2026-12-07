@@ -1,4 +1,4 @@
-import type { MountedSession, ServerRef } from "@opencode/plugin/gui"
+import { createKeyed, type MountedSession, type ServerRef, type ShellTab } from "@opencode/plugin/gui"
 import type { ElementLocator, Snapshot } from "./review-evidence"
 import type { SceneCapture } from "./debugger-scene"
 import type { IosReview } from "@opencode/schema/ios-review"
@@ -9,9 +9,27 @@ export type Mode = "Inspect" | "Interact"
 
 export type Capture = { udid: string; scene: number; revision: number; detail: Detail; shot: Snapshot; at: string }
 
+export type LivePreview = Pick<Capture, "udid" | "at"> & {
+  shot: Pick<Snapshot, "elements" | "width" | "height" | "hierarchyKind">
+}
+
+export type CameraMemory = {
+  saved?: { udid: string; width: number; aspect: number; zoom: number; pan: boolean; left: number; top: number }
+}
+
+export type HierarchyMemory = {
+  scope: string
+  view?: { query: string; branches: Map<string, boolean>; top: number; all?: boolean; selected?: string }
+}
+
 type Devices = Awaited<ReturnType<ServerRef["client"]["experimental"]["iosSimulator"]["devices"]>>["devices"]
 
 export type SimulatorResume = {
+  hierarchy?: HierarchyMemory
+  captureCamera?: CameraMemory
+  liveCamera?: CameraMemory
+  treeWidth?: number
+  propertiesWidth?: number
   mode: Mode
   detail: Detail
   scene: number
@@ -27,30 +45,85 @@ export type SimulatorResume = {
   layers?: { capture: SceneCapture; received: number; request: number }
   layerSelection?: { udid: string; scene: number; target: IosReview.ViewHierarchy }
   selection?: { udid: string; scene: number } & ElementLocator
-  lastFrame?: { udid: string; frame: { image: string; width: number; height: number } }
+  live?: { scene: number; capture: LivePreview; index?: number }
+  lastFrame?: {
+    udid: string
+    scene: number
+    revision: number
+    still?: true
+    frame: { image: string; width: number; height: number }
+  }
 }
 
-// Keep only the two most recently visited simulator panels in this window. Images never enter durable storage.
-export function simulatorResumes() {
-  type Entry = { client: ServerRef["client"]; directory: string; resume: SimulatorResume }
+// Session controls follow their open shell tab. Only recent panels retain the large pixel/scene payloads.
+export function simulatorResumes(tabs: () => readonly ShellTab[]) {
+  type Entry = { tab: string; client: ServerRef["client"]; directory: string; resume: SimulatorResume }
 
   const sessions = new Map<string, Entry>()
+  const recent = new Set<SimulatorResume>()
+  let previous = new Set<string>()
+
+  createKeyed(
+    () => new Set(tabs().map((tab) => tab.key)),
+    (open) => {
+      for (const [key, entry] of sessions) {
+        if (!previous.has(entry.tab) || open.has(entry.tab)) continue
+        recent.delete(entry.resume)
+        sessions.delete(key)
+      }
+
+      previous = open
+    },
+  )
 
   return (session: MountedSession) => {
-    const { key, directory } = session
+    const { key, directory, tab } = session
     const client = session.server.client
     const last = sessions.get(key)
 
     const entry: Entry =
       last?.client === client && last.directory === directory
         ? last
-        : { client, directory, resume: { mode: "Inspect", detail: "full", scene: 0, revision: 0, discovery: 0 } }
+        : { tab, client, directory, resume: { mode: "Inspect", detail: "full", scene: 0, revision: 0, discovery: 0 } }
 
+    if (last) recent.delete(last.resume)
+    entry.tab = tab
     sessions.delete(key)
     sessions.set(key, entry)
-    const oldest = sessions.keys().next()
+    recent.add(entry.resume)
+    const oldest = recent.values().next()
 
-    if (sessions.size > 2 && !oldest.done) sessions.delete(oldest.value)
+    if (recent.size > 8 && !oldest.done) {
+      const state = oldest.value
+      const capture = state.capture
+
+      if (state.mode === "Inspect" && capture?.scene === state.scene && capture.revision === state.revision) {
+        const { image, width, height } = capture.shot
+        state.lastFrame = {
+          udid: capture.udid,
+          scene: capture.scene,
+          revision: capture.revision,
+          still: true,
+          frame: { image, width, height },
+        }
+      }
+
+      state.capture = undefined
+      state.layers = undefined
+      state.screenHierarchy = undefined
+      recent.delete(state)
+
+      // Keep one display-only image for older open tabs, newest first. Charge two bytes per data URL character.
+      let remaining = 16 * 1024 * 1024
+
+      for (const { resume } of Array.from(sessions.values()).reverse()) {
+        if (!resume.lastFrame || recent.has(resume)) continue
+        const bytes = resume.lastFrame.frame.image.length * 2
+
+        if (bytes <= remaining) remaining -= bytes
+        else resume.lastFrame = undefined
+      }
+    }
 
     return entry.resume
   }

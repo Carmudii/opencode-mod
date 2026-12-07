@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } fro
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import Viewport from "./viewport"
+import type { CameraMemory } from "./resume"
 import { matchesSimulatorImage, type PresentedInspection } from "./inspection-frames"
 import { liveFrame, matchesCalibratedSize, type FrameProps, type Picture } from "./live-frame"
 import { simulatorPointer } from "./pointer"
@@ -21,6 +22,8 @@ export default function Controls(
   props: FrameProps & {
     paired?: PresentedInspection
     fallback?: DisplayFrame
+    still?: DisplayFrame
+    camera: CameraMemory
     handoff?: DisplayFrame
     onHandoffReady?: () => void
     draining?: boolean
@@ -165,10 +168,10 @@ export default function Controls(
   const full = () => pending() >= 8
 
   const picture = () => {
-    const frame = pinned() ?? (props.handoff && !live.ready() ? undefined : live.photo())
+    const frame = pinned() ?? (props.still || (props.handoff && !live.ready()) ? undefined : live.photo())
 
     if (frame) return frame
-    const fallback = props.handoff ?? props.fallback
+    const fallback = props.handoff ?? props.still ?? props.fallback
 
     if (
       fallback &&
@@ -742,6 +745,8 @@ export default function Controls(
   return (
     <>
       <Viewport
+        memory={props.camera}
+        udid={props.udid}
         aspect={layout()?.aspect}
         imageWidth={layout()?.imageWidth}
         passive={!interactive() && !props.watching}

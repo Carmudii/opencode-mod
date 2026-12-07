@@ -10,6 +10,7 @@ import { elementLocator, matchingElement, type Component } from "./review-eviden
 import { relocateLayer, screenTargets, selectedLayer, type SceneCapture } from "./debugger-scene"
 import { accessibilityTargets } from "./ax-screen-targets"
 import Viewport from "./viewport"
+import type { CameraMemory } from "./resume"
 import MeasurementOverlay from "./measurement-overlay"
 import type { Target } from "./measurements"
 import measurementCss from "./measurement-overlay.css?inline"
@@ -194,6 +195,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     }
 
     setComparing(undefined)
+
     if (selected === index) {
       props.onHover(undefined)
       props.onDeselect()
@@ -325,7 +327,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
 }
 
 export default function InspectorCanvas(
-  props: InspectorOverlayProps & { scrollPicture?: string; scrollPending?: boolean },
+  props: InspectorOverlayProps & { camera: CameraMemory; scrollPicture?: string; scrollPending?: boolean },
 ) {
   const ctx = usePlugin<typeof Simulator>()
   const [tools, setTools] = createSignal<JSX.Element>()
@@ -333,6 +335,8 @@ export default function InspectorCanvas(
 
   return (
     <Viewport
+      memory={props.camera}
+      udid={props.capture.udid}
       aspect={shot().width / shot().height}
       imageWidth={shot().width}
       dragToPan={!props.drawing}

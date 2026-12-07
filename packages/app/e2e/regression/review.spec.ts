@@ -2853,3 +2853,132 @@ test("saving deep line comments keeps keyboard input in Git review", async ({ pa
   await expect(panel.getByText("Check price81", { exact: true })).toBeVisible()
   await expect(workspace.editor).toHaveText("Intentional chat")
 })
+
+test("a titlebar session round trip preserves each review draft and its place in the diff", async ({ page }) => {
+  const file = "Quote.swift"
+
+  const sessions = [
+    { id: "ses_resume_a", title: "Alpha review" },
+    { id: "ses_resume_b", title: "Beta review" },
+  ]
+
+  const patch = [
+    `diff --git a/${file} b/${file}`,
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    "@@ -0,0 +1,130 @@",
+    ...Array.from({ length: 130 }, (_, i) => `+let price${i} = ${i}`),
+    "",
+  ].join("\n")
+
+  const workspace = await openSession(page, {
+    name: "Resume",
+    sessions,
+    seed: {
+      panes: Object.fromEntries(sessions.map(({ id }) => [id, { review: true }])),
+      storage: reviewTabs("C:/OpenCode/Resume", ...sessions.map(({ id }) => id)),
+    },
+    vcsDiff: [fileDiff("A.swift"), { ...fileDiff(file), patch }],
+  })
+
+  const panel = page.locator("#review-panel").filter({ visible: true })
+  const viewer = panel.locator('[data-slot="session-review-v2-diff-scroll"]')
+  const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+  const draft = editor.getByRole("textbox")
+  const fileName = panel.locator('[data-slot="session-review-v2-file-name"]')
+
+  const switchTo = async (title: string) => {
+    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+    await expectSessionTitle(page, title)
+  }
+
+  const startDraft = async (index: number, text: string) => {
+    await panel.getByRole("treeitem", { name: file }).click()
+    await expect(fileName).toHaveText(file)
+    await expect(draft).toHaveCount(0)
+    await viewer.evaluate(
+      (element, offset) => {
+        element.scrollTop = offset
+      },
+      index * 24 - 260,
+    )
+
+    const row = viewer
+      .locator('diffs-container [data-line-type="change-addition"][data-line]')
+      .filter({ hasText: `let price${index} = ${index}` })
+
+    await row.hover()
+    await panel.getByRole("button", { name: "Comment", exact: true }).press("Enter")
+    await draft.fill(text)
+
+    return viewer.evaluate((element) => element.scrollTop)
+  }
+
+  const alphaTop = await startDraft(81, "Check the Alpha quote")
+  await switchTo("Beta review")
+  await expect(fileName).toHaveText("A.swift")
+  await switchTo("Alpha review")
+  await expect(draft).toHaveValue("Check the Alpha quote")
+  await expect(draft).toBeInViewport()
+  await expect.poll(() => viewer.evaluate((element) => element.scrollTop)).toBe(alphaTop)
+  await switchTo("Beta review")
+  const betaTop = await startDraft(29, "Check the Beta quote")
+  expect(alphaTop).toBeGreaterThan(betaTop)
+  const pending = await holdRoute(page, "**/vcs/diff?*", { method: "GET" })
+
+  try {
+    await switchTo("Alpha review")
+    await expect(fileName).toHaveText(file)
+    await expect(draft).toHaveValue("Check the Alpha quote")
+    await expect.poll(() => viewer.evaluate((element) => element.scrollTop)).toBe(alphaTop)
+  } finally {
+    pending.release()
+  }
+
+  await editor.getByRole("button", { name: "Comment", exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  await expect(panel.getByText("Check the Alpha quote", { exact: true })).toBeVisible()
+  await page.keyboard.type("x")
+  await expect(workspace.editor.filter({ visible: true })).toHaveText("")
+  await switchTo("Beta review")
+  await expect(draft).toHaveValue("Check the Beta quote")
+  await expect.poll(() => viewer.evaluate((element) => element.scrollTop)).toBe(betaTop)
+})
+
+test("the Git changes filter follows the active titlebar session", async ({ page }) => {
+  const sessions = [
+    { id: "ses_filter_alpha", title: "Alpha review" },
+    { id: "ses_filter_beta", title: "Beta review" },
+  ]
+
+  await openSession(page, {
+    name: "Filters",
+    sessions,
+    seed: {
+      panes: Object.fromEntries(sessions.map(({ id }) => [id, { review: true }])),
+      storage: reviewTabs("C:/OpenCode/Filters", ...sessions.map(({ id }) => id)),
+    },
+    vcsDiff: [fileDiff("Alpha.swift"), fileDiff("Beta.swift")],
+  })
+
+  const panel = page.locator("#review-panel").filter({ visible: true })
+  const filter = panel.getByRole("searchbox", { name: "Filter files" })
+
+  const switchTo = async (title: string) => {
+    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+    await expectSessionTitle(page, title)
+  }
+
+  await filter.fill("Alpha")
+  await expect(panel.locator('button[data-path="Alpha.swift"]')).toBeVisible()
+  await switchTo("Beta review")
+  await expect(filter).toHaveValue("")
+  await filter.fill("Beta")
+  await expect(panel.locator('button[data-path="Beta.swift"]')).toBeVisible()
+  await switchTo("Alpha review")
+  await expect(filter).toHaveValue("Alpha")
+  await expect(panel.locator('button[data-path="Beta.swift"]')).toHaveCount(0)
+  await switchTo("Beta review")
+  await expect(filter).toHaveValue("Beta")
+  await expect(panel.locator('button[data-path="Alpha.swift"]')).toHaveCount(0)
+})

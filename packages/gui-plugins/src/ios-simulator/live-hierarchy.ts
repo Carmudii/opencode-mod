@@ -3,7 +3,7 @@ import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
 import { sameTargetGeometry } from "./api"
 import { elementLocator, matchingElement } from "./review-evidence"
 import type { Picture } from "./live-frame"
-import type { Capture } from "./resume"
+import type { Capture, LivePreview } from "./resume"
 
 type Api = ServerRef["client"]["experimental"]["iosSimulator"]
 
@@ -27,7 +27,7 @@ type Observation = Pick<Tree, "udid" | "capturedAt" | "elements" | "width" | "he
 
 export function liveHierarchy(
   source: () => Device | undefined,
-  initial: (key: Device) => { capture: Capture; index?: number } | undefined,
+  initial: (key: Device) => { capture: LivePreview; index?: number } | undefined,
   displayed: () => Picture | undefined,
   scrollLane?: () => (() => object | undefined) | undefined,
 ) {

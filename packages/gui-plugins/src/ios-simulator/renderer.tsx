@@ -8,7 +8,7 @@ import { simulatorResumes } from "./resume"
 
 const setup: Plugin.Setup<typeof Simulator> = (ctx) => {
   ctx.add(Style, fieldColors)
-  const resume = simulatorResumes()
+  const resume = simulatorResumes(() => ctx.tabs.list())
   const Reverse = lazy(() => import("./reverse"))
   const Inspector = lazy(() => import("./panel"))
   onCleanup(onIdle(() => void Inspector.preload()))

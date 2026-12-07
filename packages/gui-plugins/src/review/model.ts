@@ -1,5 +1,6 @@
 import type { FileDiffInfo } from "@opencode/client/promise"
 import type { SessionReviewLineComment } from "@opencode/session-ui/session-review"
+import type { SessionReviewFileViewState } from "@opencode/session-ui/v2/session-review-file-preview-v2"
 import { previewSelectedLines } from "@opencode/session-ui/pierre/selection-bridge"
 import { artifactMime } from "@opencode/util/artifact"
 import { bytesToBase64 } from "@opencode/util/base64"
@@ -87,6 +88,23 @@ type FileSelection = { startLine: number; endLine: number; startChar: number; en
 
 export type Demand = { tree: number; files: number; panel: number; details: number }
 
+type FilePreview = SessionReviewFileViewState & { readonly file: string }
+
+type ReviewSessionView = {
+  client: MountedSession["server"]["client"]
+  directory: string
+  filter: Accessor<string>
+  setFilter(value: string): void
+  target?: ReviewDiffTarget
+  files: Map<string, FilePreview>
+}
+
+/** The host keeps a session's store handle until its shell tab closes. Only the handle is used as a key. */
+export type ReviewSessionViews = WeakMap<
+  ReturnType<SetupContext<typeof Review>["stores"]["session"]>,
+  ReviewSessionView
+>
+
 /** The narrow review's list and the animation frame that restores its scroll or scrolls it to a focused file. */
 type ScrollTarget = { element?: HTMLDivElement; frame?: number }
 
@@ -114,6 +132,7 @@ export function createReviewModel(input: {
   screen: SessionScreen
   view: Accessor<MountedSession>
   demand: Demand
+  sessionViews: ReviewSessionViews
 }) {
   const ctx = input.ctx
   const screen = input.screen
@@ -121,9 +140,6 @@ export function createReviewModel(input: {
   const layout = ctx.layout
   const queryClient = useQueryClient()
   const directory = () => screen.file.root
-
-  // The filter is transient by design: a persisted filter would silently hide files after a reload.
-  const [filter, setFilter] = createSignal("")
 
   // The machines keep numbers, not the visit objects that tell routing visits apart.
   const visits = { ids: new WeakMap<MountedSession["visit"], number>(), last: 0 }
@@ -175,6 +191,21 @@ export function createReviewModel(input: {
   // session's choice, so nothing shows them or requests their diff, and changes wait to apply over the stored state.
   const saved = createMemo(() => ctx.stores.session(view()))
   const stored = () => saved().value
+
+  // Keep filters and unsaved comments in memory for the lifetime of the open session.
+  const localView = createMemo(() => {
+    const session = view()
+    const client = session.server.client
+    const owner = saved()
+    const previous = input.sessionViews.get(owner)
+
+    if (previous?.client === client && previous.directory === session.directory) return previous
+    const [filter, setFilter] = createSignal("")
+    const entry: ReviewSessionView = { client, directory: session.directory, filter, setFilter, files: new Map() }
+    input.sessionViews.set(owner, entry)
+
+    return entry
+  })
 
   const update: ReturnType<typeof ctx.stores.session>["update"] = (mutation) => saved().update(mutation)
 
@@ -256,6 +287,26 @@ export function createReviewModel(input: {
     undefined,
     { equals: sameDiffContext },
   )
+
+  const previewFor = (file: string) => {
+    const context = diffContext()
+
+    if (context.kind !== "ready") return
+    const entry = localView()
+
+    if (!entry.target || !sameReviewDiffTarget(entry.target, context.target)) {
+      entry.files.clear()
+      entry.target = context.target
+    }
+
+    const previous = entry.files.get(file)
+
+    if (previous) return previous
+    const preview: FilePreview = { file }
+    entry.files.set(file, preview)
+
+    return preview
+  }
 
   // One diff machine and its driver. The diffs a target last loaded stay in the query cache under `key`, so returning
   // to a mode or directory shows them at once.
@@ -1067,6 +1118,7 @@ export function createReviewModel(input: {
     screen,
     view,
     activeFile,
+    previewFor,
     // The mode picker waits for the stored mode.
     canReview: () => !!view().project && !!stored(),
     comments: {
@@ -1112,8 +1164,8 @@ export function createReviewModel(input: {
     initializingGit: () => isInitializingGit(initGitState(), view().key),
     readFile,
     mode,
-    filter,
-    setFilter: (value: string) => void setFilter(value),
+    filter: () => localView().filter(),
+    setFilter: (value: string) => localView().setFilter(value),
     open: () => stored()?.open ?? [],
     setOpen: (next: string[]) =>
       update((draft) => {

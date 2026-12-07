@@ -659,7 +659,9 @@ function preserve(viewer: Viewer) {
 
   if (!high) return () => {}
 
-  const top = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top
+  // Measure in scroll-content coordinates so a concurrent scroll is not mistaken for layout shift.
+  const offset = () => viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop
+  const top = offset()
   const prev = viewer.container.style.minHeight
   viewer.container.style.minHeight = `${Math.ceil(high)}px`
 
@@ -670,8 +672,7 @@ function preserve(viewer: Viewer) {
     done = true
     viewer.container.style.minHeight = prev
 
-    const next = viewer.wrapper.getBoundingClientRect().top - root.getBoundingClientRect().top
-    const delta = next - top
+    const delta = offset() - top
 
     if (delta) root.scrollTop += delta
   }

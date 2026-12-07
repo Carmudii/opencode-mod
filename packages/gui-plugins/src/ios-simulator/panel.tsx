@@ -54,7 +54,7 @@ import {
   type Component,
   type ElementLocator,
 } from "./review-evidence"
-import type { Detail, Mode, SimulatorResume } from "./resume"
+import type { Detail, HierarchyMemory, Mode, SimulatorResume } from "./resume"
 import System from "./system"
 import css from "./panel.css?inline"
 import hierarchyCss from "./hierarchy.css?inline"
@@ -71,6 +71,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const panel = usePanel()
   ctx.add(Style, [css, hierarchyCss, layoutOverlayCss, debuggerCss].join("\n"))
   const resume = props.resume
+  const captureCamera = (resume.captureCamera ??= {})
+  const liveCamera = (resume.liveCamera ??= {})
   const [mode, setMode] = createSignal<Mode>(resume.mode)
   const inspect = () => mode() === "Inspect"
   const [view3D, setView3D] = createSignal(resume.view3D ?? false)
@@ -81,8 +83,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [layerRevision, recaptureLayers] = createSignal(resume.layerRevision ?? 0)
   const [lastLayers, setLastLayers] = createSignal(resume.layers?.capture)
   const [side, setSide] = createSignal<Side>()
-  const [treeWidth, setTreeWidth] = createSignal<number>()
-  const [propertiesWidth, setPropertiesWidth] = createSignal<number>()
+  const [treeWidth, setTreeWidth] = createSignal(resume.treeWidth)
+  const [propertiesWidth, setPropertiesWidth] = createSignal(resume.propertiesWidth)
   let treePane: HTMLElement | undefined
   let propertiesPane: HTMLElement | undefined
   let paneTrigger: HTMLElement | undefined
@@ -114,6 +116,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   onCleanup(() => {
     resume.scene = scene()
     resume.detail = detail()
+    resume.treeWidth = treeWidth()
+    resume.propertiesWidth = propertiesWidth()
     resume.mode = mode()
     resume.view3D = view3D()
     resume.layerRevision = layerRevision()
@@ -335,9 +339,37 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       watchSeed = undefined
 
       if (seed?.capture.udid === key.udid && seed.sessionID === key.sessionID && seed.scene === key.scene) return seed
+      const last = resume.live
+
+      if (last?.capture.udid === key.udid && last.scene === key.scene) return last
     },
     () => observed()?.(),
     () => (awaitingScroll() !== undefined && scrollLane() ? laneStamp : undefined),
+  )
+
+  // Save display facts only. A remounted Live reader starts without a cursor or verified hit targets.
+  createKeyed(
+    () => {
+      const tree = live.tree()
+
+      return tree?.cursor ? { tree, scene: scene(), index: live.selected() } : undefined
+    },
+    ({ tree, scene, index }) => {
+      resume.live = {
+        scene,
+        capture: {
+          udid: tree.udid,
+          at: tree.capturedAt,
+          shot: {
+            elements: tree.elements,
+            width: tree.width,
+            height: tree.height,
+            hierarchyKind: tree.hierarchyKind,
+          },
+        },
+        index,
+      }
+    },
   )
 
   createKeyed(
@@ -1299,6 +1331,31 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   const historical = () => (!inspect() && scopedSidebar()) || undefined
 
+  const hierarchyMemory = createMemo<HierarchyMemory>(() => {
+    const capture = current()
+    const native = capture?.native?.scene
+    const tree = watching() ? live.tree() : capture?.shot
+    const root = tree?.elements[0]
+    const app = root?.path?.length === 0 && root.role.endsWith("Application") ? root : undefined
+
+    const scope = JSON.stringify([
+      deviceId(),
+      scene(),
+      watching(),
+      tree?.hierarchyKind,
+      native?.runtimeSessionId,
+      native?.bundleId,
+      app?.attributes?.bundleIdentifier,
+      app?.attributes?.pid,
+      app?.identifier,
+      app?.label,
+    ])
+
+    if (historical() || !tree) return { scope }
+
+    return resume.hierarchy?.scope === scope ? resume.hierarchy : (resume.hierarchy = { scope })
+  })
+
   createKeyed(
     () => {
       const saved = scopedSidebar()
@@ -1938,6 +1995,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   function toggleLive() {
     if (frozen()) return
     const watch = !liveMode()
+
+    if (watch) liveCamera.saved = undefined
+    else captureCamera.saved = undefined
     const tree = live.tree()
     const element = liveElement()
     const displayed = watch ? current() : undefined
@@ -1975,6 +2035,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   function changeMode(value: Mode) {
     if (value === mode()) return
+
+    if (!livePreference().value?.enabled) {
+      if (value === "Inspect") captureCamera.saved = undefined
+      else liveCamera.saved = undefined
+    }
+
     const transfer = value === "Inspect" && !packet() && !scrollDrain() ? warm() : undefined
     const ready = transfer?.ready
     const udid = deviceId()
@@ -2262,6 +2328,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 onClick={() => {
                   requestInspection(undefined)
                   setPreview(undefined)
+                  resume.live = undefined
                   refreshElements((value) => value + 1)
                 }}
               >
@@ -2478,20 +2545,25 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             }
           >
             {(elements) => (
-              <Hierarchy
-                elements={elements()}
-                live={historical()?.live ?? watching()}
-                native={historical()?.native ?? !!current()?.native}
-                selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
-                onSelect={(index) => {
-                  if (!inspect() || scrollPending()) return
+              <Show keyed when={hierarchyMemory()}>
+                {(memory) => (
+                  <Hierarchy
+                    memory={memory}
+                    elements={elements()}
+                    live={historical()?.live ?? watching()}
+                    native={historical()?.native ?? !!current()?.native}
+                    selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
+                    onSelect={(index) => {
+                      if (!inspect() || scrollPending()) return
 
-                  if (!watching()) return pick(index)
-                  pickLive(index)
-                }}
-                onHover={(index) => inspect() && setHover(index)}
-                onFocusElement={(index) => inspect() && setHover(index)}
-              />
+                      if (!watching()) return pick(index)
+                      pickLive(index)
+                    }}
+                    onHover={(index) => inspect() && setHover(index)}
+                    onFocusElement={(index) => inspect() && setHover(index)}
+                  />
+                )}
+              </Show>
             )}
           </Show>
         </aside>
@@ -2601,6 +2673,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 when={current()}
                 fallback={
                   <Controls
+                    camera={liveCamera}
                     udid={udid}
                     paired={inspect() ? undefined : packet()}
                     api={api()}
@@ -2697,13 +2770,26 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                       </Show>
                     }
                     onLoading={(read) => setScreenLoading(() => read)}
+                    still={
+                      inspect() &&
+                      !watching() &&
+                      resume.lastFrame?.still &&
+                      resume.lastFrame.udid === udid &&
+                      resume.lastFrame.scene === scene() &&
+                      resume.lastFrame.revision === revision()
+                        ? resume.lastFrame.frame
+                        : undefined
+                    }
                     fallback={
-                      (!inspect() || watching()) && resume.lastFrame?.udid === udid
+                      (!inspect() || watching()) &&
+                      resume.lastFrame?.udid === udid &&
+                      resume.lastFrame.scene === scene() &&
+                      resume.lastFrame.revision === revision()
                         ? resume.lastFrame.frame
                         : sameDevice()?.shot
                     }
                     onLastFrame={(id, frame) => {
-                      resume.lastFrame = { udid: id, frame }
+                      resume.lastFrame = { udid: id, scene: scene(), revision: revision(), frame }
                     }}
                   />
                 }
@@ -2714,6 +2800,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     keyed
                     fallback={
                       <InspectorCanvas
+                        camera={captureCamera}
                         capture={f()}
                         scrollPicture={sdkCapture() ? undefined : scrollPicture()}
                         scrollPending={scrollPending() && (!sdkCapture() || swiping() || packet() === scrollPacket)}
