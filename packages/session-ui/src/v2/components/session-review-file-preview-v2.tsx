@@ -102,6 +102,7 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
     draftKey: () => props.file,
     getSide: selectionSide,
     onSubmit: ({ comment, selection, send }) => {
+      if (!send) scrollRef?.focus({ preventScroll: true })
       props.onLineComment?.({
         file: props.file,
         selection,
@@ -111,6 +112,7 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
       })
     },
     onUpdate: ({ id, comment, selection, send }) => {
+      if (!send) scrollRef?.focus({ preventScroll: true })
       props.onLineCommentUpdate?.({
         id,
         file: props.file,
@@ -289,7 +291,7 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
             <span data-slot="session-review-v2-file-path">{getDirectory(props.file)}</span>
           </Show>
         </div>
-        <div data-slot="session-review-v2-file-diff">
+        <div data-slot="session-review-v2-file-diff" data-selection-action={props.selectionAction ? "" : undefined}>
           <Show when={sourceRange()} keyed>
             {(range) => props.selectionAction?.(range)}
           </Show>
@@ -301,6 +303,8 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
           scrollRef = el
         }}
         data-slot="session-review-v2-diff-scroll"
+        data-owns-typing
+        tabIndex={0}
       >
         <Show
           when={placeholder()}

@@ -402,6 +402,14 @@
   margin-inline-start: auto;
   background-color: var(--v2-background-bg-base);
 
+  /* Leave room for the selection button so saving a Swift comment keeps its line in place. */
+  &[data-selection-action] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+  }
+
   &::before {
     content: "";
     position: absolute;
@@ -428,6 +436,7 @@
     background-color: var(--v2-background-bg-base);
   }
 
+  [data-component="button-v2"],
   [data-component="diff-changes"] {
     position: relative;
     z-index: 1;

@@ -370,12 +370,19 @@ export interface Comments {
    */
   list(file?: string): readonly Comment[]
   /**
-   * Adds a comment and focuses it.
+   * Adds a comment and requests that its view reveal it by default.
    *
    * @param input - The comment without its id and time.
+   * @param options - Controls whether the view reveals the saved comment.
    * @returns The comment with its id and time.
    */
-  add(input: Omit<Comment, "id" | "time">): Comment
+  add(
+    input: Omit<Comment, "id" | "time">,
+    options?: {
+      /** Set to false when the comment is already in view. Defaults to true. */
+      reveal?: boolean
+    },
+  ): Comment
   /**
    * Replaces a comment's text. An unknown id does nothing.
    *

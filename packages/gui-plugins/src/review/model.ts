@@ -868,7 +868,11 @@ export function createReviewModel(input: {
 
   const addComment = (comment: SessionReviewLineComment) => {
     const selection = selectionFromLines(comment.selection)
-    const saved = screen.comment.add({ file: comment.file, selection: comment.selection, comment: comment.comment })
+
+    const saved = screen.comment.add(
+      { file: comment.file, selection: comment.selection, comment: comment.comment },
+      { reveal: !!comment.send },
+    )
 
     screen.composer.attach({
       type: "file",

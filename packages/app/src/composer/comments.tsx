@@ -122,7 +122,7 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 
   const list = (file: string) => store.comments[file] ?? []
 
-  const add = (input: Omit<LineComment, "id" | "time">) => {
+  const add = (input: Omit<LineComment, "id" | "time">, options?: { reveal?: boolean }) => {
     const next: LineComment = {
       id: uuid(),
       time: Date.now(),
@@ -132,7 +132,8 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 
     batch(() => {
       setStore("comments", input.file, (items) => [...(items ?? []), next])
-      dispatchFocus({ type: "focus.set", target: { file: input.file, id: next.id } })
+
+      if (options?.reveal !== false) dispatchFocus({ type: "focus.set", target: { file: input.file, id: next.id } })
     })
 
     return next
@@ -261,7 +262,7 @@ export const { use: useComments, provider: CommentsProvider } = createSimpleCont
       ready: () => session().ready(),
       list: (file: string) => session().list(file),
       all: () => session().all(),
-      add: (input: Omit<LineComment, "id" | "time">) => session().add(input),
+      add: (...args: Parameters<ReturnType<typeof createCommentSession>["add"]>) => session().add(...args),
       remove: (file: string, id: string) => session().remove(file, id),
       update: (file: string, id: string, comment: string) => session().update(file, id, comment),
       replace: (comments: LineComment[]) => session().replace(comments),

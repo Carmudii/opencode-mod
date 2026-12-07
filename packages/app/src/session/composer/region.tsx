@@ -229,6 +229,8 @@ export function createActiveSessionRegion(input: {
 
     if (event.key.length !== 1 || event.key === "Unidentified" || ((event.ctrlKey || event.metaKey) && !paste)) return
 
+    if (path.some((item) => item instanceof HTMLElement && item.hasAttribute("data-owns-typing"))) return
+
     if (state.blocked() || input.session.data.isChild() || !promptRef) return
     promptRef.focus()
     setCursorPosition(promptRef, prompt.cursor() ?? promptLength(prompt.current()))

@@ -2751,3 +2751,105 @@ for (const source of ["listed", "loaded"] as const) {
     await expect(comment).toHaveValue("Please chec thisk")
   })
 }
+
+test("saving deep line comments keeps keyboard input in Git review", async ({ page }) => {
+  const file = "Sources/Quote.swift"
+  const lines = Array.from({ length: 130 }, (_, index) => `+let price${index} = ${index}`)
+
+  const workspace = await openSession(page, {
+    name: "ReviewFocus",
+    seed: {
+      panes: { ses_reviewfocus: { review: true } },
+      storage: reviewTabs("C:/OpenCode/ReviewFocus", "ses_reviewfocus"),
+    },
+    vcsDiff: [
+      {
+        ...fileDiff(file),
+        patch: [
+          `diff --git a/${file} b/${file}`,
+          `--- a/${file}`,
+          `+++ b/${file}`,
+          "@@ -0,0 +1,130 @@",
+          ...lines,
+          "",
+        ].join("\n"),
+      },
+    ],
+  })
+
+  const panel = page.locator("#review-panel")
+  const viewer = panel.locator('[data-slot="session-review-v2-diff-scroll"]')
+  const added = viewer.locator('diffs-container [data-line-type="change-addition"][data-line]')
+  const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+  await expect(added.filter({ hasText: "let price0 = 0" })).toBeVisible()
+
+  for (const index of [81, 88]) {
+    await viewer.evaluate(
+      (element, top) => {
+        element.scrollTop = top
+      },
+      index * 24 - 260,
+    )
+    const row = added.filter({ hasText: `let price${index} = ${index}` })
+    await row.hover()
+    await panel.getByRole("button", { name: "Comment", exact: true }).press("Enter")
+    await editor.getByRole("textbox").fill(`Check price${index}`)
+    const save = editor.getByRole("button", { name: "Comment", exact: true })
+
+    const before = await row.evaluateHandle((element) => {
+      const point = { top: 0, view: 0, scroll: 0 }
+      window.addEventListener(
+        "pointerdown",
+        () => {
+          const root = element.getRootNode()
+
+          if (!(root instanceof ShadowRoot)) throw new Error("Expected a diff line inside the viewer shadow root")
+          const port = root.host.closest<HTMLElement>('[data-slot="session-review-v2-diff-scroll"]')!
+          point.top = element.getBoundingClientRect().top
+          point.view = port.getBoundingClientRect().top
+          point.scroll = port.scrollTop
+        },
+        { once: true, capture: true },
+      )
+
+      return point
+    })
+
+    await save.click()
+    await expect(editor).toHaveCount(0)
+    await expect(row).toBeInViewport()
+
+    if (index === 88) {
+      const prior = await before.jsonValue()
+      expect(prior.scroll).toBeGreaterThan(0)
+      const portTop = (await viewer.boundingBox())!.y
+      const rowTop = (await row.boundingBox())!.y
+      expect.soft(Math.abs(rowTop - prior.top)).toBeLessThanOrEqual(1)
+      expect.soft(Math.abs(rowTop - portTop - (prior.top - prior.view))).toBeLessThanOrEqual(1)
+      expect
+        .soft(Math.abs((await viewer.evaluate((element) => element.scrollTop)) - prior.scroll))
+        .toBeLessThanOrEqual(1)
+    }
+
+    await before.dispose()
+  }
+
+  await page.keyboard.type("x")
+  await expect(workspace.editor).toHaveText("")
+  await expect(workspace.editor).not.toBeFocused()
+  await workspace.editor.click()
+  await page.keyboard.type("Intentional chat")
+  await expect(workspace.editor).toHaveText("Intentional chat")
+  await viewer.evaluate((element) => {
+    element.scrollTop = 0
+  })
+  const first = added.filter({ hasText: "let price81 = 81" })
+  await expect(first).not.toBeInViewport()
+  await page
+    .locator('[data-slot="composer-attachments"] [data-component="attachment-card"]')
+    .filter({ hasText: "Check price81" })
+    .click()
+  await expect(first).toBeInViewport()
+  await expect(panel.getByText("Check price81", { exact: true })).toBeVisible()
+  await expect(workspace.editor).toHaveText("Intentional chat")
+})
