@@ -4,6 +4,9 @@ import { expandReviewFolders, isReviewFolder, normalizePath } from "./kinds"
 /** How many times a failed folder load retries before the folder shows it failed, as TanStack Query retried it. */
 export const REVIEW_FOLDER_RETRIES = 3
 
+// A newly opened changes tree can list many independent directories at once.
+const FOLDER_READ_LIMIT = 4
+
 /** What one untracked folder's diff request reads against. */
 export type ReviewFolderSource = {
   readonly serverID: string
@@ -126,12 +129,11 @@ export function transitionReviewFolders(state: ReviewFolderState, event: ReviewF
     const failed = [...state.folders].filter(([folder, item]) => item.status === "error" && state.expanded.has(folder))
 
     if (!state.connected || failed.length === 0) return unchanged(state)
-    const retried = failed.map(([folder], index) => [folder, loading(state.issued + index + 1)] as const)
+    const folders = new Map(state.folders)
 
-    return {
-      state: { ...state, issued: state.issued + retried.length, folders: new Map([...state.folders, ...retried]) },
-      effects: retried.map(([folder, item]) => fetch(state.source, folder, item.attempt)),
-    }
+    for (const [folder] of failed) folders.delete(folder)
+
+    return loadExpanded({ ...state, folders })
   }
 
   const item = state.folders.get(event.folder)
@@ -140,19 +142,21 @@ export function transitionReviewFolders(state: ReviewFolderState, event: ReviewF
     return unchanged(state)
 
   if (event.type === "fetch.succeeded") {
+    // A host that returns the root diff for a folder request must not feed that folder back into its own children.
+    const entries = event.entries.filter(
+      (entry) => entry.more || (entry.file !== event.folder && entry.file.startsWith(event.folder)),
+    )
+
     if (item.status === "loading" && item.stale) {
       const attempt = state.issued + 1
 
       // The changes that arrived meanwhile load once more, with the first answer shown.
-      return settle(
-        { ...state, issued: attempt },
-        event.folder,
-        { status: "refreshing", attempt, entries: event.entries },
-        [fetch(state.source, event.folder, attempt)],
-      )
+      return settle({ ...state, issued: attempt }, event.folder, { status: "refreshing", attempt, entries }, [
+        fetch(state.source, event.folder, attempt),
+      ])
     }
 
-    return settle(state, event.folder, { status: "ready", attempt: item.attempt, entries: event.entries }, NONE)
+    return settle(state, event.folder, { status: "ready", attempt: item.attempt, entries }, NONE)
   }
 
   // A failed refresh keeps the entries already shown.
@@ -160,13 +164,6 @@ export function transitionReviewFolders(state: ReviewFolderState, event: ReviewF
     return settle(state, event.folder, { status: "ready", attempt: item.attempt, entries: item.entries }, NONE)
 
   const folders = new Map(state.folders)
-
-  // A folder collapsed meanwhile forgets the failure, so expanding it again loads it at once.
-  if (!state.expanded.has(event.folder)) {
-    folders.delete(event.folder)
-
-    return { state: { ...state, folders }, effects: NONE }
-  }
 
   // A rejected request retries with backoff, as TanStack Query did; a request that hung does not wait that long again.
   if (event.type === "fetch.failed" && item.failures < REVIEW_FOLDER_RETRIES) {
@@ -182,7 +179,7 @@ export function transitionReviewFolders(state: ReviewFolderState, event: ReviewF
 
   folders.set(event.folder, { status: "error", attempt: item.attempt })
 
-  return { state: { ...state, folders }, effects: NONE }
+  return loadExpanded({ ...state, folders })
 }
 
 /** Only a created descendant of an existing Git summary needs revealing when the root diff stays identical. */
@@ -220,22 +217,26 @@ export function reviewAddedFileAncestors(
     : []
 }
 
-/** The reachable untracked folders: folder rows, and folder entries of the loaded folders among them. */
+/** The folders whose children the current view needs. Tree honors manually closed ancestors, including implicit ones. */
 export function reviewFolderCandidates(
   rows: readonly FileDiffInfo[],
   state: ReviewFolderState,
-  openSubmodule?: (path: string) => boolean,
+  view: "tree" | "list" | "files",
+  expanded: (path: string) => boolean | undefined,
 ): string[] {
   const loaded = loadedEntries(state)
 
-  if (!openSubmodule) return [...reachable(rows, loaded)]
+  // The workspace file browser supplies its own directory listings and expands only on request.
+  if (view === "files") return [...reachable(rows, loaded)].filter((folder) => expanded(normalizePath(folder)) === true)
 
-  const isOpen = openSubmodule
   const folders: string[] = []
 
   function visit(entries: readonly FileDiffInfo[]) {
     for (const row of entries) {
-      if (row.more || !isReviewFolder(row.file) || (row.submodule && !isOpen(row.file))) continue
+      if (row.more || !isReviewFolder(row.file)) continue
+      const path = normalizePath(row.file)
+
+      if (view === "tree" ? hasClosedFolder(path, expanded) : row.submodule && !expanded(path)) continue
       folders.push(row.file)
       const children = loaded.get(row.file)
 
@@ -246,6 +247,14 @@ export function reviewFolderCandidates(
   visit(rows)
 
   return folders
+}
+
+function hasClosedFolder(path: string, expanded: (dir: string) => boolean | undefined) {
+  for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1)) {
+    if (expanded(path.slice(0, end)) === false) return true
+  }
+
+  return false
 }
 
 /** The rows with each loaded folder's entries after its row, depth first. */
@@ -289,8 +298,13 @@ export function reviewListFolderNotices(
   for (const folder of state.expanded) {
     const item = state.folders.get(folder)
     const path = normalizePath(folder)
+    const reloading = item?.status === "refreshing" || (item?.status === "ready" && item.deferred)
 
-    if (item?.status === "loading" || (item?.status === "refreshing" && !item.entries.length)) {
+    if (
+      (!item && state.connected) ||
+      item?.status === "loading" ||
+      (reloading && state.connected && !item.entries.length)
+    ) {
       notices.set(path, loading)
     } else if (item?.status === "error" || item?.entries.some((entry) => entry.more)) {
       const label = labels.get(path)
@@ -327,23 +341,19 @@ function contextChanged(
 
   // Another source starts over: nothing an earlier source loaded or requested applies to it.
   if (state.status === "inactive" || !sameReviewFolderSource(state.source, source)) {
-    const loads = (context.connected ? [...context.expanded] : []).map(
-      (folder, index) => [folder, loading(state.issued + index + 1)] as const,
-    )
-
-    return {
-      state: {
+    return loadExpanded(
+      {
         status: "active",
-        issued: state.issued + loads.length,
+        issued: state.issued,
         source,
         list: context.list,
         connected: context.connected,
         rows: context.rows,
-        expanded: context.expanded,
-        folders: new Map(loads),
+        expanded: new Set([...reachable(context.rows, new Map())].filter((folder) => context.expanded.has(folder))),
+        folders: new Map(),
       },
-      effects: [...aborts(state), ...loads.map(([folder, item]) => fetch(source, folder, item.attempt))],
-    }
+      aborts(state),
+    )
   }
 
   if (
@@ -358,81 +368,52 @@ function contextChanged(
   const reload = state.rows !== context.rows || (context.connected && !state.connected)
   const effects: ReviewFolderEffect[] = []
   const folders = new Map<string, ReviewFolderItem>()
-  const run = { issued: state.issued }
-
-  const keep = (folder: string, item: ReviewFolderItem) => {
-    folders.set(folder, item)
-  }
 
   const abort = (item: ReviewFolderItem) => {
     if (item.status === "loading" || item.status === "refreshing")
       effects.push({ type: "abort", attempt: item.attempt })
   }
 
-  const start = (folder: string, entries?: readonly FileDiffInfo[]) => {
-    run.issued += 1
-    keep(folder, entries ? { status: "refreshing", attempt: run.issued, entries } : loading(run.issued))
-    effects.push(fetch(state.source, folder, run.issued))
-  }
-
   state.folders.forEach((item, folder) => {
     // A folder that left the changes is gone with its entries; its request would read a deleted directory.
     if (!reach.has(folder)) return abort(item)
 
-    const deferred = item.status === "ready" && item.deferred
-
-    if ((context.list || state.list || deferred) && !context.expanded.has(folder)) {
+    if (!context.connected || !context.expanded.has(folder)) {
       abort(item)
 
-      // The active preview can still use these entries. Revalidate them when this folder is wanted again.
-      if (item.status === "ready" || item.status === "refreshing")
-        keep(folder, { status: "ready", entries: item.entries, attempt: item.attempt, deferred: true })
-
-      return
-    }
-
-    // A disconnect ends the requests; loaded entries stay shown.
-    if (!context.connected) {
-      abort(item)
-
-      if (item.status === "ready" || item.status === "refreshing")
-        keep(folder, { status: "ready", attempt: item.attempt, entries: item.entries })
+      // The preview and prev/next still use loaded descendants of a manually closed folder.
+      if (item.status === "refreshing" || (item.status === "ready" && (reload || context.list || state.list))) {
+        folders.set(folder, { status: "ready", entries: item.entries, attempt: item.attempt, deferred: true })
+      } else if (item.status === "ready") folders.set(folder, item)
 
       return
     }
 
     if (item.status === "error") {
-      // Collapsing a folder that failed forgets the failure, so expanding it again retries.
-      if (!context.expanded.has(folder)) return
+      if (!reload) folders.set(folder, item)
 
-      return reload ? start(folder) : keep(folder, item)
+      return
     }
 
     if (item.status === "loading")
-      return keep(folder, state.rows !== context.rows && !item.stale ? { ...item, stale: true } : item)
+      return folders.set(folder, state.rows !== context.rows && !item.stale ? { ...item, stale: true } : item)
 
-    if (!reload && !deferred) return keep(folder, item)
+    if (!reload) return folders.set(folder, item)
     abort(item)
-    start(folder, item.entries)
+    folders.set(folder, { status: "ready", entries: item.entries, attempt: item.attempt, deferred: true })
   })
 
-  if (context.connected)
-    context.expanded.forEach((folder) => {
-      if (!folders.has(folder) && reach.has(folder)) start(folder)
-    })
-
-  return {
-    state: {
+  return loadExpanded(
+    {
       ...state,
-      issued: run.issued,
       list: context.list,
       connected: context.connected,
       rows: context.rows,
-      expanded: context.expanded,
+      expanded: new Set([...context.expanded].filter((folder) => reach.has(folder))),
       folders,
     },
     effects,
-  }
+  )
 }
 
 /** Replaces a folder's item and forgets the nested folders its new entries no longer list. */
@@ -444,25 +425,46 @@ function settle(
 ): ReviewFolderTransition {
   const replaced = new Map(state.folders).set(folder, item)
   const reach = reachable(state.rows, loadedEntries({ ...state, folders: replaced }))
-  const pruned = [...replaced].filter(([path]) => !reach.has(path))
+  const abort: ReviewFolderEffect[] = []
 
-  if (pruned.length === 0) return { state: { ...state, folders: replaced }, effects }
+  for (const [path, pending] of replaced) {
+    if (reach.has(path)) continue
+    replaced.delete(path)
 
-  return {
-    state: {
-      ...state,
-      folders: new Map([...replaced].filter(([path]) => reach.has(path))),
-      expanded: new Set([...state.expanded].filter((path) => reach.has(path))),
-    },
-    effects: [
-      ...pruned.flatMap(([, pending]) =>
-        pending.status === "loading" || pending.status === "refreshing"
-          ? [{ type: "abort", attempt: pending.attempt } as const]
-          : [],
-      ),
-      ...effects,
-    ],
+    if (pending.status === "loading" || pending.status === "refreshing")
+      abort.push({ type: "abort", attempt: pending.attempt })
   }
+
+  return loadExpanded(
+    { ...state, folders: replaced, expanded: new Set([...state.expanded].filter((path) => reach.has(path))) },
+    [...abort, ...effects],
+  )
+}
+
+/** Start wanted reads as slots free up. Pending demand lives in expanded, so closing a branch also drops its queue. */
+function loadExpanded(state: Active, effects: readonly ReviewFolderEffect[] = NONE): ReviewFolderTransition {
+  if (!state.connected) return { state, effects }
+  const busy = [...state.folders.values()].filter((item) => item.status === "loading" || item.status === "refreshing")
+  const slots = FOLDER_READ_LIMIT - busy.length
+
+  if (slots <= 0) return { state, effects }
+  const requests: ReviewFolderEffect[] = []
+  const folders = new Map(state.folders)
+
+  for (const folder of state.expanded) {
+    const item = folders.get(folder)
+
+    if (item && (item.status !== "ready" || !item.deferred)) continue
+    const attempt = state.issued + requests.length + 1
+    folders.set(folder, item ? { status: "refreshing", entries: item.entries, attempt } : loading(attempt))
+    requests.push(fetch(state.source, folder, attempt))
+
+    if (requests.length === slots) break
+  }
+
+  if (!requests.length) return { state, effects }
+
+  return { state: { ...state, folders, issued: state.issued + requests.length }, effects: [...effects, ...requests] }
 }
 
 function loadedEntries(state: ReviewFolderState): ReadonlyMap<string, readonly FileDiffInfo[]> {
@@ -478,8 +480,8 @@ function loadedEntries(state: ReviewFolderState): ReadonlyMap<string, readonly F
 function reachable(rows: readonly FileDiffInfo[], loaded: ReadonlyMap<string, readonly FileDiffInfo[]>) {
   return new Set(
     expandReviewFolders(rows, loaded)
-      .map((diff) => diff.file)
-      .filter(isReviewFolder),
+      .filter((row) => !row.more && isReviewFolder(row.file))
+      .map((row) => row.file),
   )
 }
 

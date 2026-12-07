@@ -18,6 +18,8 @@ export interface FileTreeProps {
   readonly labels?: ReadonlyMap<string, string>
   /** The selected file's path, if any. */
   readonly active?: string
+  /** Receives the mounted tree's file-focus function, then undefined when the tree closes. */
+  readonly focusFileRef?: (focus: ((path: string) => void) | undefined) => void
   /**
    * Runs when the user picks a file.
    *
@@ -46,6 +48,8 @@ export interface FileListProps {
   readonly active?: string
   /** Keyboard highlight of search results; takes over the selected row while set. */
   readonly highlighted?: string
+  /** Receives the mounted list's file-focus function, then undefined when the list closes. */
+  readonly focusFileRef?: (focus: ((path: string) => void) | undefined) => void
   /**
    * Runs when the user picks a file.
    *

@@ -36,6 +36,10 @@ export default Plugin.define({
       { file: "", sha256: "", startLine: 1, endLine: 1 },
     ),
     bundles: Store.session(Schema.Record(Schema.String, Schema.String), {}),
+    paneWidths: Store.session(
+      Schema.Struct({ hierarchy: Schema.optionalKey(Schema.Finite), properties: Schema.optionalKey(Schema.Finite) }),
+      {},
+    ),
     device: Store.session(Schema.Struct({ udid: Schema.String }), { udid: "" }),
     watchLive: Store.session(Schema.Struct({ enabled: Schema.Boolean }), { enabled: false }),
   },

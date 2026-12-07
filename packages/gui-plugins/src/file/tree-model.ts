@@ -69,10 +69,7 @@ export function buildAllowedTreeInput(paths: readonly string[]) {
   return { paths: list, originalByPath, directories, untrackedDirs, files, total: directories.size + files.size }
 }
 
-/**
- * The directories of an allowed tree that are collapsed: tracked folders stay open until the user collapses them, and
- * folders listed as one untracked entry stay closed until the user opens them.
- */
+/** An allowed change tree opens every directory until the user explicitly collapses it. */
 export function collectAllowedCollapsedDirs(
   model: AllowedTreeInput,
   expanded: (dir: string) => boolean | undefined,
@@ -80,9 +77,7 @@ export function collectAllowedCollapsedDirs(
   const collapsed = new Set<string>()
 
   for (const dir of model.directories) {
-    const open = model.untrackedDirs.has(dir) ? expanded(dir) === true : expanded(dir) !== false
-
-    if (!open) collapsed.add(dir)
+    if (expanded(dir) === false) collapsed.add(dir)
   }
 
   return collapsed

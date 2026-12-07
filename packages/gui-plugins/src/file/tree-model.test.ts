@@ -71,16 +71,16 @@ describe("buildLiveTreeInput", () => {
 })
 
 describe("collectAllowedCollapsedDirs", () => {
-  test("keeps tracked folders open and untracked folders closed until the user toggles them", () => {
-    const model = buildAllowedTreeInput(["src/lib/a.ts", "docs/guide.md", "research/"])
+  test("opens all changed folders by default and preserves explicit collapses as lazy children arrive", () => {
+    const model = buildAllowedTreeInput(["src/lib/a.ts", "docs/guide.md", "research/", "research/notes/"])
 
     const state = new Map([
       ["docs", false],
-      ["research", true],
+      ["research/notes", false],
     ])
 
-    expect([...collectAllowedCollapsedDirs(model, (dir) => state.get(dir))]).toEqual(["docs"])
-    expect([...collectAllowedCollapsedDirs(model, () => undefined)]).toEqual(["research"])
+    expect([...collectAllowedCollapsedDirs(model, () => undefined)]).toEqual([])
+    expect([...collectAllowedCollapsedDirs(model, (dir) => state.get(dir))]).toEqual(["docs", "research/notes"])
   })
 })
 

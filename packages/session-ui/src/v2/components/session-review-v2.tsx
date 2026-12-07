@@ -45,7 +45,7 @@ export type SessionReviewV2Props = {
   onSidebarSideChange?: (side: SessionFilePanelV2SidebarSide) => void
   activeFile?: string
   files: string[]
-  onSelectFile: (file: string) => void
+  onSelectFile: (file: string, focusSidebar: boolean) => void
   diffStyle: SessionReviewDiffStyle
   toolbarAction?: JSX.Element
   onDiffStyleChange?: (style: SessionReviewDiffStyle) => void
@@ -257,9 +257,9 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
   const title = createMemo(() => props.title)
   const stats = createMemo(() => props.stats)
 
-  const cycle = (file: string | undefined) => {
+  const cycle = (file: string | undefined, focusSidebar: boolean) => {
     if (!file) return
-    props.onSelectFile(file)
+    props.onSelectFile(file, focusSidebar)
   }
 
   // Keep the advertised arrow keys working while the
@@ -280,9 +280,11 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
     const active = document.activeElement
 
     event.preventDefault()
-    cycle(file)
+    const inNavigation = active === previousButton || active === nextButton
+    const inFileList = active?.closest('[data-slot="session-review-v2-sidebar"] [data-slot="file-tree-v2-row"]')
+    cycle(file, inNavigation || !!inFileList)
 
-    if (active !== previousButton && active !== nextButton) return
+    if (!inNavigation || props.sidebarOpen) return
     ;(previous ? previousButton : nextButton)?.focus({ preventScroll: true })
   })
 
@@ -314,7 +316,7 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
             size="small"
             class="session-review-v2-file-nav-button"
             disabled={!prev()}
-            onClick={() => cycle(prev())}
+            onClick={() => cycle(prev(), true)}
             aria-label={i18n.t("ui.sessionReviewV2.previousFile")}
           />
         </Tooltip>
@@ -342,7 +344,7 @@ export function SessionReviewV2(props: SessionReviewV2Props) {
             size="small"
             class="session-review-v2-file-nav-button"
             disabled={!next()}
-            onClick={() => cycle(next())}
+            onClick={() => cycle(next(), true)}
             aria-label={i18n.t("ui.sessionReviewV2.nextFile")}
           />
         </Tooltip>

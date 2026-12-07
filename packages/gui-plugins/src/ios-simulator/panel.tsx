@@ -83,8 +83,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [layerRevision, recaptureLayers] = createSignal(resume.layerRevision ?? 0)
   const [lastLayers, setLastLayers] = createSignal(resume.layers?.capture)
   const [side, setSide] = createSignal<Side>()
-  const [treeWidth, setTreeWidth] = createSignal(resume.treeWidth)
-  const [propertiesWidth, setPropertiesWidth] = createSignal(resume.propertiesWidth)
+  const widths = ctx.stores.paneWidths(props.session)
+  const treeWidth = () => widths.value?.hierarchy
+  const propertiesWidth = () => widths.value?.properties
   let treePane: HTMLElement | undefined
   let propertiesPane: HTMLElement | undefined
   let paneTrigger: HTMLElement | undefined
@@ -116,8 +117,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   onCleanup(() => {
     resume.scene = scene()
     resume.detail = detail()
-    resume.treeWidth = treeWidth()
-    resume.propertiesWidth = propertiesWidth()
     resume.mode = mode()
     resume.view3D = view3D()
     resume.layerRevision = layerRevision()
@@ -2474,7 +2473,11 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           size={treePane?.offsetWidth ?? 126}
           min={126}
           max={(treePane?.parentElement?.clientWidth ?? 0) * 0.4}
-          onResize={setTreeWidth}
+          onResize={(size) =>
+            widths.update((draft) => {
+              draft.hierarchy = size
+            })
+          }
         />
         <ResizeHandle
           class="sim-properties-resize"
@@ -2483,7 +2486,11 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           size={propertiesPane?.offsetWidth ?? 155}
           min={155}
           max={(propertiesPane?.parentElement?.clientWidth ?? 0) * 0.4}
-          onResize={setPropertiesWidth}
+          onResize={(size) =>
+            widths.update((draft) => {
+              draft.properties = size
+            })
+          }
         />
         <Show when={side()}>
           <button

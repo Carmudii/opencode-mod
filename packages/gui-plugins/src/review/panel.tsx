@@ -279,6 +279,40 @@ function ReviewPanel(props: ReviewPanelProps) {
 
   const sourceActiveItem = createMemo(() => diffs().find((diff) => diff.file === activeDiff()))
 
+  let focusSidebarFile: ((path: string) => void) | undefined
+  let pendingFocus: { path: string; from: Element | null } | undefined
+
+  const applyFocus = () => {
+    const pending = pendingFocus
+
+    if (!pending || !focusSidebarFile) return
+    pendingFocus = undefined
+
+    if (props.state.sidebar.opened() && activeDiff() === pending.path && document.activeElement === pending.from)
+      focusSidebarFile(pending.path)
+  }
+
+  const navigate = (path: string, focusSidebar: boolean) => {
+    pendingFocus = undefined
+
+    if (props.state.sidebar.opened() && !fileList() && !searching()) {
+      const file = path.replaceAll("\\", "/")
+
+      for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
+        const folder = file.slice(0, slash)
+
+        if (props.screen.file.tree.state(folder)?.expanded === false)
+          props.screen.file.tree.expand(folder, { list: false })
+      }
+    }
+
+    props.onSelectFile(path)
+
+    if (!focusSidebar || !props.state.sidebar.opened()) return
+    pendingFocus = { path, from: document.activeElement }
+    queueMicrotask(applyFocus)
+  }
+
   const activePreview = createMemo(() => {
     const file = activeDiff()
 
@@ -424,6 +458,11 @@ function ReviewPanel(props: ReviewPanelProps) {
           state={props.state}
           status={props.status}
           onSelectFile={props.onSelectFile}
+          focusFileRef={(focus) => {
+            focusSidebarFile = focus
+
+            if (focus && pendingFocus) queueMicrotask(applyFocus)
+          }}
           diffs={diffs()}
           filteredFiles={sidebarPaths()}
           groups={fileList()?.groups}
@@ -438,7 +477,7 @@ function ReviewPanel(props: ReviewPanelProps) {
       }
       activeFile={activeDiff()}
       files={navigationFiles()}
-      onSelectFile={props.onSelectFile}
+      onSelectFile={navigate}
       diffStyle={props.diffStyle}
       onDiffStyleChange={props.onDiffStyleChange}
       expandMode={props.state.expandMode()}
@@ -488,6 +527,7 @@ function ReviewPanelSidebar(props: {
   state: ReviewPanelState
   status: ReviewDiffView["status"]
   onSelectFile: (path: string) => void
+  focusFileRef: (focus: ((path: string) => void) | undefined) => void
   diffs: RenderDiff[]
   filteredFiles: string[]
   groups?: ReadonlySet<string>
@@ -517,6 +557,8 @@ function ReviewPanelSidebar(props: {
     const explicit = explicitHighlight()
 
     if (explicit && files.includes(explicit)) return explicit
+
+    if (props.activeDiff && files.includes(props.activeDiff)) return props.activeDiff
 
     return files[0]
   })
@@ -601,6 +643,7 @@ function ReviewPanelSidebar(props: {
                     kinds={props.kinds}
                     labels={props.folderLabels}
                     active={props.activeDiff}
+                    focusFileRef={props.focusFileRef}
                     onFileClick={props.onSelectFile}
                   />
                 )}
@@ -628,6 +671,15 @@ function ReviewPanelSidebar(props: {
                     kinds={props.kinds}
                     active={props.activeDiff}
                     highlighted={highlightedPath()}
+                    focusFileRef={(focus) =>
+                      props.focusFileRef(
+                        focus &&
+                          ((path) => {
+                            if (props.searching) setExplicitHighlight(path)
+                            focus(path)
+                          }),
+                      )
+                    }
                     onFileClick={(path: string) => {
                       setExplicitHighlight(path)
                       props.onSelectFile(path)

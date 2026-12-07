@@ -1,5 +1,5 @@
 import { type SelectedLineRange } from "@pierre/diffs"
-import { Show, type Accessor, type JSX } from "solid-js"
+import { createMemo, Show, type Accessor, type JSX } from "solid-js"
 import {
   createLineCommentAnnotations,
   createLineCommentDriver,
@@ -203,7 +203,7 @@ export function createLineCommentControllerV2<T extends SavedLineComment>(props:
 
   return {
     mode: driver.mode,
-    selected: () => driver.view().selected,
+    selected: createMemo(() => driver.view().selected),
     focusComment: driver.focusComment,
     clearPassive: driver.clearPassive,
     reset: driver.reset,

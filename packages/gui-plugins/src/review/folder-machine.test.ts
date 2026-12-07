@@ -93,6 +93,24 @@ describe("a file created below an existing Git folder summary", () => {
 })
 
 describe("expanding an untracked folder", () => {
+  test("bounds reads across sibling folders, advances after success or failure, and drops withdrawn demand", () => {
+    const paths = ["a/", "b/", "c/", "d/", "e/", "f/", "g/"]
+    const rows = paths.map(diff)
+    const first = play(INITIAL_REVIEW_FOLDER_STATE, context(rows, paths))
+    expect(first.effects).toEqual([fetch("a/", 1), fetch("b/", 2), fetch("c/", 3), fetch("d/", 4)])
+
+    const next = play(first.state, succeeded("a/", 1, [diff("a/keep.ts")]))
+    expect(next.effects).toEqual([fetch("e/", 5)])
+    const timedOut = play(next.state, { type: "fetch.timed-out", folder: "b/", attempt: 2 })
+    expect(timedOut.effects).toEqual([fetch("f/", 6)])
+
+    const hidden = play(timedOut.state, context(rows, []))
+    expect(hidden.effects).toEqual([3, 4, 5, 6].map((attempt) => ({ type: "abort", attempt })))
+    expect(files(rows, hidden.state)).toContain("a/keep.ts")
+    expect(play(hidden.state, succeeded("c/", 3, [diff("c/late.ts")])).state).toBe(hidden.state)
+    expect(play(hidden.state, context(rows, ["g/"])).effects).toEqual([fetch("g/", 7)])
+  })
+
   test("list demand loads ordinary directories and stops at each closed submodule", () => {
     const rows = [diff("tmp/"), { ...diff("module/"), submodule: true as const }]
     const list = { list: true }
@@ -106,7 +124,7 @@ describe("expanding an untracked folder", () => {
       ["module", "Loading"],
     ])
 
-    const partial = play(pending.state, succeeded("tmp/", 1, [alpha, more]), {
+    const partial = play(pending.state, succeeded("tmp/", 1, [diff("tmp/a.ts"), more]), {
       type: "fetch.timed-out",
       folder: "module/",
       attempt: 2,
@@ -120,8 +138,8 @@ describe("expanding an untracked folder", () => {
     const opened = play(loaded.state, context(rows, ["tmp/", "module/", "module/src/"], list))
     const closed = play(opened.state, context(rows, ["tmp/"], list))
     expect(closed.effects).toEqual([{ type: "abort", attempt: 3 }])
-    expect(reviewFolderCandidates(rows, loaded.state, () => false)).toEqual(["tmp/"])
-    expect(reviewFolderCandidates(rows, loaded.state, () => true)).toEqual(["tmp/", "module/", "module/src/"])
+    expect(reviewFolderCandidates(rows, loaded.state, "list", () => undefined)).toEqual(["tmp/"])
+    expect(reviewFolderCandidates(rows, loaded.state, "list", () => true)).toEqual(["tmp/", "module/", "module/src/"])
   })
 
   test("keeps a selected file through list collapse and tree switch, then refreshes it on demand", () => {
@@ -190,7 +208,7 @@ describe("expanding an untracked folder", () => {
       succeeded("outer/", 1, [diff("outer/inner/")]),
     )
 
-    expect(reviewFolderCandidates(rows, parent.state)).toEqual(["outer/", "outer/inner/"])
+    expect(reviewFolderCandidates(rows, parent.state, "tree", () => undefined)).toEqual(["outer/", "outer/inner/"])
 
     const nested = play(
       parent.state,
@@ -200,6 +218,37 @@ describe("expanding an untracked folder", () => {
 
     expect(nested.effects).toEqual([fetch("outer/inner/", 2)])
     expect(files(rows, nested.state)).toEqual(["outer/", "outer/inner/", "outer/inner/x.ts"])
+
+    const closed = play(nested.state, context(rows, ["outer/"]), context(rows, []))
+    expect(closed.effects).toEqual([])
+    expect(files(rows, closed.state)).toContain("outer/inner/x.ts")
+    expect(
+      reviewFolderCandidates(rows, closed.state, "tree", (path) => (path === "outer" ? false : undefined)),
+    ).toEqual([])
+    expect(reviewFolderCandidates(rows, closed.state, "files", () => undefined)).toEqual([])
+  })
+
+  test("evaluates tracked parents of a lazy folder even when Git lists no row for the parent", () => {
+    const rows = [diff("src/added/"), diff("src-old/added/")]
+    const expanded = (path: string) => (path === "src" ? false : undefined)
+    expect(reviewFolderCandidates(rows, INITIAL_REVIEW_FOLDER_STATE, "tree", expanded)).toEqual(["src-old/added/"])
+    expect(reviewFolderCandidates(rows, INITIAL_REVIEW_FOLDER_STATE, "list", expanded)).toEqual([
+      "src/added/",
+      "src-old/added/",
+    ])
+  })
+
+  test("a host that repeats root rows in a folder listing cannot introduce a recursive folder", () => {
+    const rows = [diff("sdk/"), diff("sibling/")]
+
+    const loaded = play(
+      INITIAL_REVIEW_FOLDER_STATE,
+      context(rows, ["sdk/"]),
+      succeeded("sdk/", 1, [...rows, diff("sdk/new.ts"), more]),
+    )
+
+    expect(files(rows, loaded.state)).toEqual(["sdk/", "sdk/new.ts", "sibling/"])
+    expect(reviewFolderLabels(loaded.state, format).get("sdk")).toBe(format.more(1))
   })
 })
 
@@ -240,7 +289,7 @@ describe("a folder that leaves the changes", () => {
     const refreshed = play(nested, context([...rows], ["outer/", "outer/inner/"]), succeeded("outer/", 3, []))
 
     expect(refreshed.effects).toEqual([fetch("outer/", 3), { type: "abort", attempt: 2 }])
-    expect(reviewFolderCandidates(rows, refreshed.state)).toEqual(["outer/"])
+    expect(reviewFolderCandidates(rows, refreshed.state, "tree", () => undefined)).toEqual(["outer/"])
   })
 })
 
@@ -294,7 +343,7 @@ describe("a folder that cannot load", () => {
     expect(reviewFolderLabels(reopened.state, format)).toEqual(new Map([["new-dir", "1"]]))
   })
 
-  test("a folder collapsed while it loads forgets the failure", () => {
+  test("collapsing a loading folder cancels the read and ignores its late failure", () => {
     const state = play(
       INITIAL_REVIEW_FOLDER_STATE,
       context(rows, ["new-dir/"]),
@@ -302,7 +351,7 @@ describe("a folder that cannot load", () => {
       failed("new-dir/", 1),
     )
 
-    expect(state.effects).toEqual([fetch("new-dir/", 1)])
+    expect(state.effects).toEqual([fetch("new-dir/", 1), { type: "abort", attempt: 1 }])
     expect(state.state).toMatchObject({ folders: new Map() })
   })
 
@@ -375,18 +424,21 @@ describe("refreshing", () => {
     expect(files(rows, failedRefresh.state)).toEqual(["tmp/", "tmp/a.ts"])
   })
 
-  test("new changes reload a loaded folder, collapsed or not, and a disconnect keeps its entries", () => {
+  test("new changes wait for a collapsed folder to reopen, and a disconnect keeps its entries", () => {
     const loaded = play(INITIAL_REVIEW_FOLDER_STATE, context(rows, ["tmp/"]), succeeded("tmp/", 1, [diff("tmp/a.ts")]))
     const next = [...rows]
-    const reloaded = play(loaded.state, context(next, []))
+    const closed = play(loaded.state, context(next, []))
+    expect(closed.effects).toEqual([])
+    expect(files(next, closed.state)).toContain("tmp/a.ts")
+    const reloaded = play(closed.state, context(next, ["tmp/"]))
 
     expect(reloaded.effects).toEqual([fetch("tmp/", 2)])
 
-    const offline = play(reloaded.state, context(next, [], { connected: false }))
+    const offline = play(reloaded.state, context(next, ["tmp/"], { connected: false }))
 
     expect(offline.effects).toEqual([{ type: "abort", attempt: 2 }])
     expect(files(next, offline.state)).toEqual(["tmp/", "tmp/a.ts"])
-    expect(play(offline.state, context(next, [])).effects).toEqual([fetch("tmp/", 3)])
+    expect(play(offline.state, context(next, ["tmp/"])).effects).toEqual([fetch("tmp/", 3)])
   })
 })
 

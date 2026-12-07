@@ -672,6 +672,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             labels={props.labels}
             draggable={false}
             active={props.active}
+            focusFileRef={props.focusFileRef}
             onFileClick={(node) => props.onFileClick(node.path)}
           />
         </Suspense>
@@ -690,6 +691,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             kinds={props.kinds}
             active={props.active}
             highlighted={props.highlighted}
+            focusFileRef={props.focusFileRef}
             onFileClick={(path) => props.onFileClick(path)}
           />
         </Suspense>

@@ -94,6 +94,41 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
   const i18n = useI18n()
   const fileComponent = useFileComponent()
   let scrollRef: HTMLDivElement | undefined
+  const [commentInput, setCommentInput] = createSignal<HTMLTextAreaElement>()
+
+  createEffect(() => {
+    const input = commentInput()
+    const port = scrollRef
+    const field = input?.parentElement
+
+    if (!input || !field || !port) return
+
+    // Let the textarea scroll its caret within the visible rows. The margins reserve the rest of
+    // its normal height so clipping the editor never moves the surrounding diff or its buttons.
+    const fit = () => {
+      const top = field.getBoundingClientRect().top
+      const start = port.getBoundingClientRect().top + port.clientTop
+      const line = parseFloat(getComputedStyle(input).lineHeight)
+      const height = line * input.rows
+      const above = Math.min(Math.max(start - top, 0), height - line)
+      const below = Math.min(Math.max(top + height - start - port.clientHeight, 0), height - line - above)
+
+      input.style.maxHeight = above || below ? `${height - above - below}px` : ""
+      input.style.marginBlock = above || below ? `${above}px ${below}px` : ""
+    }
+
+    const sizes = new ResizeObserver(fit)
+    sizes.observe(port)
+    sizes.observe(field)
+    port.addEventListener("scroll", fit)
+    fit()
+    onCleanup(() => {
+      sizes.disconnect()
+      port.removeEventListener("scroll", fit)
+      input.style.removeProperty("max-height")
+      input.style.removeProperty("margin-block")
+    })
+  })
 
   const view = createMemo(() => ({
     ...normalize(props.diff),
@@ -385,6 +420,13 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
           scrollRef = el
         }}
         data-slot="session-review-v2-diff-scroll"
+        onFocusIn={(event) => {
+          const input = event.target
+
+          if (input instanceof HTMLTextAreaElement && input.dataset.slot === "line-comment-v2-textarea")
+            setCommentInput(input)
+        }}
+        onFocusOut={() => setCommentInput(undefined)}
         onScroll={rememberScroll}
         onWheel={takeScrollControl}
         onPointerDown={takeScrollControl}

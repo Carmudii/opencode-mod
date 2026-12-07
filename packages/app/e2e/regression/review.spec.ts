@@ -1772,7 +1772,10 @@ test("Git changes List shows ordinary files directly and expands submodules on d
     },
     seed: {
       panes: { ses_reviewlayouts: { review: true } },
-      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+      storage: {
+        "opencode.global.dat:review-panel-v2": { sidebarOpened: true },
+        "opencode.global.dat:plugin.review.panel": { expandMode: "collapse", fileView: "list" },
+      },
     },
   })
   const panel = page.locator("#review-panel")
@@ -1781,9 +1784,8 @@ test("Git changes List shows ordinary files directly and expands submodules on d
   const patch = panel.locator('[data-slot="session-review-v2-diff-scroll"] diffs-container')
   const selected = panel.locator('[data-slot="session-review-v2-file-name"]')
   await openReviewLauncher(panel)
-  await expect(view.getByRole("button", { name: "Tree view" })).toHaveAttribute("aria-pressed", "true")
-  await panel.getByRole("treeitem", { name: "local.ts", exact: true }).click()
-  await view.getByRole("button", { name: "List view" }).click()
+  await expect(view.getByRole("button", { name: "List view" })).toHaveAttribute("aria-pressed", "true")
+  await panel.getByTitle("src/deep/local.ts", { exact: true }).click()
   await expect(selected).toHaveText("local.ts")
   await expect(label("drafts/notes/plan.md")).toHaveText("plan.md")
   await expect(label("Modules/AnalyticsModule/project.yml")).toHaveText("project.yml")
@@ -1979,11 +1981,13 @@ test("wrapping Git changes navigation keeps the selected List row visible", asyn
 test("an incoming file under an unchanged lazy folder becomes visible without opening it manually", async ({
   page,
 }) => {
+  let added = false
+
   const workspace = await openSession(page, {
     name: "ReviewIncomingFolder",
     vcsDiff: ({ folder }) =>
       folder === "drafts"
-        ? [fileDiff("drafts/nested/new.ts", { status: "added" })]
+        ? [fileDiff(added ? "drafts/nested/new.ts" : "drafts/notes.ts", { status: "added" })]
         : [fileDiff("alpha.ts"), fileDiff("drafts/", { status: "added" })],
     seed: {
       panes: { ses_reviewincomingfolder: { review: true } },
@@ -1993,8 +1997,11 @@ test("an incoming file under an unchanged lazy folder becomes visible without op
 
   const panel = page.locator("#review-panel")
   await openReviewLauncher(panel)
+  await expect(panel.getByRole("treeitem", { name: "notes.ts", exact: true })).toBeVisible()
   await panel.getByRole("treeitem", { name: "alpha.ts", exact: true }).click()
+  await panel.getByRole("treeitem", { name: "drafts", exact: true }).click()
   await expect(panel.getByRole("treeitem", { name: "drafts", exact: true })).toHaveAttribute("aria-expanded", "false")
+  added = true
   await workspace.push([filesystemEvent(workspace.directory, workspace.directory + "/drafts/nested/new.ts", "add")])
   await expect(panel.getByRole("treeitem", { name: "new.ts", exact: true })).toBeVisible()
   await expect(panel.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("alpha.ts")
@@ -2432,12 +2439,11 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   const folder = panel.getByRole("treeitem", { name: "untracked" })
   const notes = panel.getByRole("treeitem", { name: "notes.ts" })
 
+  // Capture the first automatic request as well as its retries after 1, 2 and 4 seconds.
+  await page.clock.install()
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
   await openReviewLauncher(panel)
   await expect(panel.getByRole("treeitem", { name: "alpha.ts" })).toBeVisible()
-  // Retries back off over 1, 2 and 4 seconds; the installed clock follows real time until a fast-forward skips it.
-  await page.clock.install()
-  await folder.click()
   await expect(folder).toHaveAttribute("aria-expanded", "true")
 
   for (const failures of [1, 2, 3]) {
@@ -2981,4 +2987,85 @@ test("the Git changes filter follows the active titlebar session", async ({ page
   await switchTo("Beta review")
   await expect(filter).toHaveValue("Beta")
   await expect(panel.locator('button[data-path="Alpha.swift"]')).toHaveCount(0)
+})
+
+test("typing a Swift line comment keeps the diff at the reader's scroll position", async ({ page }) => {
+  const file = "Quote.swift"
+  const lines = Array.from({ length: 385 }, (_, index) => `+let price${index} = ${index}`)
+
+  await openSession(page, {
+    name: "Typing",
+    seed: {
+      panes: { ses_typing: { review: true } },
+      storage: reviewTabs("C:/OpenCode/Typing", "ses_typing"),
+    },
+    vcsDiff: [
+      {
+        ...fileDiff(file),
+        patch: [
+          `diff --git a/${file} b/${file}`,
+          `--- a/${file}`,
+          `+++ b/${file}`,
+          "@@ -0,0 +1,385 @@",
+          ...lines,
+          "",
+        ].join("\n"),
+      },
+    ],
+  })
+
+  const panel = page.locator("#review-panel")
+  const port = panel.locator('[data-slot="session-review-v2-diff-scroll"]')
+  const rows = port.locator('diffs-container [data-line-type="change-addition"][data-line]')
+  const line = rows.filter({ hasText: "let price383 = 383" })
+  const editor = panel.locator('[data-component="line-comment-v2"][data-variant="editor"]')
+  const draft = editor.getByRole("textbox")
+
+  await expect(rows.filter({ hasText: "let price0 = 0" })).toBeVisible()
+  await port.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await line.hover()
+  await panel.getByRole("button", { name: "Comment", exact: true }).press("Enter")
+  await expect(draft).toBeFocused()
+
+  // Read the preceding code with the first line of the focused draft still visible.
+  const visibleHeight = () =>
+    draft.evaluate((element) => {
+      const port = element.closest('[data-slot="session-review-v2-diff-scroll"]')!
+
+      return port.getBoundingClientRect().bottom - element.getBoundingClientRect().top
+    })
+
+  await port.hover({ position: { x: 30, y: 40 } })
+  await page.mouse.wheel(0, 24 - Math.round(await visibleHeight()))
+  await expect.poll(visibleHeight).toBeCloseTo(24, 0)
+
+  const geometry = async () => ({
+    line: await line.evaluate((element) => element.getBoundingClientRect().top),
+    scroll: await port.evaluate((element) => element.scrollTop),
+  })
+
+  const before = await geometry()
+  await page.keyboard.type("a")
+  await expect(draft).toHaveValue("a")
+  expect(await geometry()).toEqual(before)
+
+  const text = " review this Swift guard and its optional return value".repeat(4)
+  await page.keyboard.type(text, { delay: 8 })
+  expect(await geometry()).toEqual(before)
+  await page.keyboard.press("Shift+Enter")
+  await page.keyboard.type("ok")
+  await page.keyboard.press("Backspace")
+  await expect(draft).toHaveValue(`a${text}\no`)
+  await expect(draft).toBeFocused()
+  expect(await geometry()).toEqual(before)
+
+  await page.mouse.wheel(0, 50 - Math.round(await visibleHeight()))
+  await expect.poll(visibleHeight).toBeCloseTo(50, 0)
+  const afterWheel = await geometry()
+  expect(afterWheel.scroll).not.toBe(before.scroll)
+  await page.keyboard.type("k")
+  await expect(draft).toHaveValue(`a${text}\nok`)
+  expect(await geometry()).toEqual(afterWheel)
 })

@@ -489,8 +489,7 @@ export function createReviewModel(input: {
     return current.status === "ready" ? current.rows : noRows
   }
 
-  // Git lists an untracked folder as one row. Once the change tree opens it, the folder lists its entries one level
-  // deep; they stay loaded while it is closed again, until the changes' source changes or the folder goes away.
+  // Git returns each untracked folder as one row. Its children load one level at a time as the sidebar needs them.
   const [folderState, setFolderState] = createSignal<ReviewFolderState>(INITIAL_REVIEW_FOLDER_STATE)
   const folderRequests = new Map<number, DiffRequest>()
 
@@ -572,27 +571,26 @@ export function createReviewModel(input: {
     },
   )
 
-  // The tree's expanded state belongs to the session screen's file model, which the change tree and the file
-  // browser share.
-  const listFolders = () =>
-    input.demand.panel > 0 && !layout.narrow() && layout.sidebar.opened() && ctx.stores.panel.value.fileView === "list"
+  const folderView = () =>
+    input.demand.panel > 0 && !layout.narrow() && layout.sidebar.opened()
+      ? (ctx.stores.panel.value.fileView ?? "tree")
+      : undefined
 
   const expandedFolders = createMemo(
     () => {
       const source = folderSource()
+      const view = folderView()
+
+      if (!source || (!view && !input.demand.files && !input.demand.tree)) return new Set<string>()
       const cached = folderState()
 
       const state =
-        source && cached.status === "active" && sameReviewFolderSource(source, cached.source)
+        cached.status === "active" && sameReviewFolderSource(source, cached.source)
           ? cached
           : INITIAL_REVIEW_FOLDER_STATE
 
-      const isOpen = (folder: string) => screen.file.tree.state(normalizePath(folder))?.expanded === true
-
       return new Set(
-        listFolders()
-          ? reviewFolderCandidates(rows(), state, isOpen)
-          : reviewFolderCandidates(rows(), state).filter(isOpen),
+        reviewFolderCandidates(rows(), state, view ?? "files", (path) => screen.file.tree.state(path)?.expanded),
       )
     },
     undefined,
@@ -606,7 +604,7 @@ export function createReviewModel(input: {
       connected: view().server.connected,
       rows: rows(),
       expanded: expandedFolders(),
-      list: listFolders(),
+      list: folderView() === "list",
     }),
     (context) => dispatchFolders({ type: "context.changed", context }),
     {

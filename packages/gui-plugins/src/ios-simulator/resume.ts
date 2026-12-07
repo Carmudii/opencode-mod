@@ -28,8 +28,6 @@ export type SimulatorResume = {
   hierarchy?: HierarchyMemory
   captureCamera?: CameraMemory
   liveCamera?: CameraMemory
-  treeWidth?: number
-  propertiesWidth?: number
   mode: Mode
   detail: Detail
   scene: number

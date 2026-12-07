@@ -4,7 +4,15 @@ import { getIcon } from "@opencode/ui/icons/catalog"
 import { createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import type { ChangeKind } from "@opencode/plugin/gui/review"
-import { createKeyed, usePlugin, type FileNode, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
+import type { FileTreeProps } from "@opencode/plugin/gui/file"
+import {
+  createKeyed,
+  usePanel,
+  usePlugin,
+  type FileNode,
+  type MountedSession,
+  type SessionScreen,
+} from "@opencode/plugin/gui"
 import { startFileDrag } from "./drag"
 import { OpenInAppContextMenuV2, useOpenInApp } from "./open-in-app"
 import { resolveOpenInAppPath } from "./path"
@@ -154,6 +162,7 @@ export default function PierreFileTree(props: {
   allowed?: readonly string[]
   kinds?: ReadonlyMap<string, ChangeKind>
   labels?: ReadonlyMap<string, string>
+  focusFileRef?: FileTreeProps["focusFileRef"]
   draggable?: boolean
   onFileClick?: (file: FileNode) => void
   onFileDoubleClick?: (file: FileNode) => void
@@ -409,21 +418,53 @@ export default function PierreFileTree(props: {
     const event = synced()
 
     if (event) dispatch(event)
+    props.focusFileRef?.((path) => {
+      const root = tree?.getFileTreeContainer()?.shadowRoot
+      const file = normalizeFileTreeV2Path(path)
+
+      root?.querySelector<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true })
+      tree?.focusPath(file)
+      tree?.scrollToPath(file, { offset: "nearest" })
+    })
   })
 
   createKeyed(() => mounted() && synced(), dispatch)
 
-  onCleanup(() => dispatch({ type: "disposed" }))
+  onCleanup(() => {
+    props.focusFileRef?.(undefined)
+    dispatch({ type: "disposed" })
+  })
 
-  // The live tree lists the root whenever it is not loaded, e.g. again after the workspace's tree resets.
   createKeyed(
+    () => live() && usePanel().visible() && file.root,
     () => {
-      if (!live()) return
-      const root = file.tree.state("")
+      // List the root again when the workspace tree resets.
+      createKeyed(
+        () => {
+          const root = file.tree.state("")
 
-      return root?.loaded ? undefined : { root }
+          return root?.loaded ? undefined : { root }
+        },
+        () => void file.tree.sync(""),
+      )
+
+      // Review can expand a path without listing it. Files discovers that directory through its parent's listing.
+      let previous: ReadonlySet<string> | undefined
+      createKeyed(
+        () => liveModel()?.expandedSet,
+        (dirs) => {
+          const last = previous
+          previous = dirs
+
+          for (const dir of dirs) {
+            if (last?.has(dir)) continue
+            const state = file.tree.state(dir)
+
+            if (state && !state.loaded && !state.loading && state.error === undefined) void file.tree.sync(dir)
+          }
+        },
+      )
     },
-    () => void file.tree.sync(""),
   )
 
   const resolveContextPath = (event: MouseEvent) => {

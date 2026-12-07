@@ -1,9 +1,10 @@
 import { createFileTreeIconResolver, getBuiltInSpriteSheet } from "@pierre/trees"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual"
 import { Icon } from "@opencode/ui/icon"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import type { ChangeKind } from "@opencode/plugin/gui/review"
+import type { FileListProps } from "@opencode/plugin/gui/file"
 import { createKeyed, usePlugin, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
 import { OpenInAppContextMenuV2, useOpenInApp } from "./open-in-app"
 import { resolveOpenInAppPath } from "./path"
@@ -61,6 +62,7 @@ export default function SessionFileList(props: {
   labels?: ReadonlyMap<string, string>
   active?: string
   highlighted?: string
+  focusFileRef?: FileListProps["focusFileRef"]
   kinds?: ReadonlyMap<string, ChangeKind>
   id?: string
   role?: "listbox"
@@ -143,6 +145,36 @@ export default function SessionFileList(props: {
   )
 
   const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => item.key))
+  const [pendingFocus, setPendingFocus] = createSignal<{ path: string; from: Element | null }>()
+
+  onMount(() => {
+    props.focusFileRef?.((path) => {
+      const index = props.files.indexOf(path)
+
+      if (index < 0) return
+      setPendingFocus({ path, from: document.activeElement })
+      virtualizer.scrollToIndex(index, { align: "auto" })
+    })
+  })
+  onCleanup(() => props.focusFileRef?.(undefined))
+
+  createKeyed(
+    () => {
+      const pending = pendingFocus()
+
+      return pending && virtualItemByKey().has(pending.path) && pending
+    },
+    (pending) =>
+      queueMicrotask(() => {
+        if (pending !== pendingFocus()) return
+        setPendingFocus(undefined)
+
+        if (pending.from !== document.activeElement) return
+        root()
+          ?.querySelector<HTMLButtonElement>(`button[data-path="${CSS.escape(pending.path)}"]`)
+          ?.focus({ preventScroll: true })
+      }),
+  )
 
   const resolveContextPath = (event: MouseEvent) => {
     for (const target of event.composedPath()) {
