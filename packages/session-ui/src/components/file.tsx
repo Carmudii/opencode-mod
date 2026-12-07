@@ -66,6 +66,7 @@ import {
   type FileSelectionEffect,
   type FileSelectionEvent,
 } from "../pierre/selection-machine"
+import { isSingleLineSelection } from "../pierre/selection-bridge"
 import type { CommentSelectionSample } from "../pierre/comment-selection-machine"
 import { acquireVirtualizer, virtualizeLineThreshold, virtualMetrics } from "../pierre/virtualizer"
 import { getWorkerPool } from "../pierre/worker"
@@ -1258,17 +1259,31 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
 
       if (!(instance instanceof VirtualizedFileDiff) || !virtualizer) return true
 
-      const position = instance.getLinePosition(Math.min(range.start, range.end), range.side)
+      const position = instance.getLinePosition(range.start, range.side)
       const root = virtualizer.getRoot()
 
       // Keep the request until the diff has a layout to measure; the next ready draw retries it.
       if (!position || !root) return false
 
-      const top = virtualizer.getOffsetInScrollContainer(viewer.container) + position.top
-      const scrollTop = virtualizer.getScrollTop()
+      const offset = virtualizer.getOffsetInScrollContainer(viewer.container)
+      const start = virtualizer.getScrollTop() - offset
       const height = root instanceof Document ? window.innerHeight : root.clientHeight
+      const end = start + height
 
-      if (top < scrollTop || top + position.height > scrollTop + height) virtualizer.scrollTo({ top: top - height / 2 })
+      if (position.top >= start && position.top + position.height <= end) return true
+
+      // Extending a visible selection can leave its anchor far outside the viewport.
+      if (!isSingleLineSelection(range)) {
+        const last = instance.getLinePosition(range.end, range.endSide ?? range.side)
+
+        if (!last) return false
+        const top = Math.min(position.top, last.top)
+        const bottom = Math.max(position.top + position.height, last.top + last.height)
+
+        if (top < end && bottom > start) return true
+      }
+
+      virtualizer.scrollTo({ top: offset + position.top - height / 2 })
 
       return true
     },

@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { holdRoute, sessionHref } from "../utils/app"
-import { mockReviewPhones } from "../utils/ios-review"
+import { mockReviewPhones, mockViewHierarchy } from "../utils/ios-review"
 import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
 
@@ -846,6 +846,37 @@ test("trackpad pinch zooms Capture and Live without zooming the dashboard", asyn
   }
 })
 
+test("the toolbar Refresh replaces a held Live hierarchy while the simulator video advances", async ({ page }) => {
+  const simulator = await openStation(page)
+  const pending = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bafter=a-tree-0\b/)
+  const tree = simulator.tree
+  const refresh = simulator.panel.getByRole("button", { name: "Refresh", exact: true })
+  const cancelled: Request[] = []
+  page.on("requestfailed", (request) => cancelled.push(request))
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].png)
+    await simulator.watch.click()
+    const previous = await pending.arrived
+    await expect(tree.getByRole("treeitem", { name: /Gate 1/ })).toBeVisible()
+    simulator.publish("a", 1)
+    await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].jpeg)
+    await expect(tree.getByRole("treeitem", { name: /Gate 1/ })).toBeVisible()
+
+    await refresh.click()
+    await expect(tree.getByRole("treeitem", { name: /Gate 2/ })).toBeVisible()
+    await expect(tree.getByRole("treeitem", { name: /Gate 1/ })).toHaveCount(0)
+    await expect(simulator.panel.getByRole("button", { name: "Gate 2", exact: true })).toBeVisible()
+    await expect(simulator.capture).toHaveAttribute("aria-pressed", "true")
+    await expect.poll(() => cancelled.includes(previous)).toBe(true)
+    expect(simulator.input).toEqual([])
+  } finally {
+    pending.release()
+    simulator.stop()
+  }
+})
+
 test("Refresh elements replaces a stalled Live hierarchy and recovers from a failed read without guest input", async ({
   page,
 }) => {
@@ -957,6 +988,116 @@ test("Refresh elements replaces a stalled Live hierarchy and recovers from a fai
     simulator.stop()
   }
 })
+
+for (const geometry of ["unchanged", "changed"] as const) {
+  test(`Capture after a Live scroll keeps its selection when UIKit confirms ${geometry} geometry`, async ({ page }) => {
+    const simulator = await openStation(page)
+    const { scene, bundleId, frontId } = await mockViewHierarchy(page, simulator.sessionID)
+    const screen = { width: 100, height: 200 }
+    const app = { path: [], role: "Application", label: "Station", identifier: "", x: 0, y: 0, ...screen }
+    let capture = 0
+    await page.route("**/ios-simulator/snapshot?*", (route) =>
+      route.fulfill({
+        json: {
+          ...screen,
+          hierarchyKind: "full",
+          image: simulator.pictures[capture].png,
+          elements: [{ ...app, attributes: { bundleIdentifier: bundleId } }, gateRow(capture)],
+        },
+      }),
+    )
+    await page.route("**/ios-simulator/inspection-frame", (route) => route.fulfill({ json: { kind: "unavailable" } }))
+    await page.route("**/ios-simulator/action", (route) => route.fulfill({ json: { ok: true } }))
+    const pending = Promise.withResolvers<Request>()
+    const release = Promise.withResolvers<void>()
+    await page.route("**/ios-simulator/view-scene", async (route) => {
+      const index = capture
+
+      if (index === 1) {
+        pending.resolve(route.request())
+        await release.promise
+      }
+
+      return route.fulfill({
+        json: {
+          ...scene,
+          screen,
+          nodes: scene.nodes.map((node) => ({
+            ...node,
+            ...(node.instanceId === frontId && { label: "Native " + gates[index].label }),
+            texture: { kind: "unavailable", reason: "Not requested" },
+          })),
+        },
+      })
+    })
+
+    const hit = (name: string) => simulator.panel.getByRole("button", { name, exact: true })
+    const selected = simulator.properties.getByRole("heading", { name: "Gate 2", exact: true })
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await expect(hit("Native Gate 1")).toBeVisible()
+      await simulator.watch.click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
+      await expect(simulator.tree.getByRole("treeitem", { name: /Gate 1/ })).toBeVisible()
+      const swipe = page.waitForResponse("**/ios-simulator/action")
+      await simulator.panel.locator(".sim-center").press("ArrowDown")
+      expect((await swipe).request().postDataJSON().action.type).toBe("swipe")
+
+      capture = 1
+      await simulator.capture.click()
+      expect((await pending.promise).postDataJSON()).toMatchObject({ bundleId, includeTextures: false })
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[1].png)
+      await simulator.photo.evaluate((image: HTMLImageElement) => image.decode())
+      await expect(simulator.tree.getByRole("treeitem", { name: /^Gate 2\b/ })).toBeVisible()
+      await expect(hit("Gate 1")).toHaveCount(0)
+      await expect(hit("Native Gate 1")).toHaveCount(0)
+      await hit("Gate 2").click()
+      await expect(selected).toBeVisible()
+
+      if (geometry === "changed") capture = 2
+      const endpoint = /\/ios-simulator\/snapshot\?[^#]*\bdetail=full\b/
+      const confirmation = await holdRoute(page, endpoint)
+      const remeasured = page.waitForResponse(endpoint)
+
+      try {
+        release.resolve()
+        await confirmation.arrived
+        await expect(hit("Native Gate 2")).toHaveCount(0)
+        await expect(hit("Gate 2")).toHaveAttribute("aria-pressed", "true")
+      } finally {
+        confirmation.release()
+      }
+
+      const snapshot = await (await remeasured).json()
+      expect(snapshot.elements.at(-1).label).toBe(gates[capture].label)
+      await expect(selected).toBeVisible()
+      await hit("Gate 2").focus()
+      await expect(hit("Gate 2")).toHaveAttribute("aria-pressed", "true")
+      await expect(hit("Native Gate 2")).toHaveCount(0)
+
+      await hit("Gate 2").click()
+      await expect(selected).toHaveCount(0)
+
+      if (geometry === "unchanged") {
+        await expect(hit("Native Gate 2")).toHaveAttribute("aria-pressed", "false")
+        await expect(hit("Gate 2")).toHaveCount(0)
+      } else {
+        await expect(hit("Gate 2")).toHaveAttribute("aria-pressed", "false")
+        await expect(hit("Native Gate 2")).toHaveCount(0)
+      }
+
+      capture = 2
+      await simulator.panel.getByRole("button", { name: "Refresh", exact: true }).click()
+      await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[2].png)
+      await expect(hit("Native Gate 3")).toBeVisible()
+      await expect(hit("Gate 2")).toHaveCount(0)
+    } finally {
+      release.resolve()
+      simulator.stop()
+    }
+  })
+}
 
 test("watching a moving screen is passive and a review keeps the frame measured by Capture to inspect", async ({
   page,

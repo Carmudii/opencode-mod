@@ -37,6 +37,7 @@ type ReviewDiff = (PresentationFileDiff & { file: string }) | FileDiffInfo
 export type SessionReviewFileViewState = {
   scrollTop?: number
   scrollLeft?: number
+  draftAnchor?: { range: SelectedLineRange; line: number; side: "additions" | "deletions" }
   draft?: Extract<LineCommentMode, { status: "drafting" | "editing" }>
 }
 
@@ -161,6 +162,8 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
   }
 
   function takeScrollControl() {
+    cancelDraftReveal()
+
     if (!restoreScroll) return
     finishRestore()
     rememberScroll()
@@ -199,15 +202,83 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
     onCleanup(finishRestore)
   })
 
+  const [draftAnchor, setDraftAnchor] = createSignal(state?.draftAnchor)
   createEffect(() => {
+    if (!state) return
     const mode = machine.mode()
+    const anchor = draftAnchor()
 
-    if (state) state.draft = mode.status === "editing" || mode.status === "drafting" ? mode : undefined
+    state.draft = mode.status === "editing" || mode.status === "drafting" ? mode : undefined
+    state.draftAnchor = mode.status === "drafting" && anchor?.range === mode.range ? anchor : undefined
   })
+
+  let revealFrame: number | undefined
+
+  function cancelDraftReveal() {
+    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
+    revealFrame = undefined
+  }
+
+  onCleanup(cancelDraftReveal)
+
+  const revealDraft = (range: SelectedLineRange) => {
+    const port = scrollRef
+
+    if (!port) return
+
+    const initialScroll = port.scrollTop
+    const initiatingControl = document.activeElement
+    const root = getViewerRoot(port)
+    const bounds = port.getBoundingClientRect()
+
+    const visible = (line: number, side: "additions" | "deletions") =>
+      Array.from(root?.querySelectorAll<HTMLElement>(`[data-line="${line}"], [data-alt-line="${line}"]`) ?? []).some(
+        (row) => {
+          const box = row.getBoundingClientRect()
+
+          return findDiffSide(row) === side && box.top < bounds.bottom && box.bottom > bounds.top
+        },
+      )
+
+    // A backward selection can leave the usual annotation line outside the rendered window.
+    const startSide = range.side ?? "additions"
+    const endSide = selectionSide(range)
+    const atStart = range.start !== range.end && !visible(range.end, endSide) && visible(range.start, startSide)
+    const line = atStart ? range.start : range.end
+    const side = atStart ? startSide : endSide
+    const anchor = line !== Math.max(range.start, range.end) || side !== endSide ? { range, line, side } : undefined
+    setDraftAnchor(anchor)
+
+    cancelDraftReveal()
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined
+      const mode = machine.mode()
+
+      if (mode.status !== "drafting" || mode.range !== range || !port.clientHeight || port.closest("[inert]")) return
+
+      const input = port.querySelector<HTMLTextAreaElement>('textarea[data-slot="line-comment-v2-textarea"]')
+      const field = input?.parentElement
+
+      if (!input || !field) return
+      const active = document.activeElement
+
+      if (active !== initiatingControl && active !== document.body && active !== input) return
+
+      input.focus({ preventScroll: true })
+      // Pierre can compensate for the old annotation disappearing above the viewport.
+      // Keep the reader's original offset whenever the whole editable field fits there.
+      const box = field.getBoundingClientRect()
+      const top = box.top - port.getBoundingClientRect().top - port.clientTop + port.scrollTop
+      const target = Math.min(top, Math.max(initialScroll, top + box.height - port.clientHeight))
+
+      if (target !== port.scrollTop) port.scrollTop = target
+    })
+  }
 
   const commentsUi = createLineCommentControllerV2<SessionReviewComment>({
     machine,
     autofocus: () => machine.mode() !== initialDraft,
+    onDraftOpened: revealDraft,
     comments,
     label: i18n.t("ui.lineComment.submit"),
     draftKey: () => props.file,
@@ -246,6 +317,19 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
           <LineCommentMenu labels={props.lineCommentActions!} onEdit={controls.edit} onDelete={controls.remove} />
         )
       : undefined,
+  })
+
+  const annotations = createMemo(() => {
+    const items = commentsUi.annotations()
+    const anchor = draftAnchor()
+
+    if (!anchor) return items
+
+    return items.map((item) =>
+      item.metadata.kind === "draft" && item.metadata.range === anchor.range
+        ? { ...item, lineNumber: anchor.line, side: anchor.side }
+        : item,
+    )
   })
 
   const focus = createReviewFocusDriver({
@@ -380,7 +464,7 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
         if (props.selectionAction) setSelectedView(range ? view() : undefined)
         commentsUi.onLineSelectionEnd(range)
       }}
-      annotations={commentsUi.annotations()}
+      annotations={annotations()}
       renderAnnotation={commentsUi.renderAnnotation}
       renderGutterUtility={lineCommentsEnabled() ? commentsUi.renderGutterUtility : undefined}
       onCommentSelection={lineCommentsEnabled() ? commentsUi.commentSelection() : undefined}

@@ -10,7 +10,7 @@ import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
-import { capture, sameTargetGeometry, settledCapture } from "./api"
+import { capture, confirmedMetadata, sameTargetGeometry, settledCapture } from "./api"
 import Controls, { type DisplayFrame } from "./controls"
 import Hierarchy from "./hierarchy"
 import {
@@ -942,11 +942,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         !data.screen.interfaceOrientation ||
         foreground.orientation === data.screen.interfaceOrientation)
 
-    const capture = compatible
+    return compatible
       ? captureLayers(data, base.udid, base.scene, base.revision, base.shot.runtime, base.shot.image)
       : undefined
-
-    return { base, capture }
   }
 
   const frame = createLatest(
@@ -986,41 +984,28 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         return cache
       const read = () => capture(key.api, key.udid, signal, key.detail)
 
-      const observation = (shot: Awaited<ReturnType<typeof read>>) => ({
-        udid: key.udid,
-        scene: key.scene,
-        revision: key.revision,
-        detail: key.detail,
-        shot,
-        at: new Date().toISOString(),
-      })
-
       const scrolled = resume.scrolledDevice === key.udid && !view3D()
-
-      const result = scrolled
-        ? await settledCapture(
-            read,
-            async (shot) => {
-              const foreground = measuredForeground(shot)
-
-              if (key.detail === "full" && shot.hierarchyKind !== "accessibility" && foreground)
-                return (await readScreenHierarchy(observation(shot), foreground, signal)).capture
-            },
-            signal,
-          )
-        : { shot: await read(), metadata: undefined }
+      const shot = scrolled ? await settledCapture(read, signal) : await read()
 
       // Keep the previous surface painted until the image paired with the new hit targets can paint.
       if (!signal.aborted && !view3D() && (displayedFrame?.() || scrolled)) {
         const image = new Image()
-        image.src = result.shot.image
+        image.src = shot.image
         await image.decode()
       }
 
-      const base = observation(result.shot)
+      const base = {
+        udid: key.udid,
+        scene: key.scene,
+        revision: key.revision,
+        detail: key.detail,
+        afterScroll: scrolled,
+        shot,
+        at: new Date().toISOString(),
+      }
 
       if (!signal.aborted) {
-        resume.screenHierarchy = scrolled ? { base, capture: result.metadata } : undefined
+        resume.screenHierarchy = undefined
         resume.capture = base
         resume.received = performance.now()
 
@@ -1079,6 +1064,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
       if (
         !inspect() ||
+        swiping() ||
+        draining() ||
         view3D() ||
         packet() ||
         watching() ||
@@ -1103,7 +1090,13 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
       if (cached?.base === base) return cached
 
-      const result = await readScreenHierarchy(base, foreground, signal)
+      const metadata = () => readScreenHierarchy(base, foreground, signal)
+
+      const layers = base.afterScroll
+        ? await confirmedMetadata(base.shot, metadata, () => capture(api(), base.udid, signal, base.detail), signal)
+        : await metadata()
+
+      const result = { base, capture: layers }
 
       if (resume.capture === base) resume.screenHierarchy = result
 
@@ -1134,6 +1127,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       !screenLayers.error &&
       paired &&
       paired.base === base &&
+      // Keep an explicitly selected accessibility target until the user releases it.
+      picked()?.capture !== base &&
       paired.base.revision === revision()
         ? paired.capture
         : undefined
@@ -1294,6 +1289,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     return {
       elements: capture?.native?.navigator ?? tree.elements,
+      hierarchy: resume.hierarchy,
       native: !!capture?.native,
       live: watching(),
       index,
@@ -1331,6 +1327,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const historical = () => (!inspect() && scopedSidebar()) || undefined
 
   const hierarchyMemory = createMemo<HierarchyMemory>(() => {
+    const retained = historical()?.hierarchy
+
+    if (retained) return retained
     const capture = current()
     const native = capture?.native?.scene
     const tree = watching() ? live.tree() : capture?.shot
@@ -1557,8 +1556,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
         if (!valid()) return
 
-        if (!result.capture) throw changed()
-        next = result.capture
+        if (!result) throw changed()
+        next = result
         match = relocateLayer(target, next)
 
         if (match === undefined || !next.shot.elements[match]) throw changed()
@@ -2262,6 +2261,25 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     else setDetail("full")
   }
 
+  function refreshLiveHierarchy() {
+    requestInspection(undefined)
+    setPreview(undefined)
+    resume.live = undefined
+    refreshElements((value) => value + 1)
+  }
+
+  function refreshPanel() {
+    batch(() => {
+      if (inspect() && !view3D() && !frozen() && !liveReview() && !draining() && !swiping()) {
+        if (watching()) refreshLiveHierarchy()
+        else if (packet()) sdkFrames.invalidate()
+      }
+
+      rediscover((value) => value + 1)
+      refresh((value) => value + 1)
+    })
+  }
+
   return (
     <section class="sim-panel sim-field-scope" aria-label={ctx.t("workspace")} data-focus-scope>
       <header class="sim-toolbar">
@@ -2289,10 +2307,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
             aria-label={ctx.t("refresh")}
             title={ctx.t("refresh")}
             icon={<ctx.ui.Icon name="refresh" />}
-            onClick={() => {
-              rediscover((v) => v + 1)
-              refresh((v) => v + 1)
-            }}
+            onClick={refreshPanel}
           />
         </div>
         <SegmentedControl
@@ -2320,17 +2335,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               {ctx.t(liveMode() ? "takeCapture" : "liveDisplay")}
             </Button>
             <Show when={refreshLive()}>
-              <Button
-                size="small"
-                variant="ghost"
-                disabled={draining() || swiping()}
-                onClick={() => {
-                  requestInspection(undefined)
-                  setPreview(undefined)
-                  resume.live = undefined
-                  refreshElements((value) => value + 1)
-                }}
-              >
+              <Button size="small" variant="ghost" disabled={draining() || swiping()} onClick={refreshLiveHierarchy}>
                 {ctx.t("refreshElements")}
               </Button>
             </Show>

@@ -8,7 +8,7 @@ import {
   type LineCommentMachine,
   type SavedLineComment,
 } from "../../components/line-comment-annotations"
-import { viewCommentItem } from "../../components/line-comment-machine"
+import { viewCommentItem, type LineCommentEvent } from "../../components/line-comment-machine"
 import { useI18n } from "@opencode/ui/context/i18n"
 import {
   LineCommentEditor,
@@ -28,6 +28,7 @@ type LineCommentControllerV2Props<T extends SavedLineComment> = {
   draftKey: Accessor<string>
   label: string
   autofocus?: Accessor<boolean>
+  onDraftOpened?: (range: SelectedLineRange) => void
   machine?: LineCommentMachine
   onSyncSelected?: (range: SelectedLineRange | null) => void
   getSide: (range: SelectedLineRange) => "additions" | "deletions"
@@ -201,6 +202,13 @@ export function createLineCommentControllerV2<T extends SavedLineComment>(props:
     }),
   })
 
+  function openDraft(event: Extract<LineCommentEvent, { type: "draft.opened" | "line.selection-ended" }>) {
+    driver.send(event)
+    const mode = driver.mode()
+
+    if (event.range && mode.status === "drafting") props.onDraftOpened?.(mode.range)
+  }
+
   return {
     mode: driver.mode,
     selected: createMemo(() => driver.view().selected),
@@ -212,14 +220,14 @@ export function createLineCommentControllerV2<T extends SavedLineComment>(props:
     renderGutterUtility: createLineCommentGutterRenderer({
       label: props.label,
       getSelectedRange: () => driver.view().gutterSelected,
-      onOpenDraft: (range) => driver.send({ type: "draft.opened", range }),
+      onOpenDraft: (range) => openDraft({ type: "draft.opened", range }),
     }),
     onLineSelected: (range: SelectedLineRange | null) => driver.send({ type: "line.selected", range }),
-    onLineSelectionEnd: (range: SelectedLineRange | null) => driver.send({ type: "line.selection-ended", range }),
+    onLineSelectionEnd: (range: SelectedLineRange | null) => openDraft({ type: "line.selection-ended", range }),
     /** Opens a draft on text selected in the code. Unset while a saved comment is edited, which keeps its range. */
     commentSelection: () =>
       driver.mode().status === "editing"
         ? undefined
-        : (range: SelectedLineRange) => driver.send({ type: "draft.opened", range }),
+        : (range: SelectedLineRange) => openDraft({ type: "draft.opened", range }),
   }
 }

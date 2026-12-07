@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client/promise"
-import { capture, settledCapture } from "./api"
+import { capture, confirmedMetadata, settledCapture } from "./api"
 
 test("reads an authenticated snapshot for the selected device and surfaces server failures", async () => {
   const element = { label: "Save", identifier: "save", role: "button", x: 2, y: 4, width: 30, height: 20 }
@@ -36,47 +36,53 @@ test("reads an authenticated snapshot for the selected device and surfaces serve
 
 test("post-scroll Capture discards metadata collected between different carousel observations", async () => {
   const controller = new AbortController()
-  const frames = [165, 132, 85, 85]
+  const frames = [165, 132, 85, 85, 85, 132]
   let reads = 0
-  const measured = await settledCapture(
-    async () => {
-      const x = frames[reads++]
-      return {
-        image: "image-" + x,
-        width: 402,
-        height: 874,
-        elements: [{ label: "Running Trade", identifier: "cell", role: "Image", x, y: 376, width: 48, height: 44 }],
-      }
-    },
-    async (shot) => ({ x: shot.elements[0].x }),
-    controller.signal,
-  )
+
+  const read = async () => {
+    const x = frames[reads++]
+
+    return {
+      image: "image-" + x,
+      width: 402,
+      height: 874,
+      elements: [{ label: "Running Trade", identifier: "cell", role: "Image", x, y: 376, width: 48, height: 44 }],
+    }
+  }
+
+  const shot = await settledCapture(read, controller.signal)
   expect(reads).toBe(4)
-  expect(measured.metadata?.x).toBe(85)
-  expect(measured.shot.image).toBe("image-85")
+  expect(shot.image).toBe("image-85")
+  const metadata = async () => ({ x: shot.elements[0].x })
+  expect(await confirmedMetadata(shot, metadata, read, controller.signal)).toEqual({ x: 85 })
+  expect(await confirmedMetadata(shot, metadata, read, controller.signal)).toBeUndefined()
 })
 
 test("a ticking screen falls back to its latest AX geometry; canceled metadata cannot publish", async () => {
   let counter = 0
   const controller = new AbortController()
+
   const read = async () => ({
     image: "tick-" + ++counter,
     width: 402,
     height: 874,
     elements: [{ label: String(counter), identifier: "timer", role: "Text", x: 0, y: 0, width: 16, height: 12 }],
   })
-  const result = await settledCapture(read, async () => "unpaired SDK geometry", controller.signal)
-  expect(result.metadata).toBeUndefined()
-  expect(result.shot.elements[0].label).toBe("4")
+
+  const shot = await settledCapture(read, controller.signal)
+  expect(shot.elements[0].label).toBe("2")
+  expect(await confirmedMetadata(shot, async () => "unpaired SDK geometry", read, controller.signal)).toBeUndefined()
   await expect(
-    settledCapture(
-      read,
+    confirmedMetadata(
+      shot,
       async () => {
         controller.abort()
+
         return "late SDK geometry"
       },
+      read,
       controller.signal,
     ),
   ).rejects.toThrow()
-  expect(counter).toBe(5)
+  expect(counter).toBe(3)
 })

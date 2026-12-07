@@ -3069,3 +3069,111 @@ test("typing a Swift line comment keeps the diff at the reader's scroll position
   await expect(draft).toHaveValue(`a${text}\nok`)
   expect(await geometry()).toEqual(afterWheel)
 })
+
+test.describe("extending a line selection in a deep Review diff", () => {
+  const file = "Quote.swift"
+
+  async function openDiff(page: Page) {
+    const lines = Array.from({ length: 385 }, (_, index) => `+let price = ${index + 1}`)
+
+    await openSession(page, {
+      name: "ShiftRange",
+      seed: {
+        panes: { ses_shiftrange: { review: true } },
+        storage: reviewTabs("C:/OpenCode/ShiftRange", "ses_shiftrange"),
+      },
+      vcsDiff: [
+        {
+          ...fileDiff(file, { additions: lines.length, deletions: 0 }),
+          patch: [
+            `diff --git a/${file} b/${file}`,
+            `--- a/${file}`,
+            `+++ b/${file}`,
+            "@@ -0,0 +1,385 @@",
+            ...lines,
+            "",
+          ].join("\n"),
+        },
+      ],
+    })
+
+    const port = page.locator('#review-panel [data-slot="session-review-v2-diff-scroll"]')
+    const number = (line: number) => port.locator(`[data-column-number="${line}"][data-line-type="change-addition"]`)
+    const code = (line: number) => port.locator(`[data-line="${line}"][data-line-type="change-addition"]`)
+
+    await expect(code(1)).toBeVisible()
+
+    return { port, number, code, draft: port.getByRole("textbox") }
+  }
+
+  test("keeps the last line and its draft in view after a gutter Shift-click", async ({ page }) => {
+    const { port, number, draft } = await openDiff(page)
+    await port.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await number(322).click()
+    await expect(draft).toBeFocused()
+    await draft.fill("Check this range")
+    await port.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await expect(number(322)).not.toBeInViewport()
+    await expect(number(385)).toBeInViewport({ ratio: 1 })
+    const position = () => port.evaluate((element) => ({ diff: element.scrollTop, page: window.scrollY }))
+    const before = await position()
+
+    await number(385).click({ modifiers: ["Shift"] })
+
+    await expect(number(385)).toHaveAttribute("data-selected-line", "last")
+    await expect(draft).toHaveValue("Check this range")
+    await expect(draft).toBeInViewport({ ratio: 1 })
+    await expect(number(385)).toBeInViewport({ ratio: 1 })
+    expect(await position()).toEqual(before)
+  })
+
+  test("keeps the draft beside the upper endpoint when extending a gutter selection backwards", async ({ page }) => {
+    const { port, number, draft } = await openDiff(page)
+    await port.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await number(382).click()
+    await expect(draft).toBeFocused()
+    await draft.fill("Backwards range")
+    await number(322).scrollIntoViewIfNeeded()
+    await expect(draft).not.toBeInViewport()
+    const position = await port.evaluate((element) => element.scrollTop)
+
+    await number(322).click({ modifiers: ["Shift"] })
+
+    await expect(number(322)).toHaveAttribute("data-selected-line", "first")
+    await expect(number(382)).toHaveAttribute("data-selected-line", "last")
+    await expect(draft).toHaveValue("Backwards range")
+    await expect(draft).toBeFocused()
+    await expect(draft).toBeInViewport({ ratio: 1 })
+    await expect(number(322)).toBeInViewport({ ratio: 1 })
+    expect(await port.evaluate((element) => element.scrollTop)).toBe(position)
+  })
+
+  test("opens a comment for a backwards text selection from the keyboard", async ({ page }) => {
+    const { port, number, code, draft } = await openDiff(page)
+    await port.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await code(382).click({ position: { x: 64, y: 12 } })
+    await number(322).scrollIntoViewIfNeeded()
+    await expect(code(382)).not.toBeInViewport()
+    const before = await port.evaluate((element) => element.scrollTop)
+    await code(322).click({ modifiers: ["Shift"], position: { x: 32, y: 12 } })
+    const add = page.locator('[data-component="file-comment-selection"]').getByRole("button")
+
+    await expect(add).toBeVisible()
+    await expect(draft).toHaveCount(0)
+    expect(await port.evaluate((element) => element.scrollTop)).toBe(before)
+    await add.press("Enter")
+    await expect(draft).toBeFocused()
+    await expect(draft).toBeInViewport({ ratio: 1 })
+    await expect(code(322)).toBeInViewport()
+    await expect(number(382)).toHaveAttribute("data-selected-line", "last")
+    await expect(number(322)).toHaveAttribute("data-selected-line", "first")
+  })
+})

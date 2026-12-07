@@ -176,6 +176,21 @@ for (const mode of ["Capture", "Live"] as const)
     }
   })
 
+test("Refresh captures a new paired screenshot and hierarchy", async ({ page }) => {
+  const { panel, button, image, pictures, advance } = await motionFixture(page)
+  await page.route("**/ios-simulator/inspection-frame", (route) => {
+    if (route.request().postDataJSON().fresh) advance()
+
+    return route.fallback()
+  })
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await expect(image).toHaveAttribute("src", pictures[0])
+  await expect(panel.getByRole("treeitem", { name: /Initial/ })).toBeVisible()
+  await button("Refresh").click()
+  await expect(image).toHaveAttribute("src", pictures[2])
+  await expect(panel.getByRole("treeitem", { name: /Elm/ })).toBeVisible()
+})
+
 test("a pending inspection frame from the previous device cannot replace the current view", async ({ page }) => {
   const { panel, button, image, pictures, advance } = await motionFixture(page)
   await page.getByRole("button", { name: /^iOS Simulator/ }).click()

@@ -38,14 +38,15 @@ export default function Hierarchy(props: {
     () => compact().nodes.size !== raw().nodes.size || Array.from(compact().nodes.values()).some((node) => node.kind),
   )
 
-  const selectedKey = () => {
+  // Cleanup saves the last rendered selection after the parent may have removed its rows.
+  const selectedKey = createMemo(() => {
     const index = props.selected
 
     if (index === undefined) return
     const element = props.elements[index]
 
     return element && (element.path ? "root/" + element.path.join("/") : "item/" + index)
-  }
+  })
 
   const hiddenSelection = createMemo(() => {
     const key = selectedKey()

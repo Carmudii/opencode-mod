@@ -7,7 +7,15 @@ export type Detail = "quick" | "full"
 
 export type Mode = "Inspect" | "Interact"
 
-export type Capture = { udid: string; scene: number; revision: number; detail: Detail; shot: Snapshot; at: string }
+export type Capture = {
+  udid: string
+  scene: number
+  revision: number
+  detail: Detail
+  shot: Snapshot
+  at: string
+  afterScroll?: boolean
+}
 
 export type LivePreview = Pick<Capture, "udid" | "at"> & {
   shot: Pick<Snapshot, "elements" | "width" | "height" | "hierarchyKind">

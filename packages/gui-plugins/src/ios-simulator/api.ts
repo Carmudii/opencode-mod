@@ -29,6 +29,7 @@ export function sameTargetGeometry(before: Geometry, after: Geometry) {
     before.elements.length === after.elements.length &&
     before.elements.every((element, i) => {
       const next = after.elements[i]
+
       return (
         element.role === next.role &&
         element.identifier === next.identifier &&
@@ -44,27 +45,44 @@ export function sameTargetGeometry(before: Geometry, after: Geometry) {
   )
 }
 
-// XCTest measures the AX tree and then the PNG. The optional UIKit read is a separate request.
-// After a guest scroll, bracket that request before exposing its targets over the screenshot.
-export async function settledCapture<T>(
-  read: () => ReturnType<typeof capture>,
-  metadata: (shot: Awaited<ReturnType<typeof capture>>) => Promise<T>,
-  signal: AbortSignal,
-) {
+type ReadSnapshot = () => ReturnType<typeof capture>
+
+// XCTest measures the AX tree and then the PNG. Wait for stable geometry after a scroll.
+export async function settledCapture(read: ReadSnapshot, signal: AbortSignal) {
   let before = await read()
+
   for (let attempt = 0; attempt < 3; attempt++) {
-    signal.throwIfAborted()
-    const layers = await metadata(before)
     signal.throwIfAborted()
     const after = await read()
     signal.throwIfAborted()
-    if (sameTargetGeometry(before, after)) {
-      if (before.image === after.image && before.elements.every((e, i) => e.label === after.elements[i].label))
-        return { shot: after, metadata: layers }
-      // A ticker may repaint every observation. Only the latest AX targets belong to this image.
-      if (!layers || attempt === 2) return { shot: after, metadata: undefined }
-    }
+
+    if (sameTargetGeometry(before, after)) return after
     before = after
   }
+
   throw new Error("Simulator hierarchy is still moving. Refresh the snapshot.")
+}
+
+// UIKit measures a separate hierarchy. Show its hit targets only if the displayed capture still matches.
+export async function confirmedMetadata<T>(
+  before: Awaited<ReturnType<typeof capture>>,
+  metadata: () => Promise<T | undefined>,
+  read: ReadSnapshot,
+  signal: AbortSignal,
+) {
+  const layers = await metadata()
+  signal.throwIfAborted()
+
+  if (layers === undefined) return
+  const after = await read()
+  signal.throwIfAborted()
+
+  if (
+    before.image === after.image &&
+    sameTargetGeometry(before, after) &&
+    before.elements.every(
+      (e, i) => e.label === after.elements[i].label && e.attributes?.pid === after.elements[i].attributes?.pid,
+    )
+  )
+    return layers
 }
