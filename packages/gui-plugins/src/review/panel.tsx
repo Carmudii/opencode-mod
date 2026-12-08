@@ -68,6 +68,7 @@ type ReviewPanelState = {
   sidebar: PanelSidebar
   filter: () => string
   setFilter: (value: string) => void
+  listScroll: ReviewModel["listScroll"]
   expandMode: () => SessionReviewExpandMode
   setExpandMode: (mode: SessionReviewExpandMode) => void
 }
@@ -139,6 +140,7 @@ export default function ReviewPanelContent(props: {
         sidebar: panel.sidebar,
         filter: props.review.filter,
         setFilter: props.review.setFilter,
+        listScroll: props.review.listScroll,
         expandMode: () => props.expandMode,
         setExpandMode: props.onExpandModeChange,
       }}
@@ -396,7 +398,7 @@ function ReviewPanel(props: ReviewPanelProps) {
               kind: "needed",
               target: current.target,
               connected: current.connected,
-              cached: props.detail.cached(current.target),
+              ...props.detail.cached(current.target),
             }
           : { kind: "none" },
       }),
@@ -549,6 +551,49 @@ function ReviewPanelSidebar(props: {
 
   const [explicitHighlight, setExplicitHighlight] = createSignal<string | undefined>()
 
+  const rememberViewport = (element: HTMLDivElement) => {
+    createKeyed(props.state.listScroll, (position) => {
+      let restoring = position.top !== undefined
+      let frame = 0
+
+      const cancel = () => {
+        restoring = false
+      }
+
+      const save = () => {
+        if (restoring || !element.clientHeight) return
+        position.top = element.scrollTop
+        position.left = element.scrollLeft
+      }
+
+      // The virtual list reveals its selected row on mount. Restore where the reader actually left it once rows exist.
+      createKeyed(
+        () => props.filteredFiles.length,
+        (count) => {
+          if (!restoring || !count) return
+          cancelAnimationFrame(frame)
+          frame = requestAnimationFrame(() => {
+            if (!restoring || !element.clientHeight) return
+            element.scrollTop = position.top ?? 0
+            element.scrollLeft = position.left ?? 0
+
+            if (Math.abs(element.scrollTop - (position.top ?? 0)) <= 1) cancel()
+          })
+        },
+      )
+      const controller = new AbortController()
+      const options = { signal: controller.signal, passive: true }
+      element.addEventListener("scroll", save, options)
+      element.addEventListener("wheel", cancel, options)
+      element.addEventListener("pointerdown", cancel, options)
+      element.addEventListener("keydown", cancel, options)
+      onCleanup(() => {
+        cancelAnimationFrame(frame)
+        controller.abort()
+      })
+    })
+  }
+
   const highlightedPath = createMemo(() => {
     if (!props.searching) return undefined
     const files = props.filteredFiles
@@ -573,6 +618,7 @@ function ReviewPanelSidebar(props: {
 
   return (
     <SessionReviewV2Sidebar
+      viewportRef={rememberViewport}
       open={props.state.sidebar.opened()}
       transition={props.state.sidebar.transition()}
       side={props.state.sidebar.side()}

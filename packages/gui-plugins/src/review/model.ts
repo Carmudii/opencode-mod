@@ -95,6 +95,7 @@ type ReviewSessionView = {
   directory: string
   filter: Accessor<string>
   setFilter(value: string): void
+  listScroll: { top?: number; left?: number }
   target?: ReviewDiffTarget
   files: Map<string, FilePreview>
 }
@@ -133,6 +134,7 @@ export function createReviewModel(input: {
   view: Accessor<MountedSession>
   demand: Demand
   sessionViews: ReviewSessionViews
+  gitReads: (session: MountedSession, directory: string) => WeakSet<ReviewDiffRows> | undefined
 }) {
   const ctx = input.ctx
   const screen = input.screen
@@ -201,7 +203,16 @@ export function createReviewModel(input: {
 
     if (previous?.client === client && previous.directory === session.directory) return previous
     const [filter, setFilter] = createSignal("")
-    const entry: ReviewSessionView = { client, directory: session.directory, filter, setFilter, files: new Map() }
+
+    const entry: ReviewSessionView = {
+      client,
+      directory: session.directory,
+      filter,
+      setFilter,
+      listScroll: {},
+      files: new Map(),
+    }
+
     input.sessionViews.set(owner, entry)
 
     return entry
@@ -308,6 +319,9 @@ export function createReviewModel(input: {
     return preview
   }
 
+  const verified = (target: ReviewDiffTarget) =>
+    target.kind === "vcs" ? input.gitReads(view(), target.directory) : undefined
+
   // One diff machine and its driver. The diffs a target last loaded stay in the query cache under `key`, so returning
   // to a mode or directory shows them at once.
   const createDiffSlice = (input: {
@@ -339,13 +353,20 @@ export function createReviewModel(input: {
 
       request.controller = controller
       request.timer = timer
+      const fresh = verified(effect.target)
       // The machine drops the answer of a request it no longer waits for, aborted or not.
       void input.request(effect.target, AbortSignal.any([ctx.signal, controller.signal])).then(
         (rows) => {
           clearTimeout(timer)
-          const loaded: ReviewDiffRows = { rows, version: Date.now() }
 
-          queryClient.setQueryData(input.key(effect.target), loaded)
+          if (controller.signal.aborted || ctx.signal.aborted) return
+          const key = input.key(effect.target)
+          const previous = queryClient.getQueryData<ReviewDiffRows>(key)
+          const loaded = { rows, version: Math.max(Date.now(), (previous?.version ?? 0) + 1) }
+
+          const cached = queryClient.setQueryData<ReviewDiffRows>(key, loaded)
+
+          if (cached) fresh?.add(cached)
           dispatch({ type: "fetch.succeeded", attempt, rows: loaded })
         },
         (cause: unknown) => {
@@ -355,14 +376,19 @@ export function createReviewModel(input: {
       )
     }
 
-    const sync = (context: ReviewDiffContext) =>
+    const sync = (context: ReviewDiffContext) => {
+      if (context.kind !== "ready") return dispatch({ type: "context.changed", context })
+      const cached = queryClient.getQueryData<ReviewDiffRows>(input.key(context.target))
+
       dispatch({
         type: "context.changed",
-        context:
-          context.kind === "ready"
-            ? { ...context, cached: queryClient.getQueryData<ReviewDiffRows>(input.key(context.target)) }
-            : context,
+        context: {
+          ...context,
+          cached,
+          fresh: !!cached && verified(context.target)?.has(cached),
+        },
       })
+    }
 
     onCleanup(() => dispatch({ type: "disposed" }))
 
@@ -465,8 +491,8 @@ export function createReviewModel(input: {
   // A region restored open does not load them until something shows them.
   const opened = createMemo(
     on(
-      () => !layout.narrow() && layout.side.opened(view()),
-      (open, previous) => (open && !previous ? {} : undefined),
+      () => ({ visit: view().visit, open: !layout.narrow() && layout.side.opened(view()) }),
+      (next, previous) => (next.visit === previous?.visit && next.open && !previous.open ? {} : undefined),
       { defer: true },
     ),
   )
@@ -493,6 +519,19 @@ export function createReviewModel(input: {
   const [folderState, setFolderState] = createSignal<ReviewFolderState>(INITIAL_REVIEW_FOLDER_STATE)
   const folderRequests = new Map<number, DiffRequest>()
 
+  const folderKey = (source: ReviewFolderSource, folder: string) =>
+    [
+      ctx.id,
+      source.serverID,
+      "review-folder",
+      source.directory,
+      source.root,
+      source.mode,
+      source.branch,
+      source.defaultBranch,
+      folder,
+    ] as const
+
   const dispatchFolders = (event: ReviewFolderEvent) => {
     const next = transitionReviewFolders(untrack(folderState), event)
 
@@ -513,6 +552,8 @@ export function createReviewModel(input: {
 
     const attempt = effect.attempt
     const request: DiffRequest = {}
+    const root = untrack(diffView)
+    const version = root.status === "ready" ? root.version : 0
 
     folderRequests.set(attempt, request)
     // A retry waits out its backoff first; the request's own deadline starts with it.
@@ -540,6 +581,15 @@ export function createReviewModel(input: {
             if (!folderRequests.delete(attempt)) return
             clearTimeout(request.timer)
             dispatchFolders({ type: "fetch.succeeded", folder: effect.folder, attempt, entries: result.data })
+            const state = untrack(folderState)
+            const item = state.status === "active" && state.folders.get(effect.folder)
+
+            if (item && "entries" in item) {
+              queryClient.setQueryData<ReviewDiffRows>(folderKey(effect.source, effect.folder), {
+                rows: item.entries,
+                version,
+              })
+            }
           },
           () => {
             if (!folderRequests.delete(attempt)) return
@@ -606,7 +656,23 @@ export function createReviewModel(input: {
       expanded: expandedFolders(),
       list: folderView() === "list",
     }),
-    (context) => dispatchFolders({ type: "context.changed", context }),
+    (context) => {
+      const source = context.source
+      const root = untrack(diffView)
+      dispatchFolders({
+        type: "context.changed",
+        context: {
+          ...context,
+          cached:
+            source &&
+            ((folder) => {
+              const entry = queryClient.getQueryData<ReviewDiffRows>(folderKey(source, folder))
+
+              return entry && { entries: entry.rows, fresh: root.status === "ready" && root.version === entry.version }
+            }),
+        },
+      })
+    },
     {
       equals: (previous, next) =>
         previous.source === next.source &&
@@ -649,7 +715,9 @@ export function createReviewModel(input: {
 
               for (const folder of ancestors) screen.file.tree.expand(folder, { list: false })
 
-              if (ancestors.length && !details.location?.directory) refresh()
+              if (ancestors.length && !details.location?.directory) {
+                refresh()
+              }
             }
           }
 
@@ -657,8 +725,9 @@ export function createReviewModel(input: {
           if (
             (details.type === "filesystem.changed" || details.type === "location.shutdown") &&
             details.location?.directory === current.directory
-          )
+          ) {
             refresh()
+          }
         }),
       )
     },
@@ -809,7 +878,7 @@ export function createReviewModel(input: {
   // Each request reads only its target, fixed when the file was previewed, so a session switch cannot answer it.
   const detailKey = (target: ReviewDetailTarget, stage: ReviewDetailStage) =>
     target.kind === "turn"
-      ? [ctx.id, target.serverID, "session-turn", target.sessionID, "bounded", target.version]
+      ? [ctx.id, target.serverID, "session-turn", target.sessionID, "bounded"]
       : [
           ctx.id,
           target.serverID,
@@ -820,7 +889,6 @@ export function createReviewModel(input: {
           target.root,
           target.file,
           stage,
-          target.version,
         ]
 
   const detailStages = (target: ReviewDetailTarget): ReviewDetailStage[] =>
@@ -856,10 +924,22 @@ export function createReviewModel(input: {
         ...file,
       }
     },
-    cached: (target: ReviewDetailTarget) =>
-      detailStages(target)
-        .map((stage) => validDetail(queryClient.getQueryData<FileDiffInfo[]>(detailKey(target, stage)), target))
-        .find((diff) => diff !== undefined),
+    cached: (target: ReviewDetailTarget) => {
+      const patches = detailStages(target).flatMap((stage) => {
+        const result = queryClient.getQueryData<ReviewDiffRows>(detailKey(target, stage))
+        const diff = result?.rows.find((row) => row.file === target.file && !reviewDiffNeedsLoad(row))
+
+        return result && diff ? [{ diff, version: result.version }] : []
+      })
+
+      const last = patches.sort((a, b) => b.version - a.version)[0]
+
+      return last?.version === target.version &&
+        last.diff.additions === target.additions &&
+        last.diff.deletions === target.deletions
+        ? { cached: last.diff }
+        : { previous: last?.diff }
+    },
     load: (target: ReviewDetailTarget, stage: ReviewDetailStage, signal: AbortSignal) => {
       const server = view().server
 
@@ -884,7 +964,11 @@ export function createReviewModel(input: {
               .then((result) => result.data)
 
       return rows.then((list) => {
-        queryClient.setQueryData(detailKey(target, stage), list)
+        if (!both.aborted) {
+          queryClient.setQueryData<ReviewDiffRows>(detailKey(target, stage), (last) =>
+            last && last.version > target.version ? last : { rows: list, version: target.version },
+          )
+        }
 
         return validDetail(list, target)
       })
@@ -1164,6 +1248,7 @@ export function createReviewModel(input: {
     mode,
     filter: () => localView().filter(),
     setFilter: (value: string) => localView().setFilter(value),
+    listScroll: () => localView().listScroll,
     open: () => stored()?.open ?? [],
     setOpen: (next: string[]) =>
       update((draft) => {

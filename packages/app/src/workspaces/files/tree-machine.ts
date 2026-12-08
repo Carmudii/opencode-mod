@@ -52,6 +52,7 @@ export type FileTreeEvent =
 
 export type FileTreeEffect =
   | { readonly type: "list"; readonly dir: string; readonly attempt: number; readonly timeoutMs: number }
+  | { readonly type: "dirs.pruned"; readonly roots: readonly string[] }
   | { readonly type: "notify.error"; readonly message: string }
 
 export type FileTreeTransition = { readonly state: FileTreeState; readonly effects: readonly FileTreeEffect[] }
@@ -178,17 +179,18 @@ function applyListing(
   })
 
   const dirs = Object.fromEntries(Object.entries(state.dirs).filter(([path]) => path === dir || !pruned(path)))
+  const effects: FileTreeEffect[] = prunedRoots.length ? [{ type: "dirs.pruned", roots: prunedRoots }] : []
 
   if (!entry.dirty) {
     dirs[dir] = { status: "ready", expanded: entry.expanded, children }
 
-    return { state: { ...state, nodes, dirs }, effects: [] }
+    return { state: { ...state, nodes, dirs }, effects }
   }
 
   const attempt = state.issued + 1
   dirs[dir] = { status: "refreshing", expanded: entry.expanded, children, attempt, dirty: false }
 
-  return { state: { ...state, issued: attempt, nodes, dirs }, effects: [listEffect(dir, attempt)] }
+  return { state: { ...state, issued: attempt, nodes, dirs }, effects: [...effects, listEffect(dir, attempt)] }
 }
 
 /**

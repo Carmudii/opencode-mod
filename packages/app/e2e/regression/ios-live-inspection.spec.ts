@@ -1944,6 +1944,8 @@ test("returning to a chat restores its Live preview and selection while rechecki
     await row.click()
     await expect(row).toHaveAttribute("aria-selected", "true")
     await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    await expect(sim.tree.getByRole("status")).toHaveCount(0)
+    const rowY = await row.evaluate((element) => element.getBoundingClientRect().y)
     await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
     await launch.click()
     await expect(sim.watch).toBeVisible()
@@ -1958,6 +1960,9 @@ test("returning to a chat restores its Live preview and selection while rechecki
       await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
       await expect(row).toHaveAttribute("aria-selected", "true")
       await expect(sim.properties.getByRole("button", { name: "Add review comment" })).toBeDisabled()
+      expect(Math.abs((await row.evaluate((element) => element.getBoundingClientRect().y)) - rowY)).toBeLessThanOrEqual(
+        1,
+      )
       sim.publish("a", 1)
     } finally {
       video.release()

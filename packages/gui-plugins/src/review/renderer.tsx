@@ -5,12 +5,14 @@ import {
   createSignal,
   getOwner,
   lazy,
+  mapArray,
   onCleanup,
   Show,
   Suspense,
   untrack,
 } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
+import { focusManager } from "@tanstack/solid-query"
 import type { FileDiffInfo } from "@opencode/client/promise"
 import {
   Command,
@@ -30,6 +32,7 @@ import { Changes, type ChangeKind } from "@opencode/plugin/gui/review"
 import type Review from "./index"
 import { ReviewDetails, type ReviewDetailsView } from "./contract"
 import { createReviewModel, type Demand, type ReviewModel, type ReviewSessionViews } from "./model"
+import type { ReviewDiffRows } from "./machine"
 import {
   INITIAL_REVIEW_SCREEN_STATE,
   reviewScreenDemand,
@@ -51,6 +54,63 @@ const setup: Plugin.Setup<typeof Review> = (ctx) => {
   const diff = ctx.stores.diff
   const panel = ctx.stores.panel
   const sessionViews: ReviewSessionViews = new WeakMap()
+
+  // The existing server event stream covers every workspace. Inactive tabs retain only freshness markers.
+  const observed = createMemo(
+    mapArray(
+      () => [...new Set(sessions.list().map((session) => session.server))],
+      (server) => {
+        const roots = new Map<string, WeakSet<ReviewDiffRows>>()
+        createKeyed(
+          () => server.connected && server.data,
+          (data) => {
+            onCleanup(() => roots.clear())
+            createKeyed(
+              () =>
+                new Set(
+                  sessions
+                    .list()
+                    .flatMap((session) =>
+                      session.server === server && session.location ? [session.location.directory] : [],
+                    ),
+                ),
+              (open) => {
+                for (const root of roots.keys()) if (!open.has(root)) roots.delete(root)
+
+                for (const root of open) if (!roots.has(root)) roots.set(root, new WeakSet())
+              },
+            )
+
+            const invalidate = (directory?: string) => {
+              if (directory === undefined) {
+                for (const root of roots.keys()) roots.set(root, new WeakSet())
+              } else if (roots.has(directory)) roots.set(directory, new WeakSet())
+            }
+
+            onCleanup(
+              focusManager.subscribe((focused) => {
+                if (focused) invalidate()
+              }),
+            )
+            onCleanup(
+              data.listen(({ details }) => {
+                if (
+                  details.type === "filesystem.changed" ||
+                  details.type === "location.shutdown" ||
+                  details.type === "vcs.branch.updated" ||
+                  details.type === "session.idle" ||
+                  (details.type === "session.status" && details.data.status.type === "idle")
+                )
+                  invalidate(details.location?.directory)
+              }),
+            )
+          },
+        )
+
+        return { server, roots }
+      },
+    ),
+  )
 
   // One review model per session screen, like the review the screen created before plugins. The screen keeps it while
   // it is routed, a review panel renders it, or a view watches its changes; it follows the routed session through `view`.
@@ -107,6 +167,15 @@ const setup: Plugin.Setup<typeof Review> = (ctx) => {
               screen,
               view,
               sessionViews,
+              gitReads: (session, directory) =>
+                observed()
+                  .find(
+                    ({ server }) =>
+                      server.id === session.server.id &&
+                      server.data === session.server.data &&
+                      server.client === session.server.client,
+                  )
+                  ?.roots.get(directory),
               demand: {
                 get tree() {
                   return demand().tree

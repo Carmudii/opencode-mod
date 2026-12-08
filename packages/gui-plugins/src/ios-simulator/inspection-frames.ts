@@ -10,7 +10,9 @@ type Packet = Extract<Awaited<ReturnType<Api["inspectionFrame"]>>, { kind: "fram
 
 export type PresentedInspection = Packet & { bitmap: HTMLImageElement }
 
-type Scope = { api: Api; session: MountedSession; udid: string; bundleId: string }
+export type InspectionPublication = Pick<Packet, "buildId" | "runtimeSessionId" | "sequence" | "cursor">
+
+type Scope = { api: Api; session: MountedSession; udid: string; bundleId: string; previous?: InspectionPublication }
 
 // The SDK raster covers the app window. Interact also shows system overlays and
 // delivers HID against the native screen, so only substitute matching pixels.
@@ -93,11 +95,11 @@ export function inspectionFrames(source: () => Scope | undefined, onUnavailable:
       let timer: ReturnType<typeof setTimeout>
       let expiry: ReturnType<typeof setTimeout>
       let recent: ReturnType<typeof setTimeout>
-      let cursor: string | undefined
-      let identity: string | undefined
-      let sequence = -1
+      let cursor = key.previous?.cursor
+      let identity = key.previous && key.previous.buildId + "/" + key.previous.runtimeSessionId
+      let sequence = key.previous?.sequence ?? -1
       let retryStreamAt = 0
-      let requireFresh = false
+      let requireFresh = !!key.previous
       let available = false
       let unsupported = false
       const previousRuntimes = new Set<string>()

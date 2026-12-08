@@ -27,6 +27,8 @@ export type ReviewFolderContext = {
   readonly rows: readonly FileDiffInfo[]
   /** The reachable untracked folders the change tree has expanded. */
   readonly expanded: ReadonlySet<string>
+  /** Previously read children for this exact comparison. Only reachable folders are restored. */
+  readonly cached?: (folder: string) => { entries: readonly FileDiffInfo[]; fresh: boolean } | undefined
 }
 
 export type ReviewFolderItem =
@@ -339,42 +341,55 @@ function contextChanged(
 
   const source = context.source
 
-  // Another source starts over: nothing an earlier source loaded or requested applies to it.
-  if (state.status === "inactive" || !sameReviewFolderSource(state.source, source)) {
-    return loadExpanded(
-      {
-        status: "active",
-        issued: state.issued,
-        source,
-        list: context.list,
-        connected: context.connected,
-        rows: context.rows,
-        expanded: new Set([...reachable(context.rows, new Map())].filter((folder) => context.expanded.has(folder))),
-        folders: new Map(),
-      },
-      aborts(state),
-    )
-  }
+  const current = state.status === "active" && sameReviewFolderSource(state.source, source) ? state : undefined
 
   if (
-    state.list === context.list &&
-    state.connected === context.connected &&
-    state.rows === context.rows &&
-    sameFolderSet(state.expanded, context.expanded)
+    current &&
+    current.list === context.list &&
+    current.connected === context.connected &&
+    current.rows === context.rows &&
+    sameFolderSet(current.expanded, context.expanded)
   )
-    return unchanged(state)
+    return unchanged(current)
 
-  const reach = reachable(context.rows, loadedEntries(state))
-  const reload = state.rows !== context.rows || (context.connected && !state.connected)
-  const effects: ReviewFolderEffect[] = []
+  const reload = current && (current.rows !== context.rows || (context.connected && !current.connected))
+  const effects: ReviewFolderEffect[] = current ? [] : [...aborts(state)]
   const folders = new Map<string, ReviewFolderItem>()
+  const reach = new Set<string>()
+
+  // Restore reachable children even if the source changed before its root listing arrived.
+  const visit = (rows: readonly FileDiffInfo[]) => {
+    for (const row of rows) {
+      if (row.more || !isReviewFolder(row.file) || reach.has(row.file)) continue
+      reach.add(row.file)
+      const item = current?.folders.get(row.file)
+
+      if (item) {
+        if ("entries" in item) visit(item.entries)
+        continue
+      }
+
+      const saved = context.cached?.(row.file)
+
+      if (!saved) continue
+      folders.set(row.file, {
+        status: "ready",
+        attempt: state.issued,
+        entries: saved.entries,
+        deferred: saved.fresh ? undefined : true,
+      })
+      visit(saved.entries)
+    }
+  }
+
+  visit(context.rows)
 
   const abort = (item: ReviewFolderItem) => {
     if (item.status === "loading" || item.status === "refreshing")
       effects.push({ type: "abort", attempt: item.attempt })
   }
 
-  state.folders.forEach((item, folder) => {
+  current?.folders.forEach((item, folder) => {
     // A folder that left the changes is gone with its entries; its request would read a deleted directory.
     if (!reach.has(folder)) return abort(item)
 
@@ -382,7 +397,7 @@ function contextChanged(
       abort(item)
 
       // The preview and prev/next still use loaded descendants of a manually closed folder.
-      if (item.status === "refreshing" || (item.status === "ready" && (reload || context.list || state.list))) {
+      if (item.status === "refreshing" || (item.status === "ready" && (reload || context.list || current.list))) {
         folders.set(folder, { status: "ready", entries: item.entries, attempt: item.attempt, deferred: true })
       } else if (item.status === "ready") folders.set(folder, item)
 
@@ -396,7 +411,7 @@ function contextChanged(
     }
 
     if (item.status === "loading")
-      return folders.set(folder, state.rows !== context.rows && !item.stale ? { ...item, stale: true } : item)
+      return folders.set(folder, current.rows !== context.rows && !item.stale ? { ...item, stale: true } : item)
 
     if (!reload) return folders.set(folder, item)
     abort(item)
@@ -405,7 +420,9 @@ function contextChanged(
 
   return loadExpanded(
     {
-      ...state,
+      status: "active",
+      source,
+      issued: state.issued,
       list: context.list,
       connected: context.connected,
       rows: context.rows,

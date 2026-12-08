@@ -34,6 +34,8 @@ export type ReviewDiffContext =
       readonly demanded: boolean
       /** Diffs an earlier request loaded for this target, shown while they load again. */
       readonly cached?: ReviewDiffRows
+      /** The observed workspace has reported no change since this result. */
+      readonly fresh?: boolean
     }
 
 export type ReviewDiffFailure = { readonly type: "rejected"; readonly message: string } | { readonly type: "timeout" }
@@ -210,6 +212,8 @@ function contextChanged(state: Exclude<ReviewDiffState, { status: "disposed" }>,
 
   // Another target starts over from what an earlier request loaded for it, if anything.
   if (!linked(state) || !sameReviewDiffTarget(state.target, next.target)) {
+    if (context.fresh && context.cached) return leave(state, { ...next, status: "ready", ...context.cached })
+
     if (enabled) return fetch(state, next, context.cached)
 
     return leave(state, context.cached ? { ...next, status: "ready", ...context.cached } : { ...next, status: "idle" })
@@ -225,7 +229,11 @@ function contextChanged(state: Exclude<ReviewDiffState, { status: "disposed" }>,
   }
 
   // Becoming shown, or reconnecting while shown, loads again.
-  if (enabled && !(state.connected && state.demanded) && !inFlight(state)) return fetch(state, next, rowsOf(state))
+  if (enabled && !(state.connected && state.demanded) && !inFlight(state)) {
+    if (context.fresh && context.cached) return changed({ ...next, status: "ready", ...context.cached })
+
+    return fetch(state, next, context.cached ?? rowsOf(state))
+  }
 
   return changed({ ...state, connected: next.connected, demanded: next.demanded })
 }

@@ -1,6 +1,7 @@
 import { createKeyed, type MountedSession, type ServerRef, type ShellTab } from "@opencode/plugin/gui"
 import type { ElementLocator, Snapshot } from "./review-evidence"
 import type { SceneCapture } from "./debugger-scene"
+import type { InspectionPublication } from "./inspection-frames"
 import type { IosReview } from "@opencode/schema/ios-review"
 
 export type Detail = "quick" | "full"
@@ -43,6 +44,7 @@ export type SimulatorResume = {
   discovery: number
   devices?: { items: Devices; revision: number; received: number }
   capture?: Capture
+  paired?: SceneCapture & { publication: InspectionPublication }
   screenHierarchy?: { base: Capture; capture?: SceneCapture }
   scrolledDevice?: string
   received?: number
@@ -101,7 +103,7 @@ export function simulatorResumes(tabs: () => readonly ShellTab[]) {
 
     if (recent.size > 8 && !oldest.done) {
       const state = oldest.value
-      const capture = state.capture
+      const capture = state.paired ?? state.capture
 
       if (state.mode === "Inspect" && capture?.scene === state.scene && capture.revision === state.revision) {
         const { image, width, height } = capture.shot
@@ -115,6 +117,7 @@ export function simulatorResumes(tabs: () => readonly ShellTab[]) {
       }
 
       state.capture = undefined
+      state.paired = undefined
       state.layers = undefined
       state.screenHierarchy = undefined
       recent.delete(state)

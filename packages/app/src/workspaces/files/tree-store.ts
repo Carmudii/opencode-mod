@@ -20,6 +20,7 @@ type TreeStoreOptions = {
   normalizeDir: (input: string) => string
   list: (input: string) => Promise<FileNode[]>
   onError: (message: string) => void
+  onPrune?: (roots: readonly string[]) => void
 }
 
 export function createFileTreeStore(options: TreeStoreOptions) {
@@ -48,6 +49,8 @@ export function createFileTreeStore(options: TreeStoreOptions) {
 
   const run = (effect: FileTreeEffect) => {
     if (effect.type === "notify.error") return options.onError(effect.message)
+
+    if (effect.type === "dirs.pruned") return options.onPrune?.(effect.roots)
 
     const settle = (event: Extract<FileTreeEvent, { attempt: number }>) => {
       clearTimeout(timers.get(event.attempt))
@@ -102,7 +105,7 @@ export function createFileTreeStore(options: TreeStoreOptions) {
 
   // Getters keep each reader subscribed to the one field it reads. Reading `epoch` makes a workspace reset re-run every
   // reader, so the file tree lists the new root even when the old one never loaded.
-  const dirState = (input: string) => {
+  const dirState = (input: string, expanded?: boolean) => {
     const dir = options.normalizeDir(input)
     const current = tree.current
 
@@ -110,11 +113,11 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     void current.epoch
     const entry = current.dirs[dir]
 
-    if (!entry) return undefined
+    if (!entry && expanded === undefined) return undefined
 
     return {
       get expanded() {
-        return isDirectoryExpanded(entry)
+        return expanded ?? isDirectoryExpanded(entry)
       },
       get loaded() {
         return isDirectoryLoaded(entry)
@@ -137,6 +140,57 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     node: (path: string) => selectTreeNode(tree.current, path),
     // Includes directories still loading, so a change during their first listing queues a reload.
     isLoaded: (path: string) => canRefreshDirectory(tree.current, options.normalizeDir(path)),
+    listed: () => {
+      const current = tree.current
+
+      return current.status === "active"
+        ? Object.keys(current.dirs).filter((dir) => canRefreshDirectory(current, dir))
+        : []
+    },
     reset: () => dispatch({ type: "reset" }),
+  }
+}
+
+/** A chat's folder choices over a workspace's shared directory listings. */
+export function createFileTreeView(tree: ReturnType<typeof createFileTreeStore>, normalize: (input: string) => string) {
+  const [folders, setFolders] = createStore<Record<string, boolean | undefined>>({ "": true })
+
+  const list = (path: string, force = false) => {
+    const dir = normalize(path)
+
+    if (untrack(() => folders[dir]) === undefined) setFolders(dir, false)
+
+    return tree.listDir(dir, { force })
+  }
+
+  return {
+    children: tree.children,
+    prune: (roots: readonly string[]) => {
+      const removed = Object.keys(folders).filter((dir) =>
+        roots.some((root) => dir === root || dir.startsWith(root + "/")),
+      )
+
+      setFolders(removed, undefined)
+    },
+    list,
+    refresh: (path: string) => list(path, true),
+    state: (path: string) => {
+      const dir = normalize(path)
+      const expanded = folders[dir]
+
+      return expanded === undefined ? undefined : tree.dirState(dir, expanded)
+    },
+    expand: (path: string, behavior?: { list?: boolean }) => {
+      const dir = normalize(path)
+
+      setFolders(dir, true)
+      tree.expandDir(dir, behavior)
+    },
+    collapse: (path: string) => {
+      const dir = normalize(path)
+
+      setFolders(dir, false)
+      tree.collapseDir(dir)
+    },
   }
 }

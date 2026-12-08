@@ -30,6 +30,7 @@ export function liveHierarchy(
   initial: (key: Device) => { capture: LivePreview; index?: number } | undefined,
   displayed: () => Picture | undefined,
   scrollLane?: () => (() => object | undefined) | undefined,
+  onHierarchy?: (tree: Tree) => void,
 ) {
   const device = createMemo(source)
   const [confirmation, confirm] = createSignal<{ cursor: string; picture: Picture }>()
@@ -194,6 +195,7 @@ export function liveHierarchy(
             batch(() => {
               replace(next)
               select(sameRecord ? match : undefined)
+              onHierarchy?.(next)
             })
           }
 

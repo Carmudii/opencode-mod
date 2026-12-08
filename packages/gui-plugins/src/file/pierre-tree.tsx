@@ -214,11 +214,14 @@ export default function PierreFileTree(props: {
   }
 
   const [machine, setMachine] = createSignal(createPierreTreeState())
+  const [viewport, setViewport] = createSignal<HTMLElement>()
   const mounted = createMemo(() => isPierreTreeMounted(machine()))
   let wrapper: HTMLDivElement | undefined
   let tree: FileTree | undefined
   let widthHost: HTMLElement | undefined
   let widen: ResizeObserver | undefined
+  let restoredSelection: string | undefined
+  let cancelRestore: (() => void) | undefined
 
   const dispatch = (event: PierreTreeEvent) => {
     const previous = untrack(machine)
@@ -326,6 +329,7 @@ export default function PierreFileTree(props: {
   }
 
   const teardown = () => {
+    setViewport(undefined)
     widen?.disconnect()
     widen = undefined
     // `cleanUp` unmounts the tree but leaves its container in the wrapper, where a remount would stack another.
@@ -339,6 +343,10 @@ export default function PierreFileTree(props: {
   const scheduleScroll = (path: string, attempt: number) => {
     queueMicrotask(() => {
       if (!shouldScrollPierreTree(untrack(machine), attempt)) return
+      const restored = restoredSelection === path
+      restoredSelection = undefined
+
+      if (!restored) cancelRestore?.()
 
       const scroller = tree
         ?.getFileTreeContainer()
@@ -350,7 +358,7 @@ export default function PierreFileTree(props: {
       const endIndex = Math.max(startIndex, Math.floor((scrollTop + viewportHeight - 1) / FILE_TREE_ROW_HEIGHT))
 
       // Only scroll when the active file is outside the viewport.
-      if (tree && !tree.getVisibleRows(startIndex, endIndex).some((row) => row.path === path)) {
+      if (!restored && tree && !tree.getVisibleRows(startIndex, endIndex).some((row) => row.path === path)) {
         tree.scrollToPath(path, { focus: false, offset: "nearest" })
       }
 
@@ -402,6 +410,8 @@ export default function PierreFileTree(props: {
 
     if (!list || !scroller) return
 
+    setViewport(scroller)
+
     // Only some rows render, so the list's own width follows the rows on screen. Rows wider than the pane widen the
     // tree, which keeps that width while they scroll out of view; otherwise the scroll position would snap back.
     widen = new ResizeObserver(() => {
@@ -422,6 +432,7 @@ export default function PierreFileTree(props: {
       const root = tree?.getFileTreeContainer()?.shadowRoot
       const file = normalizeFileTreeV2Path(path)
 
+      cancelRestore?.()
       root?.querySelector<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true })
       tree?.focusPath(file)
       tree?.scrollToPath(file, { offset: "nearest" })
@@ -429,6 +440,78 @@ export default function PierreFileTree(props: {
   })
 
   createKeyed(() => mounted() && synced(), dispatch)
+
+  createKeyed(
+    () => {
+      const element = viewport()
+
+      return element && usePanel().visible() && ctx.layout.ready() && file.root === props.session.directory
+        ? { element, session: props.session }
+        : undefined
+    },
+    ({ element, session }) => {
+      const key = live() ? "file:explorer" : "review:file-tree"
+      const saved = ctx.layout.scroll.get(session, key)
+      // On return the same file can still be selected while the user was browsing other rows.
+      restoredSelection = saved && active()
+      onCleanup(() => {
+        restoredSelection = undefined
+      })
+      const x = saved?.x ?? 0
+      const y = saved?.y ?? 0
+      element.scrollTo(x, y)
+
+      // A reused tree can still have the previous chat's shorter row set until the virtual list lays out.
+      const list = element.querySelector<HTMLElement>("[data-file-tree-virtualized-list]")
+      const aligned = () => Math.abs(element.scrollTop - y) <= 1 && Math.abs(element.scrollLeft - x) <= 1
+      let restoring = false
+
+      if (list && saved) {
+        restoring = true
+        const intent = new AbortController()
+
+        const finish = () => {
+          restoring = false
+          cancelRestore = undefined
+          observer.disconnect()
+          intent.abort()
+        }
+
+        const observer = new ResizeObserver(() => {
+          if (!element.clientHeight) return
+          element.scrollTo(x, y)
+
+          if (!aligned()) return
+          // A hidden virtualizer can still render its top rows even when the browser keeps the physical offset.
+          const middle = Math.floor((element.scrollTop + element.clientHeight / 2) / FILE_TREE_ROW_HEIGHT)
+          const row = tree?.getVisibleRows(middle, middle)[0]
+
+          if (row && !list.querySelector(`[data-item-path="${CSS.escape(row.path)}"]`))
+            tree?.scrollToPath(row.path, { focus: false, offset: "nearest" })
+          finish()
+        })
+
+        cancelRestore = finish
+        observer.observe(element)
+        observer.observe(list)
+
+        for (const type of ["wheel", "pointerdown", "keydown"]) {
+          element.addEventListener(type, finish, { passive: true, signal: intent.signal })
+        }
+
+        onCleanup(finish)
+      }
+
+      const save = () => {
+        if (!restoring && element.clientHeight)
+          ctx.layout.scroll.set(session, key, { x: element.scrollLeft, y: element.scrollTop })
+      }
+
+      element.addEventListener("scroll", save)
+      onCleanup(() => element.removeEventListener("scroll", save))
+    },
+    { equals: (a, b) => a.element === b.element && a.session === b.session },
+  )
 
   onCleanup(() => {
     props.focusFileRef?.(undefined)

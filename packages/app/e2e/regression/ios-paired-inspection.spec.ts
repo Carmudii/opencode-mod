@@ -1,11 +1,20 @@
 import { expect, test, type Page } from "@playwright/test"
 import { openSession } from "../utils/workspace"
 import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
-import { holdRoute } from "../utils/app"
+import { holdRoute, sessionHref } from "../utils/app"
 
-async function motionFixture(page: Page) {
+async function motionFixture(page: Page, secondSession = false) {
   const sessionID = "ses_motion"
-  await openSession(page, { name: "Motion", seed: { panes: { [sessionID]: { review: true } } } })
+  await openSession(page, {
+    name: "Motion",
+    sessions: secondSession
+      ? [
+          { id: sessionID, title: "Motion" },
+          { id: "ses_annex", title: "Annex" },
+        ]
+      : undefined,
+    seed: { panes: { [sessionID]: { review: true } } },
+  })
   await mockIosReview(page, sessionID)
   const fixture = await mockViewHierarchy(page, sessionID, { foregroundApp: true })
   const panel = page.getByRole("region", { name: "Simulator workspace" })
@@ -175,6 +184,192 @@ for (const mode of ["Capture", "Live"] as const)
       layers.release()
     }
   })
+
+for (const mode of ["Live", "Capture"] as const)
+  test(`${mode} keeps its last SDK image and hierarchy when returning to a chat`, async ({ page }) => {
+    await page.clock.install()
+    const { panel, image, pictures, button, advance, packet } = await motionFixture(page, true)
+    const tree = panel.getByRole("region", { name: "View hierarchy" })
+    const properties = panel.getByRole("region", { name: "Properties" })
+    const row = tree.getByRole("treeitem", { name: /Initial/ })
+    const title = properties.getByRole("heading", { name: "Initial" })
+    const positions = () => Promise.all([row, title].map((item) => item.evaluate((el) => el.getBoundingClientRect().y)))
+    const inputs: string[] = []
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname
+
+      if (/\/ios-simulator\/(?:action|pointer)$/.test(path)) inputs.push(path)
+    })
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(image).toHaveAttribute("src", pictures[0])
+
+    if (mode === "Live") await button("Watch live simulator").click()
+    await row.click()
+    await expect(title).toBeVisible()
+    const before = await positions()
+    const previous = packet(0)
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
+    await expect(page.getByRole("heading", { name: "Annex", exact: true })).toBeVisible()
+    await expect(panel).toHaveCount(0)
+
+    if (mode === "Live") await page.clock.fastForward(6000)
+
+    const native = await holdRoute(
+      page,
+      mode === "Live" ? "**/ios-simulator/live-hierarchy?*" : "**/ios-simulator/snapshot?*",
+    )
+
+    const next = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<{ after?: string; fresh?: boolean }>()
+    await page.route("**/ios-simulator/inspection-frame", async (route) => {
+      const query = route.request().postDataJSON()
+      requested.resolve(query)
+
+      // The previous publication can still be leased when the user returns to the same runtime.
+      if (!query.fresh && !query.after) return route.fulfill({ json: previous })
+      await next.promise
+
+      return route.fallback()
+    })
+
+    try {
+      await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_motion")}"]`).click()
+      const query = await requested.promise
+      expect(query).toMatchObject({ fresh: true, after: previous.cursor })
+      await expect(image).toHaveAttribute("src", pictures[0])
+      await expect(row).toHaveAttribute("aria-selected", "true")
+      await expect(title).toBeVisible()
+      const after = await positions()
+      expect(Math.max(...after.map((y, i) => Math.abs(y - before[i])))).toBeLessThanOrEqual(1)
+      await expect(panel.locator(".sim-hit")).toHaveCount(0)
+      await image.click()
+      await page.keyboard.press("ArrowDown")
+      advance()
+      next.resolve()
+      await expect(image).toHaveAttribute("src", pictures[2])
+      await expect(tree.getByRole("treeitem", { name: /Elm/ })).toBeVisible()
+      await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(0)
+      expect(inputs).toEqual([])
+    } finally {
+      next.resolve()
+      native.release()
+    }
+  })
+
+for (const outcome of ["unavailable", "disconnected", "pending"] as const)
+  test(`a returning Capture takes the new accessibility snapshot while the SDK is ${outcome}`, async ({ page }) => {
+    const { image, pictures, panel, fixture } = await motionFixture(page, true)
+    fixture.connection.available = false
+    const tree = panel.getByRole("region", { name: "View hierarchy" })
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await expect(image).toHaveAttribute("src", pictures[0])
+    await tree.getByRole("treeitem", { name: /Initial/ }).click()
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
+    await expect(panel).toHaveCount(0)
+
+    await page.route("**/ios-simulator/snapshot?*", (route) =>
+      route.fulfill({
+        json: {
+          ...fixture.scene.screen,
+          hierarchyKind: "full",
+          image: fixture.images.background,
+          elements: [
+            {
+              path: [],
+              role: "Application",
+              identifier: "",
+              label: "Cards",
+              x: 0,
+              y: 0,
+              ...fixture.scene.screen,
+              attributes: { bundleIdentifier: fixture.bundleId },
+            },
+            {
+              path: [0],
+              role: "Button",
+              identifier: "replacement",
+              label: "Replacement",
+              x: 20,
+              y: 55,
+              width: 90,
+              height: 50,
+            },
+          ],
+        },
+      }),
+    )
+    const native = await holdRoute(page, "**/ios-simulator/snapshot?*")
+    const retry = Promise.withResolvers<void>()
+    let attempted = false
+    await page.route("**/ios-simulator/inspection-frame", (route) => {
+      if (attempted) retry.resolve()
+      attempted = true
+
+      return outcome === "disconnected" ? route.abort("failed") : route.fulfill({ json: { kind: "unavailable" } })
+    })
+    const sdk = await holdRoute(page, "**/ios-simulator/inspection-frame")
+
+    try {
+      await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_motion")}"]`).click()
+      await Promise.all([native.arrived, sdk.arrived])
+
+      if (outcome !== "pending") {
+        sdk.release()
+        await retry.promise
+      }
+
+      await expect(image).toHaveAttribute("src", pictures[0])
+      await expect(panel.locator(".sim-hit")).toHaveCount(0)
+      await expect(panel.getByRole("button", { name: "Add review comment", exact: true })).toBeDisabled()
+      native.release()
+      await expect(image).toHaveAttribute("src", fixture.images.background)
+      await expect(tree.getByRole("treeitem", { name: /Replacement/ })).toBeVisible()
+      await panel.getByRole("button", { name: "Replacement", exact: true }).click()
+      await expect(panel.getByRole("button", { name: "Add review comment", exact: true })).toBeEnabled()
+    } finally {
+      native.release()
+      sdk.release()
+    }
+  })
+
+test("Live resumes the last displayed app when its previous accessibility snapshot belongs to another app", async ({
+  page,
+}) => {
+  const { panel, button, image, pictures, packet, fixture } = await motionFixture(page, true)
+  fixture.connection.available = false
+  const active = { udid: fixture.udid, bundleId: "com.example.active" }
+  await mockLiveForeground(page, active)
+  await page.route("**/ios-simulator/inspection-frame", (route) => {
+    const { bundleId, after } = route.request().postDataJSON()
+
+    if (bundleId !== active.bundleId) return route.fulfill({ json: { kind: "unavailable" } })
+    const next = { ...packet(1), bundleId }
+
+    return route.fulfill({ json: after === next.cursor ? { kind: "idle", cursor: after } : next })
+  })
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await expect(panel.getByRole("button", { name: "Photos", exact: true })).toBeVisible()
+  await button("Watch live simulator").click()
+  await expect(image).toHaveAttribute("src", pictures[1])
+  const row = panel.getByRole("treeitem", { name: /Oak/ })
+  await expect(row).toBeVisible()
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_annex")}"]`).click()
+  await expect(panel).toHaveCount(0)
+  const native = await holdRoute(page, "**/ios-simulator/live-hierarchy?*")
+  const sdk = await holdRoute(page, "**/ios-simulator/inspection-frame")
+
+  try {
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref("ses_motion")}"]`).click()
+    await Promise.all([native.arrived, sdk.arrived])
+    await expect(image).toHaveAttribute("src", pictures[1])
+    await expect(row).toBeVisible()
+    await expect(panel.locator(".sim-hit")).toHaveCount(0)
+    expect(sdk.requests.map((r) => r.postDataJSON().bundleId)).toEqual([active.bundleId])
+  } finally {
+    native.release()
+    sdk.release()
+  }
+})
 
 test("Refresh captures a new paired screenshot and hierarchy", async ({ page }) => {
   const { panel, button, image, pictures, advance } = await motionFixture(page)

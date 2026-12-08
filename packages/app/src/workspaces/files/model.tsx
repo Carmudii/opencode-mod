@@ -1,4 +1,4 @@
-import { batch, createComputed, createEffect, createMemo, on, onCleanup, untrack } from "solid-js"
+import { createComputed, createEffect, createMemo, createRoot, on, onCleanup, untrack } from "solid-js"
 import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import type { FileContent } from "@opencode/plugin/gui"
 import { abort } from "@opencode/util/abort"
@@ -30,7 +30,8 @@ import { createFileViewCache } from "./view-cache"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
-import { createFileTreeStore } from "./tree-store"
+import { createFileTreeStore, createFileTreeView } from "./tree-store"
+import { useTabs } from "@/shell/tabs/tabs"
 import { invalidateFromWatcher } from "./watcher"
 import { selectionFromLines, type FileState, type FileSelection, type SelectedLineRange } from "./types"
 
@@ -50,6 +51,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const platform = usePlatform()
     const language = useLanguage()
     const attachment = usePluginAttachment()
+    const tabs = useTabs()
 
     const scope = createMemo(() => sdk().directory)
     const path = createPathHelpers(scope, () => server.ctx.sync.data.path.home)
@@ -62,25 +64,96 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     const waiters = new Map<string, PromiseWithResolvers<void>>()
 
-    const tree = createFileTreeStore({
-      normalizeDir: path.normalizeDir,
-      list: (dir) =>
-        serverSDK.api.file.list({ path: dir, location: { directory: scope() } }).then((x) =>
-          x.data.map((entry) => ({
-            ...entry,
-            name: getFilename(entry.path),
-            absolute: `${scope()}/${entry.path}`,
-            ignored: false,
-          })),
-        ),
-      onError: (message) => {
-        showToast({
-          variant: "error",
-          title: language.t("toast.file.listFailed.title"),
-          description: message,
+    const workspaceTree = (directory: string) =>
+      createRoot((dispose) => {
+        const controller = new AbortController()
+        const views = new Map<string, ReturnType<typeof createFileTreeView>>()
+
+        const paths = createPathHelpers(
+          () => directory,
+          () => server.ctx.sync.data.path.home,
+        )
+
+        const listing = createFileTreeStore({
+          normalizeDir: paths.normalizeDir,
+          onPrune: (roots) => views.forEach((view) => view.prune(roots)),
+          list: (dir) =>
+            serverSDK.api.file.list({ path: dir, location: { directory } }, { signal: controller.signal }).then((x) =>
+              x.data.map((entry) => ({
+                ...entry,
+                name: getFilename(entry.path),
+                absolute: `${directory}/${entry.path}`,
+                ignored: false,
+              })),
+            ),
+          onError: (message) => {
+            if (scope() === directory)
+              showToast({ variant: "error", title: language.t("toast.file.listFailed.title"), description: message })
+          },
         })
-      },
+
+        onCleanup(() => controller.abort())
+
+        return {
+          paths,
+          listing,
+          dirty: new Set<string>(),
+          views,
+          dispose,
+        }
+      })
+
+    const trees = new Map<string, ReturnType<typeof workspaceTree>>()
+
+    const workspace = createMemo(() => {
+      const directory = scope()
+      const entry = trees.get(directory) ?? workspaceTree(directory)
+      trees.set(directory, entry)
+
+      return entry
     })
+
+    const tree = createMemo(() => {
+      const entry = workspace()
+      const id = params.id ?? ""
+      const view = entry.views.get(id) ?? createFileTreeView(entry.listing, entry.paths.normalizeDir)
+      entry.views.set(id, view)
+
+      return view
+    })
+
+    createEffect(() => {
+      const open = new Set(
+        tabs.store.flatMap((tab) =>
+          tab.type === "session" && tab.server === server.key ? [tab.sessionId, tab.routeSessionId] : [],
+        ),
+      )
+
+      const routed = params.id ?? ""
+      open.add(routed)
+      const current = workspace()
+
+      for (const [directory, entry] of trees) {
+        for (const id of entry.views.keys()) {
+          if (!open.has(id) || (id === routed && entry !== current)) entry.views.delete(id)
+        }
+
+        if (entry !== current && entry.views.size === 0) {
+          entry.dispose()
+          trees.delete(directory)
+        }
+      }
+    })
+    // Unobserved entries keep their last listing until the read for the change completes.
+    createEffect(
+      on(workspace, (entry) => {
+        for (const dir of entry.dirty) {
+          if (entry.listing.isLoaded(dir)) void entry.listing.listDir(dir, { force: true })
+        }
+
+        entry.dirty.clear()
+      }),
+    )
 
     const fileEntry = (file: string) => (store.machine.status === "active" ? store.machine.files[file] : undefined)
 
@@ -211,14 +284,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     // The machine holds one directory's files. Drop them as soon as the directory changes, before any effect of the
     // same update reads the new one: a file tab can load its file before a later watcher runs, and a reset after that
     // load would discard its reply.
-    createComputed(
-      on(scope, (directory) => {
-        batch(() => {
-          dispatch({ type: "scope.changed", directory })
-          tree.reset()
-        })
-      }),
-    )
+    createComputed(on(scope, (directory) => dispatch({ type: "scope.changed", directory })))
 
     const viewCache = createFileViewCache(serverSDK.scope)
     const view = createMemo(() => viewCache.load(scope(), params.id))
@@ -321,18 +387,24 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         )
 
     createEffect(() => {
-      const stop = sdk().event.on("filesystem.changed", (event) => {
+      const stop = serverSDK.event.on("filesystem.changed", (event) => {
+        const directory = event.location?.directory
+        const entry = directory === undefined ? undefined : trees.get(directory)
+
+        if (!entry) return
+        const active = entry === workspace()
         invalidateFromWatcher(event, {
-          normalize: path.normalize,
-          hasFile: (file) => fileEntry(file) !== undefined,
-          isOpen: (file) => attachment.files.opened().includes(file),
+          normalize: entry.paths.normalize,
+          hasFile: (file) => active && fileEntry(file) !== undefined,
+          isOpen: (file) => active && attachment.files.opened().includes(file),
           loadFile: (file) => {
             void load(file, { force: true, silent: true })
           },
-          node: tree.node,
-          isDirLoaded: tree.isLoaded,
+          node: entry.listing.node,
+          isDirLoaded: entry.listing.isLoaded,
           refreshDir: (dir) => {
-            void tree.listDir(dir, { force: true })
+            if (active) void entry.listing.listDir(dir, { force: true })
+            else entry.dirty.add(dir)
           },
         })
       })
@@ -356,10 +428,26 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       void serverSDK.api.experimental.file.unwatch({ path: file, location: { directory: scope() } }).catch(() => {})
     }
 
+    const invalidateListings = (directory?: string) => {
+      for (const [root, entry] of trees) {
+        if (directory !== undefined && directory !== root) continue
+
+        for (const dir of entry.listing.listed()) {
+          if (entry === workspace()) void entry.listing.listDir(dir, { force: true })
+          else entry.dirty.add(dir)
+        }
+      }
+    }
+
     createEffect(() => {
-      const stop = serverSDK.event.on("server.connected", () => attachment.files.opened().forEach(watch))
+      const stop = serverSDK.event.on("server.connected", () => {
+        attachment.files.opened().forEach(watch)
+        // A disconnected stream may have missed changes in any previously listed folder.
+        invalidateListings()
+      })
 
       onCleanup(stop)
+      onCleanup(serverSDK.event.on("location.shutdown", (event) => invalidateListings(event.location?.directory)))
     })
 
     const get = (input: string) => {
@@ -387,6 +475,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     onCleanup(() => {
       dispatch({ type: "disposed" })
+      trees.forEach((entry) => entry.dispose())
       viewCache.clear()
     })
 
@@ -395,12 +484,12 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       normalize: path.normalize,
       absolute: path.absolute,
       tree: {
-        list: tree.listDir,
-        refresh: (input: string) => tree.listDir(input, { force: true }),
-        state: tree.dirState,
-        children: tree.children,
-        expand: tree.expandDir,
-        collapse: tree.collapseDir,
+        list: (input: string) => tree().list(input),
+        refresh: (input: string) => tree().refresh(input),
+        state: (input: string) => tree().state(input),
+        children: (input: string) => tree().children(input),
+        expand: (input: string, behavior?: { list?: boolean }) => tree().expand(input, behavior),
+        collapse: (input: string) => tree().collapse(input),
       },
       get,
       notFound: (input: string) => selectFileMissing(fileEntry(path.normalize(input))),

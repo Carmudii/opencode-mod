@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { sessionHref } from "../utils/app"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { openFileLauncher, openReviewLauncher, storedStrips } from "../utils/side-panel"
 import { expectSessionTitle } from "../utils/waits"
@@ -273,6 +274,116 @@ test("tabs in a narrow side strip shrink to keep their close buttons, and a tab'
   await expect(page.getByRole("menuitem", { name: "Close tabs to the right", exact: true })).toBeDisabled()
   await page.getByRole("menuitem", { name: "Close tab", exact: true }).click()
   await expect(side.getByRole("tab", { name: "a.md", exact: true })).toHaveCount(0)
+})
+
+test("the project file tree keeps each chat's folders and position while applying hidden changes", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 })
+  const directory = "C:/OpenCode/ExplorerResume"
+  const alpha = { id: "ses_files_alpha", title: "Alpha files", directory }
+  const beta = { id: "ses_files_beta", title: "Beta files", directory }
+  const other = { id: "ses_files_other", title: "Other files", directory: "C:/OpenCode/OtherFiles" }
+  const sessions = [alpha, beta, other]
+  const reads: string[] = []
+  const names = Array.from({ length: 110 }, (_, i) => `part${String(i).padStart(3, "0")}.ts`)
+  const refresh = Promise.withResolvers<void>()
+  const pending = Promise.withResolvers<void>()
+
+  const workspace = await openSession(page, {
+    name: "ExplorerResume",
+    sessions,
+    seed: {
+      panes: Object.fromEntries(sessions.map((session) => [session.id, { review: true }])),
+      storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+    fileContent: (path) => ({ type: "text", content: path }),
+    fileList: async (path) => {
+      reads.push(path)
+
+      if (path === "src") {
+        if (names[38] === "updated.ts") {
+          pending.resolve()
+          await refresh.promise
+        }
+
+        return names.map((name) => fileNode(directory, `src/${name}`))
+      }
+
+      if (path === "docs") return [fileNode(directory, "docs/guide.md")]
+
+      return [
+        fileNode(directory, "docs", "directory"),
+        fileNode(directory, "src", "directory"),
+        fileNode(directory, "README.md"),
+      ]
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const row = (name: string) => panel.getByRole("treeitem", { name, exact: true })
+  const readme = panel.getByRole("tab", { name: "README.md", exact: true })
+  const viewport = panel.locator("[data-file-tree-virtualized-scroll]")
+
+  const visit = async (session: typeof alpha) => {
+    await page.locator(`[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`).click()
+    await expectSessionTitle(page, session.title)
+  }
+
+  await openFileLauncher(panel)
+  await row("README.md").click()
+  await expect(readme).toHaveAttribute("aria-selected", "true")
+  await row("README.md").dblclick()
+  await row("src").click()
+  await expect(row("part000.ts")).toBeInViewport()
+  await viewport.hover()
+  await page.mouse.wheel(0, 768)
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(768)
+  await expect(row("part038.ts")).toBeInViewport()
+  await visit(beta)
+  await openFileLauncher(panel)
+  await expect(row("src")).toHaveAttribute("aria-expanded", "false")
+  await row("docs").click()
+  await expect(row("guide.md")).toBeInViewport()
+  await visit(alpha)
+  await expect(readme).toHaveAttribute("aria-selected", "true")
+  await expect(row("part038.ts")).toBeInViewport()
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(768)
+  expect(reads).toEqual(["", "src", "docs"])
+  await visit(beta)
+  await expect(row("guide.md")).toBeInViewport()
+
+  await visit(other)
+  await openFileLauncher(panel)
+  await expect(row("docs")).toHaveAttribute("aria-expanded", "false")
+  names[38] = "updated.ts"
+  await workspace.push([
+    {
+      id: "evt_files_added",
+      created: 1,
+      type: "filesystem.changed",
+      location: { directory },
+      data: { file: "src/updated.ts", event: "add" },
+    },
+  ])
+  expect(reads).toEqual(["", "src", "docs", ""])
+
+  try {
+    await visit(alpha)
+    await pending.promise
+    await expect(row("part038.ts")).toBeInViewport()
+    await expect(row("updated.ts")).toHaveCount(0)
+  } finally {
+    refresh.resolve()
+  }
+
+  await expect(row("updated.ts")).toBeInViewport()
+  await expect(row("part038.ts")).toHaveCount(0)
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(768)
+  expect(reads).toEqual(["", "src", "docs", "", "src"])
+
+  await row("updated.ts").click()
+  await expect(panel.getByRole("tab", { name: "updated.ts", exact: true })).toHaveAttribute("aria-selected", "true")
+  await readme.click()
+  await expect(row("README.md")).toBeInViewport()
 })
 
 test("a reopened side tab returns to where it closed", async ({ page }) => {

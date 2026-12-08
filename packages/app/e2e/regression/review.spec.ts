@@ -2989,6 +2989,161 @@ test("the Git changes filter follows the active titlebar session", async ({ page
   await expect(panel.locator('button[data-path="Alpha.swift"]')).toHaveCount(0)
 })
 
+test("returning to an expanded Git file list preserves the viewport and patch while changed files update", async ({
+  page,
+}) => {
+  await page.clock.install()
+  const directory = "C:/OpenCode/ReviewReturn"
+  const other = "C:/OpenCode/OtherWorktree"
+
+  const sessions = [
+    { id: "ses_review_return", title: "Reviewing changes", directory },
+    { id: "ses_review_other", title: "Other worktree", directory: other },
+  ]
+
+  const folder = "vendor/Kit"
+  const selected = folder + "/Entry60.ts"
+
+  const changes = Array.from({ length: 90 }, (_, i) =>
+    fileDiff(folder + "/Entry" + String(i).padStart(2, "0") + ".ts", { loaded: false }),
+  )
+
+  let revision = 1
+  let summaries = 0
+
+  const workspace = await openSession(page, {
+    name: "ReviewReturn",
+    sessions,
+    seed: {
+      panes: Object.fromEntries(sessions.map(({ id }) => [id, { review: true }])),
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: Object.assign(
+            {},
+            ...sessions.map(({ directory, id }) => reviewTabs(directory, id)["opencode.global.dat:layout"].sessionTabs),
+          ),
+        },
+        "opencode.global.dat:review-panel-v2": { sidebarOpened: true },
+        "opencode.global.dat:plugin.review.panel": { fileView: "list" },
+      },
+    },
+    vcsDiff: (input) => {
+      if (input.directory === other) return [fileDiff("Other.ts")]
+
+      if (input.folder === folder) return changes
+
+      if (input.path === selected) {
+        const entry = fileDiff(selected)
+
+        return [{ ...entry, patch: entry.patch.replace("value = 'after'", "revision = " + revision) }]
+      }
+
+      summaries++
+
+      return [
+        fileDiff("First.ts"),
+        { ...fileDiff(folder + "/"), submodule: true, patch: "", additions: 0, deletions: 0 },
+      ]
+    },
+  })
+
+  const panel = page.locator("#review-panel").filter({ visible: true })
+  const viewport = panel.locator('[data-slot="session-review-v2-sidebar-viewport"]')
+  const patch = panel.locator('[data-slot="session-review-v2-diff-scroll"] diffs-container')
+  const header = panel.locator('[data-slot="session-review-v2-file-name"]')
+  const filter = panel.getByRole("searchbox", { name: "Filter files" })
+  const row = panel.getByTitle(selected, { exact: true })
+
+  const switchTo = async (title: string) => {
+    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+    await expectSessionTitle(page, title)
+  }
+
+  await panel.getByTitle(folder + "/", { exact: true }).click()
+  await filter.fill("Entry")
+  await expect(panel.getByTitle(folder + "/Entry00.ts", { exact: true })).toBeVisible()
+  await viewport.evaluate((element) => (element.scrollTop = 1370))
+  await row.click()
+  await expect(patch).toContainText("revision = 1")
+  const top = await viewport.evaluate((element) => element.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  await switchTo("Other worktree")
+  await expect(header).toHaveText("Other.ts")
+  await expect(filter).toHaveValue("")
+  const observed = summaries
+  await switchTo("Reviewing changes")
+  await expect(patch).toContainText("revision = 1")
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(top)
+  // Advance the workspace refresh debounce that an explicit sidebar open would trigger.
+  await page.clock.runFor(150)
+  expect(summaries).toBe(observed)
+  await switchTo("Other worktree")
+  await expect(header).toHaveText("Other.ts")
+  revision++
+  changes.push(fileDiff(folder + "/EntryNew.ts"))
+  await workspace.push([filesystemEvent(directory, directory + "/" + selected, "change")])
+  const pending = await holdRoute(page, /\/api\/vcs\/diff\?/, { method: "GET" })
+
+  try {
+    await switchTo("Reviewing changes")
+    await expect(filter).toHaveValue("Entry")
+    await expect(header).toHaveText("Entry60.ts")
+    await expect(row).toBeInViewport()
+    await expect(row).toHaveAttribute("data-selected", "")
+    await expect(patch).toContainText("revision = 1")
+    await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(top)
+  } finally {
+    pending.release()
+  }
+
+  await expect(patch).toContainText("revision = 2")
+  await filter.fill("EntryNew")
+  await expect(panel.getByTitle(folder + "/EntryNew.ts", { exact: true })).toBeVisible()
+  await expect(header).toHaveText("Entry60.ts")
+})
+
+test("returning from a chat-only tab keeps the changed-file tree at the reader's rows", async ({ page }) => {
+  const directory = "C:/OpenCode/TreeReturn"
+  const alpha = { id: "ses_tree_alpha", title: "Alpha tree" }
+  const beta = { id: "ses_tree_beta", title: "Beta chat" }
+  const files = Array.from({ length: 140 }, (_, i) => fileDiff("draft/Leaf" + String(i).padStart(3, "0") + ".ts"))
+  await openSession(page, {
+    name: "TreeReturn",
+    sessions: [alpha, beta],
+    seed: {
+      panes: { [alpha.id]: { review: true }, [beta.id]: { review: false } },
+      storage: { ...reviewTabs(directory, alpha.id), "opencode.global.dat:review-panel-v2": { sidebarOpened: true } },
+    },
+    vcsDiff: ({ folder }) =>
+      folder === "draft" ? files : [fileDiff("draft/", { status: "added" }), fileDiff("Root.ts")],
+  })
+
+  const panel = page.locator("#review-panel")
+  const viewport = panel.locator("[data-file-tree-virtualized-scroll]")
+  const row = (name: string) => panel.getByRole("treeitem", { name, exact: true })
+  const header = panel.locator('[data-slot="session-review-v2-file-name"]')
+  await expect(row("Leaf000.ts")).toBeInViewport()
+  await viewport.hover()
+  await page.mouse.wheel(0, 1600)
+  await expect(row("Leaf060.ts")).toBeInViewport()
+  await expect(viewport.locator("[data-file-tree-virtualized-list]")).not.toHaveAttribute("data-is-scrolling")
+  await row("Leaf060.ts").click()
+  await expect(header).toHaveText("Leaf060.ts")
+  const selectedTop = await viewport.evaluate((element) => element.scrollTop)
+  await viewport.hover()
+  await page.mouse.wheel(0, 260)
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(selectedTop + 260)
+  await expect(row("Leaf073.ts")).toBeInViewport()
+  await page.locator("[data-titlebar-tab-slot]", { hasText: beta.title }).click()
+  await expectSessionTitle(page, beta.title)
+  await expect(panel).toBeHidden()
+  await page.locator("[data-titlebar-tab-slot]", { hasText: alpha.title }).click()
+  await expectSessionTitle(page, alpha.title)
+  await expect(header).toHaveText("Leaf060.ts")
+  await expect(row("Leaf073.ts")).toBeInViewport()
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(selectedTop + 260)
+})
+
 test("typing a Swift line comment keeps the diff at the reader's scroll position", async ({ page }) => {
   const file = "Quote.swift"
   const lines = Array.from({ length: 385 }, (_, index) => `+let price${index} = ${index}`)

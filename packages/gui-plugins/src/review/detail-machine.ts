@@ -45,6 +45,8 @@ export type ReviewDetailContext =
       readonly connected: boolean
       /** The patch an earlier request loaded for this target. */
       readonly cached?: FileDiffInfo
+      /** The same file's last rendered patch while this revision is verified. */
+      readonly previous?: FileDiffInfo
     }
 
 export type ReviewDetailState =
@@ -216,16 +218,23 @@ function contextChanged(state: Exclude<ReviewDetailState, { status: "disposed" }
   // A failure stays until Try again; a disconnect in between moves it to offline, and reconnecting loads again.
   if (same && (state.status === "loading" || state.status === "error")) return unchanged(state)
 
-  return start(state, target)
+  return start(state, target, context.previous)
 }
 
-function start(state: ReviewDetailState, target: ReviewDetailTarget): ReviewDetailTransition {
+function start(state: ReviewDetailState, target: ReviewDetailTarget, previous?: FileDiffInfo): ReviewDetailTransition {
   const attempt = state.attempt + 1
   const stage: ReviewDetailStage = target.kind === "vcs" ? "scoped" : "bounded"
   const begin: ReviewDetailEffect = { type: "fetch", target, stage, attempt, delayMs: 0 }
 
   return {
-    state: { status: "loading", target, stage, failures: 0, attempt, previous: previousDiff(state, target) },
+    state: {
+      status: "loading",
+      target,
+      stage,
+      failures: 0,
+      attempt,
+      previous: previous ?? previousDiff(state, target),
+    },
     effects: state.status === "loading" ? [{ type: "abort", attempt: state.attempt }, begin] : [begin],
   }
 }
