@@ -47,6 +47,7 @@ export type SimulatorResume = {
   discovery: number
   devices?: { items: Devices; revision: number; received: number }
   capture?: Capture
+  previous?: { udid: string; scene: number; revision: number; bundleId: string; publication: InspectionPublication }
   paired?: SceneCapture & { publication: InspectionPublication }
   screenHierarchy?: { base: Capture; capture?: SceneCapture }
   scrolledDevice?: string
@@ -111,7 +112,16 @@ export function simulatorResumes(tabs: () => readonly ShellTab[]) {
 
       if (state.mode === "Inspect" && capture?.scene === state.scene && capture.revision === state.revision) {
         const { image, width, height } = capture.shot
-        const native = state.paired?.native
+        const screen = state.screenHierarchy
+
+        const native =
+          state.paired?.native ??
+          (screen?.base === capture && state.detail === "full" ? screen.capture?.native : undefined)
+
+        if (state.paired && native) {
+          const { udid, scene, revision, publication } = state.paired
+          state.previous = { udid, scene, revision, publication, bundleId: native.scene.bundleId }
+        }
 
         const elements = (native?.navigator ?? capture.shot.elements).map(
           ({ identifier, label, role, path, ancestors, width, height }) => ({

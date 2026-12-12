@@ -3082,6 +3082,18 @@ test("returning to an expanded Git file list preserves the viewport and patch wh
   await page.clock.fastForward(30 * 60_000)
   revision++
   changes.push(fileDiff(folder + "/EntryNew.ts"))
+  const failed = Promise.withResolvers<void>()
+  await page.route(
+    /\/api\/vcs\/diff\?/,
+    async (route) => {
+      const query = new URL(route.request().url()).searchParams
+
+      if (query.has("path") || query.has("folder")) return route.fallback()
+      await route.abort("failed")
+      failed.resolve()
+    },
+    { times: 1 },
+  )
   await workspace.push([filesystemEvent(directory, directory + "/" + selected, "change")])
   const pending = await holdRoute(page, /\/api\/vcs\/diff\?/, { method: "GET" })
 
@@ -3097,6 +3109,9 @@ test("returning to an expanded Git file list preserves the viewport and patch wh
     pending.release()
   }
 
+  await failed.promise
+  await expect(patch).toContainText("revision = 1")
+  await page.clock.runFor(1500)
   await expect(patch).toContainText("revision = 2")
   await filter.fill("EntryNew")
   await expect(panel.getByTitle(folder + "/EntryNew.ts", { exact: true })).toBeVisible()

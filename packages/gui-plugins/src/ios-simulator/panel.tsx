@@ -185,12 +185,22 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (saved && saved.udid === deviceId() && saved.scene === scene() && saved.revision === revision()) return saved
   }
 
+  function priorPublication(udid: string) {
+    const last = resume.previous
+
+    if (last?.udid === udid && last.scene === scene() && last.revision === revision()) return last
+  }
+
   function sdkBundle(udid: string) {
     const measured = foreground()
 
     if (measured?.udid === udid) return measured.bundleId
 
-    return savedPair()?.native?.scene.bundleId ?? ctx.stores.bundles(props.session).value?.[udid]
+    return (
+      savedPair()?.native?.scene.bundleId ??
+      priorPublication(udid)?.bundleId ??
+      ctx.stores.bundles(props.session).value?.[udid]
+    )
   }
 
   const sdkFrames = inspectionFrames(
@@ -202,7 +212,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
       if (!bundleId) return
       const saved = savedPair()
-      const previous = saved?.native?.scene.bundleId === bundleId ? saved.publication : undefined
+      const prior = priorPublication(udid)
+
+      const previous =
+        saved?.native?.scene.bundleId === bundleId
+          ? saved.publication
+          : prior?.bundleId === bundleId
+            ? prior.publication
+            : undefined
 
       return { api: api(), udid, session: props.session, bundleId, previous }
     },
@@ -1211,6 +1228,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
     if (next && capture.presented === next.bitmap) {
       const { buildId, runtimeSessionId, sequence, cursor } = next
+      resume.previous = undefined
       resume.paired = {
         ...capture,
         presented: undefined,
