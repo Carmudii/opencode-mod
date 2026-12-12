@@ -620,6 +620,7 @@ export async function openInteractScreen(
     lowContrastField?: boolean
     movedButton?: boolean
     recentNative?: boolean
+    incompleteCalibration?: "first" | "always"
     pointer?: boolean
     confirm?: Promise<void>
     onAction?: (action: typeof IosSimulator.Action.Type) => Promise<void>
@@ -747,7 +748,14 @@ export async function openInteractScreen(
         capturedAt: anchor,
         logicalWidth: 393,
         logicalHeight: 852,
-        ...(options.pointer !== false && { pointer: true, pointerGeometry: geometry }),
+        ...(options.pointer !== false && {
+          pointer: true,
+          pointerGeometry:
+            options.incompleteCalibration === "always" ||
+            (options.incompleteCalibration === "first" && calibrations === 1)
+              ? undefined
+              : geometry,
+        }),
       },
     })
   })

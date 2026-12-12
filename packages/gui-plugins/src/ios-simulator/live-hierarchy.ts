@@ -1,7 +1,8 @@
 import { batch, createMemo, createSignal, onCleanup } from "solid-js"
 import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
 import { sameTargetGeometry } from "./api"
-import { elementLocator, matchingElement } from "./review-evidence"
+import { conflictingApplications, elementLocator, matchingElement } from "./review-evidence"
+import { accessibilityTargets, accessibilityVisibleRects } from "./ax-screen-targets"
 import type { Picture } from "./live-frame"
 import type { Capture, LivePreview } from "./resume"
 
@@ -40,7 +41,12 @@ export function liveHierarchy(
   const [checking, setChecking] = createSignal(false)
   const [settledLane, setSettledLane] = createSignal<object>()
   const [settledUpdate, setSettledUpdate] = createSignal<number>()
-  const [probe, setProbe] = createSignal<{ device: Device; index: number }>()
+
+  const [probe, setProbe] = createSignal<{
+    device: Device
+    index?: number
+    point?: { x: number; y: number }
+  }>()
 
   const observation = createMemo(() => {
     const key = device()
@@ -131,6 +137,7 @@ export function liveHierarchy(
           cursor = undefined
         }
 
+        const point = fresh && confirming ? key.probe?.point : undefined
         const query = fresh ? { udid: key.udid, fresh: true } : { udid: key.udid, after: cursor }
         fresh = false
         const before = displayed()
@@ -192,9 +199,35 @@ export function liveHierarchy(
             const sameRecord =
               candidate && element && candidate.label === element.label && candidate.role === element.role
 
+            let selection = sameRecord ? match : undefined
+
+            if (
+              point &&
+              last &&
+              last.width === next.width &&
+              last.height === next.height &&
+              !conflictingApplications(last, next)
+            ) {
+              const rects = accessibilityVisibleRects(next)
+
+              const hit = accessibilityTargets(next, rects).findLast(({ index }) => {
+                const rect = rects.get(index)
+
+                return (
+                  rect &&
+                  point.x >= rect.x &&
+                  point.x < rect.x + rect.width &&
+                  point.y >= rect.y &&
+                  point.y < rect.y + rect.height
+                )
+              })
+
+              if (hit) selection = hit.index
+            }
+
             batch(() => {
               replace(next)
-              select(sameRecord ? match : undefined)
+              select(selection)
               onHierarchy?.(next)
             })
           }
@@ -259,6 +292,15 @@ export function liveHierarchy(
       })
     },
     selected,
+    selectAt(x: number, y: number) {
+      const key = device()
+
+      if (!key || key.paused) return
+      const point = pendingProbe?.device === key ? pendingProbe.point : undefined
+
+      if (point && Math.hypot(point.x - x, point.y - y) < 4) return
+      setProbe({ device: key, point: { x, y } })
+    },
     select(index: number | undefined, verify = false) {
       batch(() => {
         const key = device()
@@ -267,7 +309,8 @@ export function liveHierarchy(
         if (verify && index !== undefined && key) {
           if (selected() !== index || request?.index !== index || request.device !== key)
             setProbe({ device: key, index })
-        } else if (request && request === pendingProbe && request.index !== index) setProbe(undefined)
+        } else if (request && request === pendingProbe && (request.point || request.index !== index))
+          setProbe(undefined)
         select(index)
       })
     },

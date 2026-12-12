@@ -2824,24 +2824,44 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                           <Show
                             when={!restricted()}
                             fallback={
-                              <Show when={projection()?.rect}>
-                                {(rect) => (
-                                  <span
-                                    data-sim-tracked=""
-                                    aria-hidden="true"
-                                    style={{
-                                      position: "absolute",
-                                      "pointer-events": "none",
-                                      left: (rect().x / screen().shot.width) * 100 + "%",
-                                      top: (rect().y / screen().shot.height) * 100 + "%",
-                                      width: (rect().width / screen().shot.width) * 100 + "%",
-                                      height: (rect().height / screen().shot.height) * 100 + "%",
-                                      border: "2px dashed var(--v2-border-border-focus)",
-                                      "box-sizing": "border-box",
-                                    }}
-                                  />
-                                )}
-                              </Show>
+                              <div
+                                class="absolute inset-0"
+                                onClick={(event) => {
+                                  if (event.detail === 2) {
+                                    live.select(undefined)
+
+                                    return
+                                  }
+
+                                  const box = event.currentTarget.getBoundingClientRect()
+                                  const shot = screen().shot
+
+                                  // Resolve only against a new hierarchy. The tracked outline is display-only.
+                                  live.selectAt(
+                                    ((event.clientX - box.left) * shot.width) / box.width,
+                                    ((event.clientY - box.top) * shot.height) / box.height,
+                                  )
+                                }}
+                              >
+                                <Show when={projection()?.rect}>
+                                  {(rect) => (
+                                    <span
+                                      data-sim-tracked=""
+                                      aria-hidden="true"
+                                      style={{
+                                        position: "absolute",
+                                        "pointer-events": "none",
+                                        left: (rect().x / screen().shot.width) * 100 + "%",
+                                        top: (rect().y / screen().shot.height) * 100 + "%",
+                                        width: (rect().width / screen().shot.width) * 100 + "%",
+                                        height: (rect().height / screen().shot.height) * 100 + "%",
+                                        border: "2px dashed var(--v2-border-border-focus)",
+                                        "box-sizing": "border-box",
+                                      }}
+                                    />
+                                  )}
+                                </Show>
+                              </div>
                             }
                           >
                             <InspectorOverlay

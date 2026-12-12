@@ -377,7 +377,13 @@ test("passive playback requires corresponding calibrated pixels before sending a
     const visual = new URL(r.request().url()).searchParams.get("mode") === "passive"
 
     if (visual) passive++
-    else if (++calibration === 1) await first.promise
+    else if (
+      (await page.getByRole("button", { name: "Interact", exact: true }).getAttribute("aria-pressed")) === "true"
+    ) {
+      // Inspect can prewarm its own calibration before Interact opens.
+      if (++calibration === 1) await first.promise
+    }
+
     await r.fulfill({
       json: {
         image: images[visual ? (latest === 2 ? 2 + (passive % 2) : latest) : measured][visual ? 1 : 0],
@@ -1072,6 +1078,32 @@ test("a stationary field with faint placeholder text accepts typing while the ch
     await expect(phone.screen).toBeFocused()
     await expect(phone.panel.getByRole("alert")).toHaveCount(0)
     expect(phone.prompts).toEqual([])
+  } finally {
+    phone.close()
+  }
+})
+
+test("Interact verifies a tap without a native pointer token when calibration stays incomplete", async ({ page }) => {
+  const phone = await openInteractScreen(page, { incompleteCalibration: "always" })
+
+  try {
+    await phone.screen.click()
+    await expect.poll(() => phone.actions.map((action) => action.type)).toEqual(["tap"])
+    expect(phone.pointers).toEqual([])
+  } finally {
+    phone.close()
+  }
+})
+
+test("Interact recovers from a missing pointer geometry before delivering the next tap", async ({ page }) => {
+  const phone = await openInteractScreen(page, { incompleteCalibration: "first" })
+
+  try {
+    await phone.play()
+    await phone.screen.click()
+    await expect.poll(() => phone.pointers.map((packet) => packet.phase)).toEqual(["down", "up"])
+    expect(phone.pointers[0].geometry).toBe(phone.geometry)
+    expect(phone.actions).toEqual([])
   } finally {
     phone.close()
   }

@@ -594,8 +594,15 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
               return
             }
 
-            const frame = update ?? (await key.api.frame({ udid: key.udid, mode }, { signal }))
+            let frame = update ?? (await key.api.frame({ udid: key.udid, mode }, { signal }))
             signal.throwIfAborted()
+
+            // Orientation can be unavailable during a display change. Retry before
+            // using the existing pixel-verified tap path on a host without a token.
+            if (mode === "calibrated" && "pointer" in frame && frame.pointer && !frame.pointerGeometry) {
+              frame = await key.api.frame({ udid: key.udid, mode }, { signal })
+              signal.throwIfAborted()
+            }
 
             if (!frame.image.startsWith("data:image/jpeg;base64,") || !(frame.pixelWidth > 0 && frame.pixelHeight > 0))
               throw new Error("Invalid simulator frame")
@@ -630,7 +637,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
               ...(calibrated && {
                 width: w,
                 height: h,
-                pointer: "pointer" in frame && frame.pointer === true,
+                pointer: "pointer" in frame && frame.pointer === true && !!frame.pointerGeometry,
                 pointerGeometry: "pointerGeometry" in frame ? frame.pointerGeometry : undefined,
               }),
             }

@@ -374,6 +374,106 @@ test("replacement at the same index gets one new confirmation", async ({ page })
   }
 })
 
+test("Live selects a carousel item that moves during a press", async ({ page }) => {
+  const sim = await openStation(page)
+  const target = sim.panel.getByRole("button", { name: "Gate 1", exact: true })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await sim.watch.click()
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    await target.hover()
+    const before = await target.boundingBox()
+
+    if (!before) throw new Error("Missing carousel item")
+    await page.mouse.down()
+
+    try {
+      sim.publishHierarchy("a", [{ ...gateRow(0), x: 12 }])
+      await expect.poll(async () => (await target.boundingBox())?.x).toBeGreaterThan(before.x)
+    } finally {
+      await page.mouse.up()
+    }
+
+    await expect(sim.properties.getByRole("heading", { name: "Gate 1" })).toBeVisible()
+    expect(sim.input).toEqual([])
+  } finally {
+    sim.stop()
+  }
+})
+
+test("Live can reselect a recycled carousel slot even if its content changes on every press", async ({ page }) => {
+  const sim = await openStation(page)
+  const slot = gateRow(0)
+  const heading = (name: string) => sim.properties.getByRole("heading", { name, exact: true })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await sim.watch.click()
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    const viewport = sim.panel.getByRole("region", { name: "Simulator image viewport" })
+    await viewport.getByRole("button", { name: slot.label, exact: true }).click()
+    await expect(heading(slot.label)).toBeVisible()
+    sim.publishHierarchy("a", [{ ...slot, label: "Slide B" }])
+    await expect(heading(slot.label)).toHaveCount(0)
+
+    for (const [from, to] of [
+      ["Slide B", "Slide C"],
+      ["Slide C", "Slide D"],
+    ]) {
+      await viewport.getByRole("button", { name: from, exact: true }).hover()
+      await page.mouse.down()
+
+      try {
+        sim.publishHierarchy("a", [{ ...slot, label: to }])
+        await expect(viewport.getByRole("button", { name: to, exact: true })).toBeVisible()
+      } finally {
+        await page.mouse.up()
+      }
+
+      await expect(heading(to)).toBeVisible()
+    }
+
+    expect(sim.input).toEqual([])
+  } finally {
+    sim.stop()
+  }
+})
+
+test("Live can select a new item while the previous selection is tracking motion", async ({ page }) => {
+  const sim = await openStation(page)
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    await sim.watch.click()
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+    await sim.panel.getByRole("button", { name: "Gate 1", exact: true }).click()
+    await expect(sim.properties.getByRole("button", { name: "Add review comment" })).toBeEnabled()
+    sim.publishPixels("a", 1)
+    await expect(sim.photo).toHaveAttribute("src", sim.pictures[1].jpeg)
+    await expect(sim.panel.locator(".sim-hit")).toHaveCount(0)
+    const box = await sim.photo.boundingBox()
+
+    if (!box) throw new Error("Missing live screen")
+    const fresh = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bfresh=true\b/)
+
+    try {
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.47)
+      await expect.poll(() => fresh.requests.length).toBe(1)
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.47)
+      sim.publishHierarchy("a", [gateRow(1)])
+    } finally {
+      fresh.release()
+    }
+
+    await expect(sim.properties.getByRole("heading", { name: "Gate 2" })).toBeVisible()
+    expect(fresh.requests).toHaveLength(1)
+    expect(sim.input).toEqual([])
+  } finally {
+    sim.stop()
+  }
+})
+
 test("Live follows a fractionally scaled text label across independent video and accessibility updates", async ({
   page,
 }) => {
@@ -1076,7 +1176,7 @@ for (const geometry of ["unchanged", "changed"] as const) {
       await expect(hit("Gate 2")).toHaveAttribute("aria-pressed", "true")
       await expect(hit("Native Gate 2")).toHaveCount(0)
 
-      await hit("Gate 2").click()
+      await hit("Gate 2").dblclick()
       await expect(selected).toHaveCount(0)
 
       if (geometry === "unchanged") {
@@ -1217,7 +1317,7 @@ test("watching a moving screen is passive and a review keeps the frame measured 
   }
 })
 
-test("clicking a selected Inspect element clears its measurements in Capture and Live", async ({ page }) => {
+test("Inspect keeps measurements outside the screen until double-click in Capture and Live", async ({ page }) => {
   const simulator = await openStation(page)
   const viewport = simulator.panel.getByRole("region", { name: "Simulator image viewport" })
   const gate = viewport.getByRole("button", { name: "Gate 1", exact: true })
@@ -1230,7 +1330,11 @@ test("clicking a selected Inspect element clears its measurements in Capture and
       if (mode === "Live") await simulator.watch.click()
       await gate.click()
       await expect(gate).toHaveAttribute("aria-pressed", "true")
+      await simulator.properties.hover()
+      await expect(measurements).toBeVisible()
       await gate.click()
+      await expect(gate).toHaveAttribute("aria-pressed", "true")
+      await gate.dblclick()
       await expect(gate).toHaveAttribute("aria-pressed", "false")
       await expect(measurements).toHaveCount(0)
     }

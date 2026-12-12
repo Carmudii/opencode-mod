@@ -6,7 +6,7 @@ import type Simulator from "./index"
 import { RegionPicker } from "./region"
 import { ReviewMarkers } from "./review"
 import LayoutOverlay, { type LayoutState } from "./layout-overlay"
-import { elementLocator, matchingElement, type Component } from "./review-evidence"
+import { conflictingApplications, elementLocator, matchingElement, type Component } from "./review-evidence"
 import { relocateLayer, screenTargets, selectedLayer, type SceneCapture } from "./debugger-scene"
 import { accessibilityTargets } from "./ax-screen-targets"
 import Viewport from "./viewport"
@@ -17,21 +17,14 @@ import measurementCss from "./measurement-overlay.css?inline"
 
 export type CommentAnchor = { x: number; y: number; trigger: HTMLElement }
 
-type HitList = { capture: SceneCapture; ordered: Target[]; byIndex: Map<number, Target> }
+type HitList = { capture: SceneCapture; ordered: Target[]; byIndex: Map<number, Target>; current: Map<number, Target> }
 
-function sameHit(a: Target, b: Target) {
+function sameSlot(a: Target, b: Target) {
   const before = a.element
   const after = b.element
 
   return (
-    a.clip === b.clip &&
-    before.x === after.x &&
-    before.y === after.y &&
-    before.width === after.width &&
-    before.height === after.height &&
     before.role === after.role &&
-    before.label === after.label &&
-    before.identifier === after.identifier &&
     !!before.path &&
     before.path.length === after.path?.length &&
     before.path.every((v, i) => v === after.path?.[i])
@@ -76,7 +69,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     return accessibilityTargets(shot())
   })
 
-  // New Live trees often change just one label. Preserve the focusable buttons for every unchanged hit.
+  // Keep the DOM button for a carousel slot. The row and its selection can change independently.
   const hits = createMemo((previous: HitList | undefined): HitList => {
     const capture = props.capture
     const before = previous?.capture
@@ -86,24 +79,25 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
       before.udid === capture.udid &&
       before.scene === capture.scene &&
       !!before.native === !!capture.native &&
+      before.native?.scene.runtimeSessionId === capture.native?.scene.runtimeSessionId &&
+      before.native?.scene.bundleId === capture.native?.scene.bundleId &&
+      before.native?.scene.buildId === capture.native?.scene.buildId &&
       before.shot.width === capture.shot.width &&
-      before.shot.height === capture.shot.height
+      before.shot.height === capture.shot.height &&
+      !conflictingApplications(before.shot, capture.shot)
 
     const byIndex = new Map<number, Target>()
 
     const ordered = items().map((item) => {
       const prior = reuse && previous?.byIndex.get(item.index)
 
-      const sameInstance =
-        before?.native?.layers[item.index]?.instanceId === capture.native?.layers[item.index]?.instanceId
-
-      const target = prior && sameInstance && sameHit(prior, item) ? prior : item
+      const target = prior && sameSlot(prior, item) ? prior : item
       byIndex.set(item.index, target)
 
       return target
     })
 
-    return { capture, ordered, byIndex }
+    return { capture, ordered, byIndex, current: new Map(items().map((item) => [item.index, item])) }
   })
 
   const hoverTarget = createMemo(() => {
@@ -185,7 +179,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
   props.onTools?.(tools)
   onCleanup(() => props.onTools?.(undefined))
 
-  function pick(index: number) {
+  function pick(index: number, clicks: number) {
     const selected = props.selected
 
     if (comparison() && selected !== undefined && selected !== index) {
@@ -197,6 +191,9 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     setComparing(undefined)
 
     if (selected === index) {
+      // Keyboard activation has a zero click count.
+      if (clicks !== 2 && clicks !== 0) return
+
       props.onHover(undefined)
       props.onDeselect()
     } else props.onSelect(index)
@@ -268,24 +265,63 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
       dir="ltr"
     >
       <For each={hits().ordered}>
-        {({ element, index, clip }) => {
-          const style = { ...bounds(element), "clip-path": clip }
+        {(key) => {
+          const { index } = key
+
+          // Keep the button under a press mounted while its carousel changes position.
+          const target = createMemo(() => hits().current.get(index) ?? key, undefined, {
+            equals: (a, b) =>
+              a.element.label === b.element.label &&
+              a.element.identifier === b.element.identifier &&
+              a.clip === b.clip &&
+              a.element.x === b.element.x &&
+              a.element.y === b.element.y &&
+              a.element.width === b.element.width &&
+              a.element.height === b.element.height,
+          })
+
+          const element = () => target().element
+          const instance = () => props.capture.native?.layers[index]?.instanceId
+          let press: { x: number; y: number; element: Component; instance?: string } | undefined
 
           return (
             <button
               type="button"
               class="sim-hit"
-              style={style}
-              aria-label={element.label || element.identifier || element.role || ctx.t("simTreeContainer")}
+              style={{ ...bounds(target().element), "clip-path": target().clip }}
+              aria-label={element().label || element().identifier || element().role || ctx.t("simTreeContainer")}
               aria-pressed={selectedHit(index)}
               aria-haspopup="dialog"
               tabindex={tabStop(index) ? 0 : -1}
               data-inspected={hoveredHit(index)}
+              onPointerDown={(event) => {
+                if (!event.isPrimary || event.button !== 0) return
+                press = { x: event.clientX, y: event.clientY, element: element(), instance: instance() }
+                event.currentTarget.setPointerCapture(event.pointerId)
+              }}
               onPointerEnter={() => props.onHover(index)}
               onPointerLeave={() => props.onHover(undefined)}
               onFocus={() => props.onHover(index)}
               onBlur={() => props.onHover(undefined)}
-              onClick={() => pick(index)}
+              onClick={(event) => {
+                const start = press
+                press = undefined
+
+                if (event.detail && start) {
+                  if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 6) return
+
+                  const replaced =
+                    start.instance !== instance() ||
+                    start.element.identifier !== element().identifier ||
+                    start.element.label !== element().label
+
+                  // Pointer capture follows movement. A different record must still be under the cursor.
+                  if (replaced && document.elementFromPoint(event.clientX, event.clientY) !== event.currentTarget)
+                    return
+                }
+
+                pick(index, event.detail)
+              }}
               onContextMenu={(event) => {
                 event.preventDefault()
                 props.onComment(index, { x: event.clientX, y: event.clientY, trigger: event.currentTarget })

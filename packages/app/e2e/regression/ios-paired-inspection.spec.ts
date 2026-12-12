@@ -467,6 +467,54 @@ async function installInspectionStream(page: Page) {
   })
 }
 
+test("Live keeps a UIKit carousel press on the same moving instance", async ({ page }) => {
+  await installInspectionStream(page)
+  const { panel, button, image, pictures, packet, fixture } = await motionFixture(page)
+  const stream = await page.evaluateHandle(() => window.__inspectionStream)
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await expect(image).toHaveAttribute("src", pictures[0])
+  await button("Watch live simulator").click()
+  await expect.poll(() => stream.evaluate((s) => s.count())).toBe(1)
+  const moving = packet(1)
+
+  for (const node of moving.nodes) {
+    if (node.instanceId !== fixture.frontId) continue
+    node.label = "Initial"
+    node.identifier = "row.Initial"
+  }
+
+  const viewport = panel.getByRole("region", { name: "Simulator image viewport" })
+  await viewport.getByRole("button", { name: "Initial", exact: true }).hover()
+  await page.mouse.down()
+
+  try {
+    await stream.evaluate((s, frame) => s.send(frame), moving)
+    await expect(image).toHaveAttribute("src", pictures[1])
+  } finally {
+    await page.mouse.up()
+  }
+
+  await expect(
+    panel.getByRole("region", { name: "Properties" }).getByRole("heading", { name: "Initial", exact: true }),
+  ).toBeVisible()
+
+  const replacement = packet(2)
+  await viewport.getByRole("button", { name: "Initial", exact: true }).hover()
+  await page.mouse.down()
+
+  try {
+    await stream.evaluate((s, frame) => s.send(frame), replacement)
+    await expect(image).toHaveAttribute("src", pictures[2])
+  } finally {
+    await page.mouse.up()
+  }
+
+  const heading = panel.getByRole("region", { name: "Properties" }).getByRole("heading", { name: "Elm", exact: true })
+  await expect(heading).toHaveCount(0)
+  await viewport.getByRole("button", { name: "Elm", exact: true }).click()
+  await expect(heading).toBeVisible()
+})
+
 test("one inspection stream carries successive UIKit frames without another snapshot request", async ({ page }) => {
   await installInspectionStream(page)
   const { panel, button, image, pictures, packet } = await motionFixture(page)

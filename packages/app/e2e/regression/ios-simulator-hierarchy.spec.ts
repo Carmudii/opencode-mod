@@ -1156,7 +1156,7 @@ test("selecting Photos keeps review explicit and its SDK actions readable in a n
   await photo.hover()
   expect(await edgeContrast()).toBeGreaterThanOrEqual(3)
   await properties.getByRole("heading", { name: "Photos", exact: true }).hover()
-  expect(await edgeContrast()).toBe(1)
+  expect(await edgeContrast()).toBeGreaterThanOrEqual(3)
   await expect(photo).toHaveAttribute("aria-pressed", "true")
   await photo.hover()
   expect(await edgeContrast()).toBeGreaterThanOrEqual(3)
