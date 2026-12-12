@@ -14,6 +14,7 @@ export type MentionFileSearchState =
   | {
       readonly status: "debouncing" | "loading"
       readonly attempt: number
+      readonly retry?: true
       readonly settledQuery: string | undefined
       readonly items: readonly ComposerSuggestion[]
     }
@@ -116,13 +117,33 @@ export function transitionMentionSearch(state: MentionSearchState, event: Mentio
 
   if (files.status !== "loading" || files.attempt !== event.attempt) return stay(state)
 
+  const items = event.type === "file.resolved" ? event.items : NO_SUGGESTIONS
+
+  // A cold index or a transient request failure can return an empty list. Retry a filename once
+  // through the normal debounce so closing the menu or typing another character cancels it.
+  if (!items.length && !files.retry && /\.[^./\\]+$/.test(state.query)) {
+    const attempt = state.issued + 1
+
+    return {
+      state: {
+        ...state,
+        issued: attempt,
+        files: { status: "debouncing", attempt, retry: true, settledQuery: undefined, items: NO_SUGGESTIONS },
+      },
+      effects: [
+        { type: "file.abort", attempt: event.attempt },
+        { type: "file.debounce", attempt, delayMs: 500 },
+      ],
+    }
+  }
+
   return {
     state: {
       ...state,
       files: {
         status: "settled",
         settledQuery: state.query,
-        items: event.type === "file.resolved" ? event.items : NO_SUGGESTIONS,
+        items,
       },
     },
     effects: [{ type: "file.abort", attempt: event.attempt }],

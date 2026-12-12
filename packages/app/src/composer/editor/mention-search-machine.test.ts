@@ -89,6 +89,49 @@ describe("transitionMentionSearch", () => {
     }
   })
 
+  test("a transient empty filename search recovers without retyping or restarting session search", () => {
+    const file: ComposerSuggestion = { id: "file:AGENTS.md", kind: "file", label: "AGENTS.md", path: "AGENTS.md" }
+
+    const pending = replay([
+      changed("AGENTS.md"),
+      { type: "file.debounce.fired", attempt: 1 },
+      { type: "file.resolved", attempt: 1, items: [] },
+    ])
+
+    expect(pending.effects).toEqual([
+      { type: "file.abort", attempt: 1 },
+      { type: "file.debounce", attempt: 3, delayMs: 500 },
+    ])
+    const retry = transitionMentionSearch(pending.state, { type: "file.debounce.fired", attempt: 3 })
+    expect(retry.effects).toEqual([
+      { type: "file.search", attempt: 3, query: "AGENTS.md", timeoutMs: MENTION_SEARCH_TIMEOUT_MS },
+    ])
+    const found = transitionMentionSearch(retry.state, { type: "file.resolved", attempt: 3, items: [file] })
+    expect(selectMentionFiles(found.state)).toEqual([file])
+    expect(isMentionFileStale(found.state, "AGENTS.md")).toBe(false)
+
+    const missing = transitionMentionSearch(retry.state, { type: "file.resolved", attempt: 3, items: [] })
+    expect(missing.effects).toEqual([{ type: "file.abort", attempt: 3 }])
+    expect(selectMentionFiles(missing.state)).toEqual([])
+  })
+
+  test("a filename retry cannot outlive the query or accept the first request's late result", () => {
+    const pending = replay([
+      changed("docs/plan.md", false),
+      { type: "file.debounce.fired", attempt: 1 },
+      { type: "file.timed-out", attempt: 1 },
+    ])
+
+    for (const event of [changed("other.md", false), { type: "context.closed" }, { type: "disposed" }] as const) {
+      const next = transitionMentionSearch(pending.state, event)
+      expect(next.effects).toContainEqual({ type: "file.abort", attempt: 2 })
+      expect(transitionMentionSearch(next.state, { type: "file.debounce.fired", attempt: 2 }).state).toBe(next.state)
+      expect(transitionMentionSearch(next.state, { type: "file.resolved", attempt: 1, items: [plan] }).state).toBe(
+        next.state,
+      )
+    }
+  })
+
   test("refining a title keeps the in-flight session search and drops file search", () => {
     const first = replay([changed("auth")])
     const refined = transitionMentionSearch(first.state, changed("auth token"))
