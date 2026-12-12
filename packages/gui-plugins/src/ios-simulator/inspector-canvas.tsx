@@ -1,14 +1,20 @@
 import type { IosReview } from "@opencode/schema/ios-review"
-import { createMemo, createSelector, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
+import { createMemo, createSelector, createSignal, For, Index, onCleanup, Show, type JSX } from "solid-js"
 import { createKeyed, Style, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import type Simulator from "./index"
 import { RegionPicker } from "./region"
 import { ReviewMarkers } from "./review"
 import LayoutOverlay, { type LayoutState } from "./layout-overlay"
-import { conflictingApplications, elementLocator, matchingElement, type Component } from "./review-evidence"
+import {
+  conflictingApplications,
+  elementLocator,
+  matchingElement,
+  selectionGroups,
+  type Component,
+} from "./review-evidence"
 import { relocateLayer, screenTargets, selectedLayer, type SceneCapture } from "./debugger-scene"
-import { accessibilityTargets } from "./ax-screen-targets"
+import { accessibilityTargets, accessibilityVisibleRects } from "./ax-screen-targets"
 import Viewport from "./viewport"
 import type { CameraMemory } from "./resume"
 import MeasurementOverlay from "./measurement-overlay"
@@ -64,10 +70,12 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     el.x + el.width > 0 &&
     el.y + el.height > 0
 
+  const visible = createMemo(() => (props.capture.native ? undefined : accessibilityVisibleRects(shot())))
+
   const items = createMemo(() => {
     if (props.capture.native) return screenTargets(props.capture).filter(({ element }) => onScreen(element))
 
-    return accessibilityTargets(shot())
+    return accessibilityTargets(shot(), visible())
   })
 
   // Keep the DOM button for a carousel slot. The row and its selection can change independently.
@@ -243,7 +251,21 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
     }
   })
 
-  const bounds = (el: Component) => ({
+  const groups = createMemo(() => {
+    const pins = props.others
+
+    if (!pins?.size) return
+    const primary = props.selected
+    const rects = visible()
+    const targets = items().filter(({ index }) => index === primary || pins.has(index))
+
+    return selectionGroups(
+      shot(),
+      rects ? targets.map(({ index }) => ({ index, element: rects.get(index)! })) : targets,
+    )
+  })
+
+  const bounds = (el: Pick<Component, "x" | "y" | "width" | "height">) => ({
     left: (el.x / shot().width) * 100 + "%",
     top: (el.y / shot().height) * 100 + "%",
     width: (el.width / shot().width) * 100 + "%",
@@ -292,6 +314,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
               aria-haspopup="dialog"
               tabindex={tabStop(index) ? 0 : -1}
               data-inspected={hoveredHit(index)}
+              data-grouped={groups()?.grouped.has(index)}
               onPointerDown={(event) => {
                 if (!event.isPrimary || event.button !== 0) return
                 press = { x: event.clientX, y: event.clientY, element: element(), instance: instance() }
@@ -339,6 +362,9 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
           )
         }}
       </For>
+      <Index each={groups()?.frames}>
+        {(frame) => <span class="sim-selection-group" aria-hidden="true" style={bounds(frame())} />}
+      </Index>
       <Show when={parent()}>{(el) => <span class="sim-parent-outline" aria-hidden="true" style={bounds(el())} />}</Show>
       <Show when={!props.drawing && props.selected !== undefined ? { index: props.selected } : undefined}>
         {(active) => (

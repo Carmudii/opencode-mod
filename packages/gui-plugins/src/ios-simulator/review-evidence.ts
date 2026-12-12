@@ -61,7 +61,7 @@ function visibleBounds(shot: Pick<Snapshot, "width" | "height">, { element, poly
   const right = Math.min(shot.width, xs ? Math.max(...xs) : element.x + element.width)
   const bottom = Math.min(shot.height, ys ? Math.max(...ys) : element.y + element.height)
 
-  if (right > left && bottom > top) return { left, top, right, bottom, polygon }
+  if (right > left && bottom > top) return { left, top, right, bottom, polygon, outline: quad }
 }
 
 // Follow actual neighbors, never the empty corners of a growing bounding box.
@@ -73,8 +73,40 @@ export function selectionBounds(
   const first = visibleBounds(shot, primary)
 
   if (!first) return
-  const group = [first]
   const rest = peers.flatMap((target) => visibleBounds(shot, target) ?? [])
+
+  return takeGroup(first, rest).frame
+}
+
+type Visible = NonNullable<ReturnType<typeof visibleBounds>>
+
+export function selectionGroups(
+  shot: Pick<Snapshot, "width" | "height">,
+  targets: readonly (CropTarget & { index: number })[],
+) {
+  const rest = targets.flatMap((target) => {
+    const bounds = visibleBounds(shot, target)
+
+    return bounds ? [{ ...bounds, index: target.index }] : []
+  })
+
+  const frames: Frame[] = []
+  const grouped = new Set<number>()
+
+  while (rest.length > 1) {
+    const { frame, members } = takeGroup(rest.pop()!, rest)
+
+    if (members.length < 2) continue
+    frames.push(frame)
+
+    for (const member of members) grouped.add(member.index)
+  }
+
+  return { frames, grouped }
+}
+
+function takeGroup<T extends Visible>(first: T, rest: T[]) {
+  const group = [first]
   const bounds = { ...first }
 
   for (const a of group) {
@@ -102,11 +134,14 @@ export function selectionBounds(
   }
 
   return {
-    x: bounds.left,
-    y: bounds.top,
-    width: bounds.right - bounds.left,
-    height: bounds.bottom - bounds.top,
-    polygon: group.length === 1 ? primary.polygon : undefined,
+    members: group,
+    frame: {
+      x: bounds.left,
+      y: bounds.top,
+      width: bounds.right - bounds.left,
+      height: bounds.bottom - bounds.top,
+      polygon: group.length === 1 ? first.outline : undefined,
+    },
   }
 }
 

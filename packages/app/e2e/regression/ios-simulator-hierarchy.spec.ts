@@ -357,7 +357,30 @@ for (const mode of ["Capture", "Live"]) {
     await hit("Wide offer").click()
     await hit("Alphabet").click({ modifiers: ["Shift"] })
     await hit("META").click({ modifiers: ["Shift"] })
-    await expect(panel.getByRole("treeitem", { selected: true })).toHaveCount(3)
+    const selected = panel.getByRole("treeitem", { selected: true })
+    const group = panel.locator(".sim-selection-group")
+    await expect(selected).toHaveCount(3)
+    await expect(group).toHaveCount(1)
+    await expect(group).toBeVisible()
+    const box = await group.boundingBox()
+
+    if (!box) throw new Error("Missing selection overlay")
+
+    for (const name of ["Alphabet", "META", "Wide offer"]) {
+      const row = await hit(name).boundingBox()
+
+      if (!row) throw new Error("Missing " + name)
+      const x = row.x + row.width / 2
+      const y = row.y + row.height / 2
+      expect(x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height).toBe(name !== "Wide offer")
+    }
+
+    await hit("META").click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(2)
+    await expect(group).toHaveCount(0)
+    await hit("META").click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(3)
+    await expect(group).toHaveCount(1)
     await hit("Add review comment").click()
     const dialog = page.getByRole("dialog", { name: "Review comment", exact: true })
     const crop = dialog.getByRole("img")
