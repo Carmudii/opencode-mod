@@ -416,14 +416,39 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         .slice(0, 5)
         .map((item) => item.suggestion)
     },
-    searchContextFiles: async (query, signal) =>
-      (await files.searchFilesAndDirectories(query, { signal })).map((path) => ({
+    searchContextFiles: async (query, signal) => {
+      const directory = sdk().directory
+      const paths: string[] = await files.searchFilesAndDirectories(query, { signal })
+
+      // A full fuzzy page can omit a real workspace file. Confirm relative filenames
+      // against the same directory listing as Explorer, without reading file contents.
+      const parts = query.split("/")
+      const relative = parts.every((part) => part && part !== "." && part !== ".." && !/[\\:]/.test(part))
+      const index = paths.indexOf(query)
+
+      if (index > 0) paths.unshift(...paths.splice(index, 1))
+
+      if (index < 0 && relative && /\.[^./]+$/.test(query) && !signal?.aborted) {
+        const parent = parts.slice(0, -1).join("/")
+
+        const exact = await serverSDK.api.file
+          .list({ location: { directory }, path: parent || undefined }, { signal })
+          .then(
+            (result) => result.data.some((entry) => entry.type === "file" && entry.path === query),
+            () => false,
+          )
+
+        if (exact) paths.unshift(query)
+      }
+
+      return paths.map((path) => ({
         id: `file:${path}`,
         kind: "file",
         label: path,
         path,
         mention: { type: "file", path, content: `@${path}`, start: 0, end: 0 },
-      })),
+      }))
+    },
     onQuoteComment: (item, comment) => prompt.context.updateComment(item.commentID, { comment }),
     quoteComment: prompt.quoteComment,
     onContextRemove(item) {
@@ -657,6 +682,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
   if (cause === REWIND_ATTACHMENT_UNAVAILABLE) return language.t("prompt.toast.rewindAttachmentUnavailable")
+
   if (Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message)) return cause.message
 
   if (

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
-import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
+import { fileNode, mockWorkspace, openDraft, openSession } from "../utils/workspace"
 import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-server"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
@@ -157,6 +157,24 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
   expect(prompts[1]?.text).toBe("@home now")
+})
+
+test("a filename mention finds the exact workspace file missing from a full fuzzy result page", async ({ page }) => {
+  const directory = "/workspace/mentions"
+
+  const view = await openSession(page, {
+    name: "FileMention",
+    directory,
+    fileList: () => [fileNode(directory, "AGENTS.md")],
+    findFiles: () => Array.from({ length: 50 }, (_, index) => fileNode(directory, `docs/agents-${index}.md`)),
+  })
+
+  await view.editor.pressSequentially("@AGENTS.md")
+  const suggestions = page.locator('[data-component="composer-suggestions"]')
+  const exact = suggestions.locator('[data-suggestion-id="file:AGENTS.md"]')
+  await expect(exact).toBeInViewport()
+  await exact.click()
+  await expect(view.editor.locator('[data-mention="file"]')).toHaveText("@AGENTS.md")
 })
 
 test("closing the @ menu aborts its session search", async ({ page }) => {
