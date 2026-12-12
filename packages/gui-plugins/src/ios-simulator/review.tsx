@@ -476,7 +476,7 @@ export function ReviewTarget(
     setAnchor(point)
 
     if (props.commentPending || props.commentError || preview()) return
-    const crop = view?.kind === "sdk" ? props.screenCrop?.() : props.element && thumbnail(props.shot, props.element)
+    const crop = props.screenCrop?.() ?? (view?.kind !== "sdk" && props.element && thumbnail(props.shot, props.element))
 
     if (!crop) return
 
@@ -1193,6 +1193,7 @@ export function ReviewMarkers(props: {
     const groups = new Map<number, { id: string; count: number }>()
 
     const capture = props.capture
+
     for (const item of props.pending) {
       if (item.udid !== capture.udid) continue
 

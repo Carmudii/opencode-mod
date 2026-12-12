@@ -11,6 +11,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
 import { capture, confirmedMetadata, sameTargetGeometry, settledCapture } from "./api"
+import { accessibilityVisibleRects } from "./ax-screen-targets"
 import Controls, { type DisplayFrame } from "./controls"
 import Hierarchy from "./hierarchy"
 import {
@@ -428,8 +429,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return found
   }
 
-  function choose(tree: Tree, primary: number | undefined, hit: number, shift: boolean, capture?: SceneCapture) {
-    if (!shift) {
+  function choose(
+    tree: Tree,
+    primary: number | undefined,
+    hit: number,
+    shift: boolean | "comment",
+    capture?: SceneCapture,
+  ) {
+    if (shift === "comment" && hit === primary) return hit
+
+    if (!shift || (shift === "comment" && !others().has(hit))) {
       setPins([])
 
       return hit
@@ -445,7 +454,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     }
 
     const removed = group.delete(hit)
-    const next = removed ? Array.from(group.keys()).at(-1) : hit
+    const next = removed && shift !== "comment" ? Array.from(group.keys()).at(-1) : hit
 
     if (next !== undefined) group.delete(next)
     setPins(Array.from(group.values()))
@@ -916,6 +925,34 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     },
   )
 
+  function commentCrop(capture: SceneCapture, index?: number) {
+    if (index === undefined || view3D() || (!capture.native && !pins().length)) return
+    const selected = resolvePins(capture.shot, capture)
+
+    if (!capture.native) {
+      const visible = accessibilityVisibleRects(capture.shot)
+      const primary = visible.get(index)
+
+      if (!primary) return
+
+      const peers = Array.from(selected.keys()).flatMap((key) => {
+        const element = visible.get(key)
+
+        return key !== index && element ? [{ element }] : []
+      })
+
+      return thumbnail(capture.shot, primary, undefined, peers)
+    }
+
+    const targets = screenTargets(capture)
+    const primary = targets.find((target) => target.index === index)
+
+    if (!primary) return
+    const peers = targets.filter((target) => target.index !== index && selected.has(target.index))
+
+    return thumbnail(capture.shot, primary.element, primary.polygon, peers)
+  }
+
   async function reviewLive(original: Component, point: CommentAnchor, selected?: number) {
     const origin = liveScreen()
     const displayed = observed()?.()
@@ -948,7 +985,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     })
 
     try {
-      const preview = thumbnail(pressed.shot, original).then((image) => {
+      const preview = (commentCrop(pressed, selected) ?? thumbnail(pressed.shot, original)).then((image) => {
         if (!controller.signal.aborted) setLivePreview(image)
       })
       // Identified elements can match across projections. Anonymous elements require the original AX path.
@@ -2395,6 +2432,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   }
 
   function startComment(index: number, at: CommentAnchor) {
+    const capture = current()
+
+    if (capture) choose(capture.shot, selectedIndex(), index, "comment", capture)
     pick(index)
     freeze(current())
     setAnchor(at)
@@ -3051,6 +3091,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                                 }}
                                 onHover={setHover}
                                 onComment={(index, point) => {
+                                  choose(screen().shot, live.selected(), index, "comment")
                                   pickLive(index)
                                   const element = screen().shot.elements[index]
 
@@ -3239,12 +3280,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                               udid={row.capture.udid}
                               capturedAt={row.capture.at}
                               identifier={row.identifier}
-                              screenCrop={() => {
-                                if (view3D() || !row.capture.native) return
-                                const target = screenTargets(row.capture).find((item) => item.index === row.index)
-
-                                return target && thumbnail(row.capture.shot, target.element, target.polygon)
-                              }}
+                              screenCrop={() => commentCrop(row.capture, row.index)}
                               isolatedTexture={(() => {
                                 if (!view3D()) return
 

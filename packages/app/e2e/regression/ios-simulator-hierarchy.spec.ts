@@ -338,6 +338,57 @@ for (const released of [false, true]) {
 }
 
 for (const mode of ["Capture", "Live"]) {
+  test(`Inspect crops only adjacent Shift selections into one review in ${mode}`, async ({ page }) => {
+    const sim = await mockKeyboardScroll(page)
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    const hit = (name: string) => panel.getByRole("button", { name, exact: true })
+    sim.deliver.resolve()
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
+    if (mode === "Live") await hit("Watch live simulator").click()
+    await hit("Line Chart").click()
+    await page.keyboard.press("ArrowDown")
+    await expect(panel.getByRole("img", { name: "Simulator screenshot" })).toHaveAttribute(
+      "src",
+      mode === "Live" ? sim.pictures[1].jpeg : sim.pictures[1].png,
+    )
+
+    // Alphabet and META are 24 pt tall with a 24 pt edge gap. Wide offer ends 177 pt above Alphabet.
+    await hit("Wide offer").click()
+    await hit("Alphabet").click({ modifiers: ["Shift"] })
+    await hit("META").click({ modifiers: ["Shift"] })
+    await expect(panel.getByRole("treeitem", { selected: true })).toHaveCount(3)
+    await hit("Add review comment").click()
+    const dialog = page.getByRole("dialog", { name: "Review comment", exact: true })
+    const crop = dialog.getByRole("img")
+    await expect(crop).toHaveJSProperty("naturalWidth", 110)
+    await expect(crop).toHaveJSProperty("naturalHeight", 72)
+
+    const preview = await crop.evaluate((image: HTMLImageElement) => {
+      const canvas = document.createElement("canvas")
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const context = canvas.getContext("2d")!
+      context.drawImage(image, 0, 0)
+
+      const ink = [0, 24, 48].map((y) =>
+        context.getImageData(0, y, 110, 24).data.some((value, index) => index % 4 === 0 && value < 100),
+      )
+
+      return { src: image.src, ink }
+    })
+
+    expect(preview.ink).toEqual([true, false, true])
+    await dialog.getByRole("textbox").fill("Compare the rows.")
+    await dialog.getByRole("button", { name: "Comment", exact: true }).click()
+    const cards = page.locator('[data-component="composer-attachments"] [data-component="attachment-card"]')
+    await expect(cards).toHaveCount(1)
+    await cards.click()
+    const edit = page.getByRole("dialog", { name: "Edit review comment" })
+    await expect(edit.getByRole("img")).toHaveAttribute("src", preview.src)
+    expect(sim.actions).toHaveLength(1)
+  })
+
   test(`Inspect selects multiple elements with Shift in ${mode}`, async ({ page }) => {
     const sim = await mockKeyboardScroll(page, { pointer: true })
     const panel = page.getByRole("region", { name: "Simulator workspace" })

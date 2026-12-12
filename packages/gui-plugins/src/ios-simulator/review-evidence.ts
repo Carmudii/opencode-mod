@@ -2,6 +2,7 @@ import { IosSimulator } from "@opencode/schema/ios-simulator"
 import type { IosReview } from "@opencode/schema/ios-review"
 import { Option, Schema } from "effect"
 import type { capture } from "./api"
+import { intersect } from "./debugger-scene"
 import type { Point } from "./view-debugger-model"
 
 export type Snapshot = Awaited<ReturnType<typeof capture>>
@@ -21,19 +22,108 @@ export function properties(element: Component) {
   }
 }
 
+type CropTarget = { element: Frame; polygon?: readonly Point[] }
+
+const cropGap = 24
+
+function rectangle(left: number, top: number, right: number, bottom: number) {
+  return [
+    { x: left, y: top },
+    { x: right, y: top },
+    { x: right, y: bottom },
+    { x: left, y: bottom },
+  ]
+}
+
+function nearEdge(points: readonly Point[], outline: readonly Point[]) {
+  return outline.some((a, i) => {
+    const b = outline[(i + 1) % outline.length]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const lengthSquared = dx * dx + dy * dy
+
+    return points.some((p) => {
+      const x = p.x - a.x
+      const y = p.y - a.y
+      const t = lengthSquared ? Math.min(1, Math.max(0, (x * dx + y * dy) / lengthSquared)) : 0
+
+      return Math.hypot(x - t * dx, y - t * dy) <= cropGap
+    })
+  })
+}
+
+function visibleBounds(shot: Pick<Snapshot, "width" | "height">, { element, polygon: quad }: CropTarget) {
+  const polygon = quad && intersect(quad, rectangle(0, 0, shot.width, shot.height))
+  const xs = polygon?.map((p) => p.x)
+  const ys = polygon?.map((p) => p.y)
+  const left = Math.max(0, xs ? Math.min(...xs) : element.x)
+  const top = Math.max(0, ys ? Math.min(...ys) : element.y)
+  const right = Math.min(shot.width, xs ? Math.max(...xs) : element.x + element.width)
+  const bottom = Math.min(shot.height, ys ? Math.max(...ys) : element.y + element.height)
+
+  if (right > left && bottom > top) return { left, top, right, bottom, polygon }
+}
+
+// Follow actual neighbors, never the empty corners of a growing bounding box.
+export function selectionBounds(
+  shot: Pick<Snapshot, "width" | "height">,
+  primary: CropTarget,
+  peers: readonly CropTarget[],
+) {
+  const first = visibleBounds(shot, primary)
+
+  if (!first) return
+  const group = [first]
+  const rest = peers.flatMap((target) => visibleBounds(shot, target) ?? [])
+  const bounds = { ...first }
+
+  for (const a of group) {
+    for (let i = rest.length - 1; i >= 0; i--) {
+      const b = rest[i]
+      const dx = Math.max(0, a.left - b.right, b.left - a.right)
+      const dy = Math.max(0, a.top - b.bottom, b.top - a.bottom)
+
+      if (Math.hypot(dx, dy) > cropGap) continue
+
+      if (a.polygon || b.polygon) {
+        const p = a.polygon ?? rectangle(a.left, a.top, a.right, a.bottom)
+        const q = b.polygon ?? rectangle(b.left, b.top, b.right, b.bottom)
+
+        if (!intersect(p, q).length && !nearEdge(p, q) && !nearEdge(q, p)) continue
+      }
+
+      rest.splice(i, 1)
+      group.push(b)
+      bounds.left = Math.min(bounds.left, b.left)
+      bounds.top = Math.min(bounds.top, b.top)
+      bounds.right = Math.max(bounds.right, b.right)
+      bounds.bottom = Math.max(bounds.bottom, b.bottom)
+    }
+  }
+
+  return {
+    x: bounds.left,
+    y: bounds.top,
+    width: bounds.right - bounds.left,
+    height: bounds.bottom - bounds.top,
+    polygon: group.length === 1 ? primary.polygon : undefined,
+  }
+}
+
 /** Store the selected component at thumbnail resolution; the full simulator screen stays transient. */
-export async function thumbnail(shot: Snapshot, element: Component, polygon?: readonly Point[]) {
+export async function thumbnail(
+  shot: Snapshot,
+  element: Frame,
+  outline?: readonly Point[],
+  peers: readonly CropTarget[] = [],
+) {
+  const bounds = selectionBounds(shot, { element, polygon: outline }, peers)
+
+  if (!bounds) return ""
+  const { x, y, width, height, polygon } = bounds
   const image = new Image()
   image.src = shot.image
   await image.decode()
-  const xs = polygon?.map((p) => p.x)
-  const ys = polygon?.map((p) => p.y)
-  const x = Math.max(0, xs ? Math.min(...xs) : element.x)
-  const y = Math.max(0, ys ? Math.min(...ys) : element.y)
-  const width = Math.min(shot.width, xs ? Math.max(...xs) : element.x + element.width) - x
-  const height = Math.min(shot.height, ys ? Math.max(...ys) : element.y + element.height) - y
-
-  if (width <= 0 || height <= 0) return ""
   const canvas = document.createElement("canvas")
   const scale = Math.min(1, 240 / Math.max(width, height))
   canvas.width = Math.max(1, Math.round(width * scale))
