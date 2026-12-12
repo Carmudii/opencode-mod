@@ -69,11 +69,21 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal) {
   })
 }
 
+export function nativeTouchSupported(udid: string, reply: string) {
+  const prefix = `${udid} com.apple.CoreSimulator.SimRuntime.iOS-`
+  if (!reply.startsWith(prefix)) throw new Error("Native simulator pointer could not attach to the requested device")
+
+  // On iOS 27.2 legacy HID can acknowledge both phases without delivering a UIKit tap.
+  // Choose XCTest before contact. Never retry a press on the basis of unchanged pixels.
+  return !/^27-2(?:-|$)/.test(reply.slice(prefix.length))
+}
+
 class PointerProcess {
   readonly child
   readonly replies
   readonly ready
   readonly closed
+  touch = false
   stopping = false
   pending = 0
   tail = Promise.resolve()
@@ -97,7 +107,7 @@ class PointerProcess {
     child.stdin.on("error", () => this.stop())
     this.ready = this.read(8000)
       .then((reply) => {
-        if (reply !== udid) throw new Error("Native simulator pointer could not attach to the requested device")
+        this.touch = nativeTouchSupported(udid, reply)
         this.idle()
       })
       .catch((error) => {
@@ -244,7 +254,7 @@ export async function nativePointerAvailable(udid?: string, signal = new AbortCo
   signal.throwIfAborted()
   if (process.platform !== "darwin") return false
   try {
-    if (udid !== undefined) return !!(await connection(udid.toUpperCase(), signal))
+    if (udid !== undefined) return (await connection(udid.toUpperCase(), signal))?.touch ?? false
     await abortable(executable(), signal)
     return true
   } catch {
@@ -276,7 +286,7 @@ export async function nativePointer(
     return { status: "rejected" }
   }
   const worker = await connection(udid, signal, begin)
-  if (!worker) return { status: begin ? "unavailable" : "rejected" }
+  if (!worker?.touch) return { status: begin ? "unavailable" : "rejected" }
   return worker.call(op, signal)
 }
 

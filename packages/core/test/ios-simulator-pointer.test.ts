@@ -7,10 +7,23 @@ import {
   nativeHardwareKey,
   nativePointer,
   nativePointerAvailable,
+  nativeTouchSupported,
 } from "../src/ios-simulator-native-pointer"
 import { forgetPointerGeometry, pointerGeometry, recordPointerGeometry } from "../src/ios-simulator-pointer"
 
 const udid = crypto.randomUUID().toUpperCase()
+
+test("the attached runtime selects the touch transport before sending a press", () => {
+  const hello = (runtime: string) => `${udid} com.apple.CoreSimulator.SimRuntime.iOS-${runtime}`
+  expect(nativeTouchSupported(udid, hello("27-2"))).toBe(false)
+  expect(nativeTouchSupported(udid, hello("27-2-1"))).toBe(false)
+  expect(nativeTouchSupported(udid, hello("18-6"))).toBe(true)
+  expect(nativeTouchSupported(udid, hello("27-1"))).toBe(true)
+  expect(nativeTouchSupported(udid, hello("27-20"))).toBe(true)
+  expect(() => nativeTouchSupported(crypto.randomUUID(), hello("18-6"))).toThrow()
+  expect(() => nativeTouchSupported(udid, udid)).toThrow()
+})
+
 const input = {
   udid,
   gesture: crypto.randomUUID(),

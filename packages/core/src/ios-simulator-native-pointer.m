@@ -271,7 +271,8 @@ static double now(void) {
 static int serve(Finger *finger, NSUUID *udid) {
     setbuf(stdin, NULL);
     setbuf(stdout, NULL);
-    puts(udid.UUIDString.UTF8String);
+    id<DeviceAPI> runtime = finger.device.runtime;
+    printf("%s %s\n", udid.UUIDString.UTF8String, runtime.identifier.UTF8String);
     char line[1024];
     @try {
         while (YES) @autoreleasepool {
