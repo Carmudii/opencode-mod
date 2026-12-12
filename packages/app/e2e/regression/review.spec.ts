@@ -3079,6 +3079,7 @@ test("returning to an expanded Git file list preserves the viewport and patch wh
   expect(summaries).toBe(observed)
   await switchTo("Other worktree")
   await expect(header).toHaveText("Other.ts")
+  await page.clock.fastForward(30 * 60_000)
   revision++
   changes.push(fileDiff(folder + "/EntryNew.ts"))
   await workspace.push([filesystemEvent(directory, directory + "/" + selected, "change")])

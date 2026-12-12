@@ -85,9 +85,37 @@ export default function Hierarchy(props: {
   onMount(() => {
     setPane(scroll)
 
-    if (top) scroll.scrollTop = top
+    if (!top || !container) return
+    const offset = top
+    scroll.scrollTop = offset
+
+    // The virtualizer can attach before its spacer has any height. Restore the
+    // saved offset on first layout, without fighting a new scroll or selection.
+    if (scroll.scrollTop === offset) return
+    const intent = new AbortController()
+
+    const observer = new ResizeObserver(() => {
+      if (!scroll.clientHeight || !container?.offsetHeight) return
+      scroll.scrollTop = offset
+      finish()
+    })
+
+    function finish() {
+      observer.disconnect()
+      intent.abort()
+    }
+
+    observer.observe(container)
+    observer.observe(scroll)
+
+    for (const event of ["wheel", "pointerdown", "keydown", "input"]) {
+      scroll.parentElement?.addEventListener(event, finish, { signal: intent.signal, passive: true })
+    }
+
+    onCleanup(finish)
   })
   onCleanup(() => {
+    memory.measurements = virtualized() ? virtualizer.takeSnapshot() : undefined
     memory.view = { query: query(), branches: branches(), top, all: showAll(), selected: selectedKey() }
   })
 
@@ -99,6 +127,8 @@ export default function Hierarchy(props: {
       return rows().length
     },
     getScrollElement: () => pane() ?? null,
+    initialOffset: () => top,
+    initialMeasurementsCache: memory.measurements ?? [],
     estimateSize: () => 36,
     overscan: 8,
     get getItemKey() {

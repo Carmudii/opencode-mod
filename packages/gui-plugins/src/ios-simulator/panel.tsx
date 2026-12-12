@@ -1419,7 +1419,17 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return saved ? inspectSidebar(saved) : (!inspect() && scopedSidebar()) || undefined
   })
 
+  // Older tabs have only a passive sidebar, never a capture or an input target.
+  const passiveTree = createMemo(() => {
+    const last = resume.lastFrame
+
+    if (!last?.tree || !inspect() || view3D() || historical() || current() || (watching() && live.tree())) return
+
+    if (last.udid === deviceId() && last.scene === scene() && last.revision === revision()) return last.tree
+  })
+
   const hierarchyMemory = createMemo<HierarchyMemory>(() => {
+    if (passiveTree() && resume.hierarchy) return resume.hierarchy
     const retained = historical()?.hierarchy
 
     if (retained) return retained
@@ -2645,7 +2655,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           <Show
             when={
               historical()?.elements ??
-              (watching() ? live.tree()?.elements : (current()?.native?.navigator ?? current()?.shot.elements))
+              (watching() ? live.tree()?.elements : (current()?.native?.navigator ?? current()?.shot.elements)) ??
+              passiveTree()?.elements
             }
             fallback={
               <Show
@@ -2667,16 +2678,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     memory={memory}
                     elements={elements()}
                     live={historical()?.live ?? watching()}
-                    native={historical()?.native ?? !!current()?.native}
+                    native={historical()?.native ?? passiveTree()?.native ?? !!current()?.native}
                     selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
                     onSelect={(index) => {
-                      if (!inspect() || scrollPending() || returningPair()) return
+                      if (!inspect() || scrollPending() || returningPair() || passiveTree()) return
 
                       if (!watching()) return pick(index)
                       pickLive(index)
                     }}
-                    onHover={(index) => inspect() && setHover(index)}
-                    onFocusElement={(index) => inspect() && setHover(index)}
+                    onHover={(index) => inspect() && !passiveTree() && setHover(index)}
+                    onFocusElement={(index) => inspect() && !passiveTree() && setHover(index)}
                   />
                 )}
               </Show>

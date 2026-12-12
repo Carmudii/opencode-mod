@@ -1017,18 +1017,22 @@ test("older open chats keep their simulator image while a fresh capture is pendi
     await expect(screen).toHaveAttribute("src", pictures[current])
   }
 
-  await page.clock.fastForward(6_000)
+  const badge = (id: string) => page.getByRole("treeitem", { name: id + " Button", exact: true })
+  await expect(badge(ids[2])).toBeVisible()
+  await page.clock.fastForward(30 * 60_000)
   const read = await holdRoute(page, "**/ios-simulator/snapshot?*")
 
   try {
     await page.locator(`[data-titlebar-tab-link][href="${sessionHref(ids[0])}"]`).click()
     await read.arrived
     await expect(screen).toHaveAttribute("src", pictures[0])
+    await expect(badge(ids[0])).toBeVisible()
   } finally {
     read.release()
   }
 
   await expect(screen).toHaveAttribute("src", pictures[2])
+  await expect(badge(ids[2])).toBeVisible()
 })
 
 test("resized simulator columns follow their titlebar chat and fit narrower windows", async ({ page }) => {
@@ -1144,6 +1148,7 @@ test("simulator zoom and pan return with their chat", async ({ page }) => {
 })
 
 test("the filtered hierarchy, collapsed branch and scroll return with their chat", async ({ page }) => {
+  await page.clock.install()
   const ids = ["ses_first", "ses_second"]
   await openSession(page, {
     name: "Inspector hierarchy sessions",
@@ -1154,7 +1159,7 @@ test("the filtered hierarchy, collapsed branch and scroll return with their chat
 
   const elements = [
     { identifier: "group", label: "Section", role: "Group", path: [0] },
-    ...Array.from({ length: 72 }, (_, i) => ({
+    ...Array.from({ length: 320 }, (_, i) => ({
       identifier: "item-" + i,
       label: "Item " + i,
       role: "Button",
@@ -1192,16 +1197,24 @@ test("the filtered hierarchy, collapsed branch and scroll return with their chat
   await section.press("ArrowLeft")
   await expect(section).toHaveAttribute("aria-expanded", "false")
   await search.fill("Item")
-  await expect(pane.getByRole("treeitem", { name: "Item 71 Button", exact: true })).toBeAttached()
-  await scroll.evaluate((el) => el.scrollTo(0, 480))
+  await expect(pane.getByRole("treeitem", { name: "Item 5 Button", exact: true })).toBeAttached()
+  await scroll.hover()
+  await page.mouse.wheel(0, 480)
   await expect(scroll).toHaveJSProperty("scrollTop", 480)
+  await expect(pane.getByRole("treeitem", { name: "Item 14 Button", exact: true })).toBeInViewport()
   await tab(ids[1]).click()
   await launch.click()
   await expect(search).toHaveValue("")
   await expect(section).toHaveAttribute("aria-expanded", "true")
+  await page.clock.fastForward(30 * 60_000)
   await tab(ids[0]).click()
   await expect(search).toHaveValue("Item")
   await expect(scroll).toHaveJSProperty("scrollTop", 480)
+  await expect(pane.getByRole("treeitem", { name: "Item 14 Button", exact: true })).toBeInViewport()
+  // Bring the collapsed branch back into the virtualized range before checking it.
+  await scroll.hover()
+  await page.mouse.wheel(0, -480)
+  await expect(scroll).toHaveJSProperty("scrollTop", 0)
   await search.fill("")
   await expect(section).toHaveAttribute("aria-expanded", "false")
   await page.getByRole("button", { name: /^Simulator device/ }).click()

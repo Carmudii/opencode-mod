@@ -1,6 +1,8 @@
 import { createKeyed, type MountedSession, type ServerRef, type ShellTab } from "@opencode/plugin/gui"
+import type { VirtualItem } from "@tanstack/solid-virtual"
 import type { ElementLocator, Snapshot } from "./review-evidence"
 import type { SceneCapture } from "./debugger-scene"
+import type { HierarchyElement } from "./hierarchy-model"
 import type { InspectionPublication } from "./inspection-frames"
 import type { IosReview } from "@opencode/schema/ios-review"
 
@@ -28,6 +30,7 @@ export type CameraMemory = {
 
 export type HierarchyMemory = {
   scope: string
+  measurements?: VirtualItem[]
   view?: { query: string; branches: Map<string, boolean>; top: number; all?: boolean; selected?: string }
 }
 
@@ -59,6 +62,7 @@ export type SimulatorResume = {
     scene: number
     revision: number
     still?: true
+    tree?: { native: boolean; elements: HierarchyElement[] }
     frame: { image: string; width: number; height: number }
   }
 }
@@ -107,11 +111,26 @@ export function simulatorResumes(tabs: () => readonly ShellTab[]) {
 
       if (state.mode === "Inspect" && capture?.scene === state.scene && capture.revision === state.revision) {
         const { image, width, height } = capture.shot
+        const native = state.paired?.native
+
+        const elements = (native?.navigator ?? capture.shot.elements).map(
+          ({ identifier, label, role, path, ancestors, width, height }) => ({
+            identifier,
+            label,
+            role,
+            path,
+            ancestors,
+            width,
+            height,
+          }),
+        )
+
         state.lastFrame = {
           udid: capture.udid,
           scene: capture.scene,
           revision: capture.revision,
           still: true,
+          tree: { native: !!native, elements },
           frame: { image, width, height },
         }
       }
@@ -127,7 +146,7 @@ export function simulatorResumes(tabs: () => readonly ShellTab[]) {
 
       for (const { resume } of Array.from(sessions.values()).reverse()) {
         if (!resume.lastFrame || recent.has(resume)) continue
-        const bytes = resume.lastFrame.frame.image.length * 2
+        const bytes = (resume.lastFrame.frame.image.length + JSON.stringify(resume.lastFrame.tree ?? []).length) * 2
 
         if (bytes <= remaining) remaining -= bytes
         else resume.lastFrame = undefined

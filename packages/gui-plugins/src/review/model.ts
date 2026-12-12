@@ -98,6 +98,7 @@ type ReviewSessionView = {
   listScroll: { top?: number; left?: number }
   target?: ReviewDiffTarget
   files: Map<string, FilePreview>
+  snapshots: Record<"summary" | "folder" | "patch", Map<string, ReviewDiffRows>>
 }
 
 /** The host keeps a session's store handle until its shell tab closes. Only the handle is used as a key. */
@@ -211,6 +212,7 @@ export function createReviewModel(input: {
       setFilter,
       listScroll: {},
       files: new Map(),
+      snapshots: { summary: new Map(), folder: new Map(), patch: new Map() },
     }
 
     input.sessionViews.set(owner, entry)
@@ -319,6 +321,29 @@ export function createReviewModel(input: {
     return preview
   }
 
+  // Query GC can run while a chat is still open. Keep references to its last displayed
+  // rows, not active observers. Only a live query can certify a summary as fresh.
+  const snapshot = (kind: keyof ReviewSessionView["snapshots"], key: readonly unknown[]) => {
+    const entries = untrack(localView).snapshots[kind]
+    const id = JSON.stringify(key)
+
+    const remember = (value: ReviewDiffRows | undefined) => {
+      if (!value) return
+      entries.delete(id)
+      entries.set(id, value)
+      const oldest = entries.keys().next()
+
+      if (!oldest.done && entries.size > (kind === "folder" ? 128 : 2)) entries.delete(oldest.value)
+
+      return value
+    }
+
+    return {
+      remember,
+      read: () => remember(queryClient.getQueryData<ReviewDiffRows>(key) ?? entries.get(id)),
+    }
+  }
+
   const verified = (target: ReviewDiffTarget) =>
     target.kind === "vcs" ? input.gitReads(view(), target.directory) : undefined
 
@@ -354,17 +379,20 @@ export function createReviewModel(input: {
       request.controller = controller
       request.timer = timer
       const fresh = verified(effect.target)
+      const key = input.key(effect.target)
+      const savedRows = snapshot("summary", key)
       // The machine drops the answer of a request it no longer waits for, aborted or not.
       void input.request(effect.target, AbortSignal.any([ctx.signal, controller.signal])).then(
         (rows) => {
           clearTimeout(timer)
 
           if (controller.signal.aborted || ctx.signal.aborted) return
-          const key = input.key(effect.target)
-          const previous = queryClient.getQueryData<ReviewDiffRows>(key)
+          const previous = savedRows.read()
           const loaded = { rows, version: Math.max(Date.now(), (previous?.version ?? 0) + 1) }
 
           const cached = queryClient.setQueryData<ReviewDiffRows>(key, loaded)
+
+          savedRows.remember(cached)
 
           if (cached) fresh?.add(cached)
           dispatch({ type: "fetch.succeeded", attempt, rows: loaded })
@@ -378,13 +406,15 @@ export function createReviewModel(input: {
 
     const sync = (context: ReviewDiffContext) => {
       if (context.kind !== "ready") return dispatch({ type: "context.changed", context })
-      const cached = queryClient.getQueryData<ReviewDiffRows>(input.key(context.target))
+      const key = input.key(context.target)
+      const cached = queryClient.getQueryData<ReviewDiffRows>(key)
+      const savedRows = snapshot("summary", key)
 
       dispatch({
         type: "context.changed",
         context: {
           ...context,
-          cached,
+          cached: savedRows.read(),
           fresh: !!cached && verified(context.target)?.has(cached),
         },
       })
@@ -555,6 +585,8 @@ export function createReviewModel(input: {
     const root = untrack(diffView)
     const version = root.status === "ready" ? root.version : 0
 
+    const key = folderKey(effect.source, effect.folder)
+    const retained = snapshot("folder", key)
     folderRequests.set(attempt, request)
     // A retry waits out its backoff first; the request's own deadline starts with it.
     request.timer = setTimeout(() => {
@@ -585,10 +617,12 @@ export function createReviewModel(input: {
             const item = state.status === "active" && state.folders.get(effect.folder)
 
             if (item && "entries" in item) {
-              queryClient.setQueryData<ReviewDiffRows>(folderKey(effect.source, effect.folder), {
+              const loaded = queryClient.setQueryData<ReviewDiffRows>(key, {
                 rows: item.entries,
                 version,
               })
+
+              retained.remember(loaded)
             }
           },
           () => {
@@ -666,7 +700,7 @@ export function createReviewModel(input: {
           cached:
             source &&
             ((folder) => {
-              const entry = queryClient.getQueryData<ReviewDiffRows>(folderKey(source, folder))
+              const entry = snapshot("folder", folderKey(source, folder)).read()
 
               return entry && { entries: entry.rows, fresh: root.status === "ready" && root.version === entry.version }
             }),
@@ -926,7 +960,7 @@ export function createReviewModel(input: {
     },
     cached: (target: ReviewDetailTarget) => {
       const patches = detailStages(target).flatMap((stage) => {
-        const result = queryClient.getQueryData<ReviewDiffRows>(detailKey(target, stage))
+        const result = snapshot("patch", detailKey(target, stage)).read()
         const diff = result?.rows.find((row) => row.file === target.file && !reviewDiffNeedsLoad(row))
 
         return result && diff ? [{ diff, version: result.version }] : []
@@ -946,6 +980,8 @@ export function createReviewModel(input: {
       // The routed session moved to another server meanwhile; the preview already asks for another target.
       if (server.id !== target.serverID) return Promise.reject(new Error(ctx.t("common.requestFailed")))
       const both = AbortSignal.any([ctx.signal, signal])
+      const key = detailKey(target, stage)
+      const retained = snapshot("patch", key)
 
       const rows =
         target.kind === "turn"
@@ -965,9 +1001,11 @@ export function createReviewModel(input: {
 
       return rows.then((list) => {
         if (!both.aborted) {
-          queryClient.setQueryData<ReviewDiffRows>(detailKey(target, stage), (last) =>
+          const loaded = queryClient.setQueryData<ReviewDiffRows>(key, (last) =>
             last && last.version > target.version ? last : { rows: list, version: target.version },
           )
+
+          retained.remember(loaded)
         }
 
         return validDetail(list, target)
