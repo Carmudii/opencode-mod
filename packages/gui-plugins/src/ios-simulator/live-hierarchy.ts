@@ -26,6 +26,20 @@ type Observation = Pick<Tree, "udid" | "capturedAt" | "elements" | "width" | "he
   cursor?: string
 }
 
+function pointTarget(tree: Observation, point: { x: number; y: number }) {
+  const rects = accessibilityVisibleRects(tree)
+
+  const hit = accessibilityTargets(tree, rects).findLast(({ index }) => {
+    const rect = rects.get(index)
+
+    return (
+      rect && point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height
+    )
+  })
+
+  if (hit) return { index: hit.index, rect: rects.get(hit.index)! }
+}
+
 export function liveHierarchy(
   source: () => Device | undefined,
   initial: (key: Device) => { capture: LivePreview; index?: number } | undefined,
@@ -211,19 +225,7 @@ export function liveHierarchy(
               last.height === next.height &&
               !conflictingApplications(last, next)
             ) {
-              const rects = accessibilityVisibleRects(next)
-
-              const hit = accessibilityTargets(next, rects).findLast(({ index }) => {
-                const rect = rects.get(index)
-
-                return (
-                  rect &&
-                  point.x >= rect.x &&
-                  point.x < rect.x + rect.width &&
-                  point.y >= rect.y &&
-                  point.y < rect.y + rect.height
-                )
-              })
+              const hit = pointTarget(next, point)
 
               if (hit) selection = onPoint ? onPoint(next, selection, hit.index, point.shift) : hit.index
             }
@@ -296,6 +298,18 @@ export function liveHierarchy(
     },
     selected,
     pendingPoint: () => pendingProbe()?.point,
+    targetAt(x: number, y: number) {
+      const last = tree()
+
+      if (last?.cursor) return pointTarget(last, { x, y })?.index
+    },
+    // Feedback only. Actions, persistence and identity matching use selected() after the fresh read.
+    preview: createMemo(() => {
+      const point = pendingProbe()?.point
+      const last = tree()
+
+      if (point && !point.shift && last?.cursor && !unavailable()) return pointTarget(last, point)
+    }),
     selectAt(x: number, y: number, shift = false) {
       const key = device()
 

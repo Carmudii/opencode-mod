@@ -438,13 +438,15 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   ) {
     if (shift === "comment" && hit === primary) return hit
 
-    if (!shift || (shift === "comment" && !others().has(hit))) {
+    // Taps toggle members independently of the browser's multi-click count.
+    const group = resolvePins(tree, capture)
+
+    if (shift !== true && hit !== primary && !group.has(hit)) {
       setPins([])
 
       return hit
     }
 
-    const group = resolvePins(tree, capture)
     const row = primary === undefined ? undefined : tree.elements[primary]
 
     if (primary !== undefined && row) {
@@ -665,6 +667,14 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   const aligned = () => matchesDisplay() && !live.unavailable() && !live.checking()
 
+  const pendingRemoval = () => !!live.preview() && live.preview()?.index === live.selected()
+  const visibleSelection = () => (pendingRemoval() ? undefined : (live.preview()?.index ?? live.selected()))
+
+  function cancelPoint() {
+    if (live.pendingPoint()?.shift || pendingRemoval()) live.select(live.selected())
+    else deselect()
+  }
+
   function inspectPoint(event: MouseEvent & { currentTarget: HTMLDivElement }) {
     if (!watching() || returningPair() || swiping() || draining() || drawing() || liveReview()) return
     const target = event.target
@@ -678,19 +688,27 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     )
       return
 
-    if (event.detail === 2 && !event.shiftKey) return deselect()
     const tree = live.tree()
 
     if (!tree || !matchesDisplay() || (!scrollPending() && !restricted() && aligned())) return
     const box = event.currentTarget.getBoundingClientRect()
 
     if (!box.width || !box.height) return
-    setUnverified(true)
-    live.selectAt(
-      ((event.clientX - box.left) * tree.width) / box.width,
-      ((event.clientY - box.top) * tree.height) / box.height,
-      event.shiftKey,
+    const x = ((event.clientX - box.left) * tree.width) / box.width
+    const y = ((event.clientY - box.top) * tree.height) / box.height
+    const pending = live.pendingPoint()
+
+    // A second tap cancels the pending intent. A new tap always asks for fresh
+    // geometry, since the previous record may have moved out of this position.
+    if (
+      pending &&
+      (Math.hypot(pending.x - x, pending.y - y) < 4 ||
+        (live.preview() && live.targetAt(x, y) === live.preview()?.index))
     )
+      return cancelPoint()
+
+    setUnverified(true)
+    live.selectAt(x, y, event.shiftKey)
   }
 
   const liveScreen = createMemo<SceneCapture | undefined>(() => {
@@ -2240,8 +2258,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     else clearSelection()
   }
 
-  function chooseRow(index: number, shift: boolean, twice = false) {
-    if (twice && !shift) return deselect()
+  function chooseRow(index: number, shift: boolean) {
+    if (watching() && live.preview()?.index === index) return cancelPoint()
 
     const settling = watching() && scrollPending() && !swiping() && !!live.tree()?.cursor
 
@@ -2876,9 +2894,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     elements={elements()}
                     live={historical()?.live ?? watching()}
                     native={historical()?.native ?? passiveTree()?.native ?? !!current()?.native}
-                    selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
+                    selected={historical()?.index ?? (watching() ? visibleSelection() : selectedIndex())}
                     others={others()}
-                    onSelect={(index, shift, twice) => {
+                    onSelect={(index, shift) => {
                       if (
                         !inspect() ||
                         swiping() ||
@@ -2887,7 +2905,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         passiveTree()
                       )
                         return
-                      chooseRow(index, shift, twice)
+                      chooseRow(index, shift)
                     }}
                     onHover={(index) => inspect() && !passiveTree() && setHover(index)}
                     onFocusElement={(index) => inspect() && !passiveTree() && setHover(index)}
@@ -3035,6 +3053,23 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     onInspectPoint={inspectPoint}
                     overlay={
                       <>
+                        <Show when={!pendingRemoval() && live.preview()?.rect}>
+                          {(rect) => (
+                            <span
+                              data-inspect-preview=""
+                              aria-hidden="true"
+                              style={{
+                                position: "absolute",
+                                "pointer-events": "none",
+                                left: (rect().x * 100) / (live.tree()?.width || 1) + "%",
+                                top: (rect().y * 100) / (live.tree()?.height || 1) + "%",
+                                width: (rect().width * 100) / (live.tree()?.width || 1) + "%",
+                                height: (rect().height * 100) / (live.tree()?.height || 1) + "%",
+                                border: "2px dashed var(--v2-border-border-focus)",
+                              }}
+                            />
+                          )}
+                        </Show>
                         <Show when={live.pendingPoint()}>
                           {(point) => (
                             <span
@@ -3053,7 +3088,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                               when={!restricted()}
                               fallback={
                                 <div class="absolute inset-0" data-inspect-point="">
-                                  <Show when={projection()?.rect}>
+                                  <Show when={!live.pendingPoint() && projection()?.rect}>
                                     {(rect) => (
                                       <span
                                         data-sim-tracked=""
@@ -3082,7 +3117,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                                 drawing={drawing()}
                                 onTools={(tools) => setLiveTools(() => tools)}
                                 others={others()}
-                                onDeselect={deselect}
                                 onSelect={(index, shift) => {
                                   // A new AX read can replace the clicked button while the user reaches for an arrow.
                                   if (document.activeElement?.matches(".sim-hit:not(:focus-visible)"))
@@ -3162,7 +3196,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         drawing={drawing()}
                         region={selection()?.index === undefined ? selection()?.element : undefined}
                         others={others()}
-                        onDeselect={deselect}
                         onSelect={chooseRow}
                         onComment={startComment}
                         onHover={setHover}
@@ -3314,7 +3347,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     </Show>
                   }
                 >
-                  <Show when={liveElement()} fallback={<p class="sim-empty">{ctx.t("watchProperties")}</p>}>
+                  <Show
+                    when={!pendingRemoval() && liveElement()}
+                    fallback={<p class="sim-empty">{ctx.t("watchProperties")}</p>}
+                  >
                     {(element) => (
                       <>
                         <div class="sim-selection">

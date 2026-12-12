@@ -18,7 +18,7 @@ export default function Hierarchy(props: {
   native?: boolean
   selected?: number
   others?: ReadonlySet<number>
-  onSelect(index: number, shift: boolean, twice: boolean): void
+  onSelect(index: number, shift: boolean): void
   onHover?(index: number | undefined): void
   onFocusElement?(index: number | undefined): void
   reviewCount?(index: number): number
@@ -234,14 +234,14 @@ export default function Hierarchy(props: {
     })
   }
 
-  function activate(node: ElementNode, shift: boolean, twice = false) {
+  function activate(node: ElementNode, shift: boolean) {
     if (node.index === undefined) return toggle(node)
     const previous = document.activeElement
 
     const hadFocus =
       previous instanceof HTMLElement && previous.dataset.nodeKey === node.key && container?.contains(previous)
 
-    props.onSelect(node.index, shift, twice)
+    props.onSelect(node.index, shift)
 
     if (hadFocus)
       queueMicrotask(() => {
@@ -406,7 +406,7 @@ export default function Hierarchy(props: {
                   onBlur={() => props.onFocusElement?.(undefined)}
                   onPointerEnter={() => props.onHover?.(node().index)}
                   onPointerLeave={() => props.onHover?.(undefined)}
-                  onClick={(event) => activate(node(), event.shiftKey, event.detail === 2)}
+                  onClick={(event) => activate(node(), event.shiftKey)}
                 >
                   <span
                     aria-hidden="true"

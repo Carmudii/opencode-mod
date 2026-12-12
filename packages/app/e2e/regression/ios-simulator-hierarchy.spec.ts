@@ -412,6 +412,79 @@ for (const mode of ["Capture", "Live"]) {
     expect(sim.actions).toHaveLength(1)
   })
 
+  for (const surface of ["screen", "hierarchy", "screen with held hierarchy reads"]) {
+    test(`Inspect rapidly selects and deselects on the ${surface} in ${mode}`, async ({ page }) => {
+      const sim = await mockKeyboardScroll(page, { pointer: true })
+      const panel = page.getByRole("region", { name: "Simulator workspace" })
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
+      const header = panel.getByRole("button", { name: "Fixed header", exact: true })
+      await expect(header).toBeVisible()
+
+      // Allow the first tree through, then hold both cursor reads and click verification before either can confirm it.
+      const read =
+        surface === "screen with held hierarchy reads"
+          ? await holdRoute(
+              page,
+              mode === "Live"
+                ? /\/ios-simulator\/live-hierarchy\?[^#]*\b(?:after=|fresh=true)/
+                : "**/ios-simulator/snapshot?*",
+            )
+          : undefined
+
+      if (mode === "Live") await panel.getByRole("button", { name: "Watch live simulator" }).click()
+      const selected = panel.getByRole("treeitem", { selected: true })
+      await expect(header).toBeVisible()
+      const target = surface === "hierarchy" ? panel.getByRole("treeitem", { name: /^Fixed header/ }) : header
+      await target.hover()
+      const box = await target.boundingBox()
+
+      if (!box) throw new Error("Missing header")
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+
+      try {
+        if (read && mode === "Capture") await panel.getByRole("button", { name: "Refresh", exact: true }).click()
+
+        if (read) await read.arrived
+
+        for (const details of [
+          [1, 1, 1, 1],
+          [1, 2, 3, 4],
+        ]) {
+          const counts: number[] = []
+
+          for (const clickCount of details) {
+            // mouse.click with a higher count emits an entire burst. Send exactly one event at each detail.
+            if (clickCount === 1) await page.mouse.click(x, y, { clickCount })
+            else {
+              await page.mouse.down({ clickCount })
+              await page.mouse.up({ clickCount })
+            }
+
+            counts.push(await selected.count())
+          }
+
+          expect(counts).toEqual([1, 0, 1, 0])
+        }
+      } finally {
+        read?.release()
+      }
+
+      await expect(header).toHaveAttribute("aria-pressed", "false")
+      await expect(selected).toHaveCount(0)
+      await header.click()
+      const offer = panel.getByRole("button", { name: "Wide offer", exact: true })
+      await offer.click({ modifiers: ["Shift"] })
+      await expect(selected).toHaveCount(2)
+      await offer.click({ modifiers: ["Shift"] })
+      await expect(selected).toHaveCount(1)
+      await expect(header).toHaveAttribute("aria-pressed", "true")
+      expect(sim.actions).toEqual([])
+      expect(sim.pointers).toEqual([])
+    })
+  }
+
   test(`Inspect selects multiple elements with Shift in ${mode}`, async ({ page }) => {
     const sim = await mockKeyboardScroll(page, { pointer: true })
     const panel = page.getByRole("region", { name: "Simulator workspace" })
@@ -431,7 +504,11 @@ for (const mode of ["Capture", "Live"]) {
     await expect(header).toHaveAttribute("aria-pressed", "true")
     await offer.click({ modifiers: ["Shift"] })
     await expect(selected).toHaveCount(2)
-    await header.dblclick()
+    await header.click()
+    await expect(selected).toHaveCount(1)
+    await expect(header).toHaveAttribute("aria-pressed", "false")
+    await expect(offer).toHaveAttribute("aria-pressed", "true")
+    await offer.click()
     await expect(selected).toHaveCount(0)
     expect(sim.actions).toEqual([])
     expect(sim.pointers).toEqual([])
@@ -515,8 +592,11 @@ test("Inspect can select and deselect a stationary header during unrelated anima
     await panel.getByRole("treeitem", { name: /^Wide offer/ }).click({ modifiers: ["Shift"] })
     await expect(selected).toHaveCount(2)
     await expect(panel.getByRole("heading", { name: "Wide offer", exact: true })).toBeVisible()
-    await page.mouse.dblclick(x, y)
+    await page.mouse.click(x, y)
     await expect(title).toHaveCount(0)
+    await expect(selected).toHaveCount(1)
+    await expect(selected).toContainText("Wide offer")
+    await selected.click()
     await expect(selected).toHaveCount(0)
     expect(sim.actions).toEqual([])
   } finally {
