@@ -337,6 +337,119 @@ for (const released of [false, true]) {
   })
 }
 
+for (const mode of ["Capture", "Live"]) {
+  test(`Inspect selects multiple elements with Shift in ${mode}`, async ({ page }) => {
+    const sim = await mockKeyboardScroll(page, { pointer: true })
+    const panel = page.getByRole("region", { name: "Simulator workspace" })
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+
+    if (mode === "Live") await panel.getByRole("button", { name: "Watch live simulator" }).click()
+    const header = panel.getByRole("button", { name: "Fixed header", exact: true })
+    const offer = panel.getByRole("button", { name: "Wide offer", exact: true })
+    const selected = panel.getByRole("treeitem", { selected: true })
+    await header.click()
+    await offer.click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(2)
+    await expect(header).toHaveAttribute("aria-pressed", "true")
+    await expect(offer).toHaveAttribute("aria-pressed", "true")
+    await selected.filter({ hasText: "Wide offer" }).click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(1)
+    await expect(header).toHaveAttribute("aria-pressed", "true")
+    await offer.click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(2)
+    await header.dblclick()
+    await expect(selected).toHaveCount(0)
+    expect(sim.actions).toEqual([])
+    expect(sim.pointers).toEqual([])
+  })
+}
+
+test("Live accepts the latest selection during Refresh without enabling old targets", async ({ page }) => {
+  const sim = await mockKeyboardScroll(page, { pointer: true })
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Watch live simulator" }).click()
+  const header = panel.getByRole("button", { name: "Fixed header", exact: true })
+  const offer = panel.getByRole("button", { name: "Wide offer", exact: true })
+  await expect(header).toBeVisible()
+  const bounds = await offer.boundingBox()
+
+  if (!bounds) throw new Error("Missing offer")
+  const fresh = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bfresh=true\b/)
+
+  try {
+    await panel.getByRole("button", { name: "Refresh elements", exact: true }).click()
+    await fresh.arrived
+    await expect(panel.locator(".sim-hit")).toHaveCount(0)
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    await expect.poll(() => fresh.requests.length).toBe(2)
+    await expect(panel.locator(".sim-hit")).toHaveCount(0)
+  } finally {
+    fresh.release()
+  }
+
+  await expect(panel.getByRole("heading", { name: "Wide offer", exact: true })).toBeVisible()
+  expect(sim.actions).toEqual([])
+  expect(sim.pointers).toEqual([])
+})
+
+test("Inspect can select and deselect a stationary header during unrelated animation after scrolling", async ({
+  page,
+}) => {
+  await installNativeVideo(page)
+  const sim = await mockKeyboardScroll(page, { pointer: true, coast: true })
+  const panel = page.getByRole("region", { name: "Simulator workspace" })
+  const image = panel.getByRole("img", { name: "Simulator screenshot" })
+  sim.deliver.resolve()
+  await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+  await panel.getByRole("button", { name: "Watch live simulator", exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.__nativeVideo.ready)).toBe(true)
+  await page.evaluate(({ image, size }) => window.__nativeVideo.send(image, size), {
+    image: sim.pictures[0].jpeg,
+    size: sim.size,
+  })
+  await panel.getByRole("button", { name: "Line Chart", exact: true }).hover()
+  const box = await image.boundingBox()
+
+  if (!box) throw new Error("Missing screen")
+  const x = box.x + (box.width * 40) / 402
+  await page.mouse.move(x, box.y + (box.height * 407) / 874)
+  await panel.locator(".sim-center").focus()
+  await page.keyboard.press("ArrowDown")
+  await expect.poll(() => sim.pointers.at(-1)?.phase).toBe("up")
+  const frames = [await sim.publishCoast(1), await sim.publishCoast(9)]
+
+  const stop = await page.evaluateHandle(
+    ({ frames, size }) => {
+      let n = 0
+      const timer = setInterval(() => window.__nativeVideo.send(frames[++n % 2], size), 30)
+
+      return () => clearInterval(timer)
+    },
+    { frames, size: sim.size },
+  )
+
+  try {
+    for (const src of frames) await expect(image).toHaveAttribute("src", src)
+    const title = panel.getByRole("heading", { name: "Fixed header", exact: true })
+    const y = box.y + (box.height * 32) / 874
+    await page.mouse.click(x, y)
+    await expect(title).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Add review comment" })).toBeDisabled()
+    await expect(panel.locator(".sim-hit")).toHaveCount(0)
+    const selected = panel.getByRole("treeitem", { selected: true })
+    await panel.getByRole("treeitem", { name: /^Wide offer/ }).click({ modifiers: ["Shift"] })
+    await expect(selected).toHaveCount(2)
+    await expect(panel.getByRole("heading", { name: "Wide offer", exact: true })).toBeVisible()
+    await page.mouse.dblclick(x, y)
+    await expect(title).toHaveCount(0)
+    await expect(selected).toHaveCount(0)
+    expect(sim.actions).toEqual([])
+  } finally {
+    await stop.evaluate((dispose) => dispose())
+  }
+})
+
 test("Live withholds stale measured rows while the viewport coasts after keyup", async ({ page }) => {
   await installNativeVideo(page)
   const sim = await mockKeyboardScroll(page, { pointer: true, coast: true })

@@ -395,6 +395,64 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (picture && image?.currentSrc === picture.image) return sample(image)
   })
 
+  // Only the primary selection drives Properties and device actions. Secondary
+  // outlines are rebound to the current app and record, never to a reused index.
+  type Tree = Parameters<typeof matchingElement>[0]
+
+  type Pin = { locator: ElementLocator; layer?: IosReview.ViewHierarchy }
+
+  const [pins, setPins] = createSignal<Pin[]>([])
+
+  function resolvePins(tree: Tree, capture?: SceneCapture) {
+    const found = new Map<number, Pin>()
+
+    for (const pin of pins()) {
+      const index = pin.layer
+        ? capture && relocateLayer(pin.layer, capture)
+        : !capture?.native
+          ? matchingElement(tree, pin.locator)
+          : undefined
+
+      if (index === undefined) continue
+      const row = tree.elements[index]
+
+      if (
+        row &&
+        row.label === pin.locator.label &&
+        row.role === pin.locator.role &&
+        row.identifier === pin.locator.identifier
+      )
+        found.set(index, pin)
+    }
+
+    return found
+  }
+
+  function choose(tree: Tree, primary: number | undefined, hit: number, shift: boolean, capture?: SceneCapture) {
+    if (!shift) {
+      setPins([])
+
+      return hit
+    }
+
+    const group = resolvePins(tree, capture)
+    const row = primary === undefined ? undefined : tree.elements[primary]
+
+    if (primary !== undefined && row) {
+      const layer = capture?.native ? selectedLayer(capture, primary) : undefined
+
+      if (!capture?.native || layer) group.set(primary, { locator: elementLocator(tree, row), layer })
+    }
+
+    const removed = group.delete(hit)
+    const next = removed ? Array.from(group.keys()).at(-1) : hit
+
+    if (next !== undefined) group.delete(next)
+    setPins(Array.from(group.values()))
+
+    return next
+  }
+
   const live = liveHierarchy(
     () => {
       const udid = deviceId()
@@ -426,6 +484,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       observeForeground(tree.udid, tree)
       finishNativeReturn()
     },
+    choose,
   )
 
   // Save display facts only. A remounted Live reader starts without a cursor or verified hit targets.
@@ -580,10 +639,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [liveReviewError, setLiveReviewError] = createSignal("")
   let liveRequest: AbortController | undefined
 
-  const aligned = createMemo(() => {
+  const matchesDisplay = createMemo(() => {
     const tree = live.tree()
 
-    if (!tree?.cursor || live.unavailable() || live.checking() || tree.width <= 0 || tree.height <= 0) return false
+    if (!tree?.cursor || tree.width <= 0 || tree.height <= 0) return false
     const picture = observed()?.()
 
     if (!picture || Math.sign(picture.imageWidth - picture.imageHeight) !== Math.sign(tree.width - tree.height))
@@ -594,6 +653,36 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       Math.abs(picture.imageWidth * tree.height - picture.imageHeight * tree.width) <= Math.max(tree.width, tree.height)
     )
   })
+
+  const aligned = () => matchesDisplay() && !live.unavailable() && !live.checking()
+
+  function inspectPoint(event: MouseEvent & { currentTarget: HTMLDivElement }) {
+    if (!watching() || returningPair() || swiping() || draining() || drawing() || liveReview()) return
+    const target = event.target
+
+    // Keep the handler on the stable screen. Motion can replace the hit buttons
+    // between down and up, and scrolling can keep the entire hit map suspended.
+    if (
+      !(target instanceof HTMLElement) ||
+      !target.matches(".sim-screen, img, [data-inspect-point]") ||
+      target.closest('[data-pan="true"]')
+    )
+      return
+
+    if (event.detail === 2 && !event.shiftKey) return deselect()
+    const tree = live.tree()
+
+    if (!tree || !matchesDisplay() || (!scrollPending() && !restricted() && aligned())) return
+    const box = event.currentTarget.getBoundingClientRect()
+
+    if (!box.width || !box.height) return
+    setUnverified(true)
+    live.selectAt(
+      ((event.clientX - box.left) * tree.width) / box.width,
+      ((event.clientY - box.top) * tree.height) / box.height,
+      event.shiftKey,
+    )
+  }
 
   const liveScreen = createMemo<SceneCapture | undefined>(() => {
     const tree = live.tree()
@@ -2090,7 +2179,57 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     )
   }
 
+  const emptySelection = new Set<number>()
+
+  const others = createMemo(() => {
+    if (!pins().length) return emptySelection
+    const capture = current()
+    const tree = watching() ? live.tree() : capture?.shot
+
+    return new Set(tree && !historical() && !view3D() && inspect() ? resolvePins(tree, capture).keys() : [])
+  })
+
+  createKeyed(
+    () => ({ device: deviceId(), scene: scene(), mode: mode(), watch: watching() }),
+    () => setPins([]),
+    { equals: (a, b) => a.device === b.device && a.scene === b.scene && a.mode === b.mode && a.watch === b.watch },
+  )
+
+  function deselect() {
+    setPins([])
+    setHover(undefined)
+
+    if (watching()) live.select(undefined)
+    else clearSelection()
+  }
+
+  function chooseRow(index: number, shift: boolean, twice = false) {
+    if (twice && !shift) return deselect()
+
+    const settling = watching() && scrollPending() && !swiping() && !!live.tree()?.cursor
+
+    if (watching() && (live.unavailable() || (!settling && live.checking() && !liveScreen()))) return
+    const capture = current()
+    const tree = watching() ? live.tree() : capture?.shot
+
+    if (!tree) return
+    const next = choose(tree, watching() ? live.selected() : selectedIndex(), index, shift, capture)
+
+    if (next === undefined) return deselect()
+
+    if (settling) {
+      // Sidebar rows identify the displayed record without hit testing moving pixels.
+      // Keep actions disabled and let the ongoing measurements reconcile the row.
+      setUnverified(true)
+      live.select(next)
+
+      if (side() === "hierarchy") closeSide()
+    } else if (watching()) pickLive(next)
+    else pick(next)
+  }
+
   function clearSelection() {
+    setPins([])
     closeLiveReview()
     captureSelection = undefined
     resume.selection = undefined
@@ -2698,11 +2837,17 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     live={historical()?.live ?? watching()}
                     native={historical()?.native ?? passiveTree()?.native ?? !!current()?.native}
                     selected={historical()?.index ?? (watching() ? live.selected() : selectedIndex())}
-                    onSelect={(index) => {
-                      if (!inspect() || scrollPending() || returningPair() || passiveTree()) return
-
-                      if (!watching()) return pick(index)
-                      pickLive(index)
+                    others={others()}
+                    onSelect={(index, shift, twice) => {
+                      if (
+                        !inspect() ||
+                        swiping() ||
+                        (scrollPending() && !watching()) ||
+                        returningPair() ||
+                        passiveTree()
+                      )
+                        return
+                      chooseRow(index, shift, twice)
                     }}
                     onHover={(index) => inspect() && !passiveTree() && setHover(index)}
                     onFocusElement={(index) => inspect() && !passiveTree() && setHover(index)}
@@ -2847,92 +2992,90 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                       })
                     }}
                     onObserved={(read) => setObserved(() => read)}
+                    onInspectPoint={inspectPoint}
                     overlay={
-                      <Show when={!scrollPending() && liveScreen()}>
-                        {(screen) => (
-                          <Show
-                            when={!restricted()}
-                            fallback={
-                              <div
-                                class="absolute inset-0"
-                                onClick={(event) => {
-                                  if (event.detail === 2) {
-                                    live.select(undefined)
-
-                                    return
-                                  }
-
-                                  const box = event.currentTarget.getBoundingClientRect()
-                                  const shot = screen().shot
-
-                                  // Resolve only against a new hierarchy. The tracked outline is display-only.
-                                  live.selectAt(
-                                    ((event.clientX - box.left) * shot.width) / box.width,
-                                    ((event.clientY - box.top) * shot.height) / box.height,
-                                  )
-                                }}
-                              >
-                                <Show when={projection()?.rect}>
-                                  {(rect) => (
-                                    <span
-                                      data-sim-tracked=""
-                                      aria-hidden="true"
-                                      style={{
-                                        position: "absolute",
-                                        "pointer-events": "none",
-                                        left: (rect().x / screen().shot.width) * 100 + "%",
-                                        top: (rect().y / screen().shot.height) * 100 + "%",
-                                        width: (rect().width / screen().shot.width) * 100 + "%",
-                                        height: (rect().height / screen().shot.height) * 100 + "%",
-                                        border: "2px dashed var(--v2-border-border-focus)",
-                                        "box-sizing": "border-box",
-                                      }}
-                                    />
-                                  )}
-                                </Show>
-                              </div>
-                            }
-                          >
-                            <InspectorOverlay
-                              capture={screen()}
-                              pairedImage={screen() === switchPreview()?.capture ? screen().shot.image : undefined}
-                              selected={live.selected()}
-                              hover={hover()}
-                              drawing={drawing()}
-                              onTools={(tools) => setLiveTools(() => tools)}
-                              onDeselect={() => live.select(undefined)}
-                              onSelect={(index) => {
-                                // A new AX read can replace the clicked button while the user reaches for an arrow.
-                                if (document.activeElement?.matches(".sim-hit:not(:focus-visible)"))
-                                  keyboardSurface?.focus({ preventScroll: true })
-                                pickLive(index)
-                              }}
-                              onHover={setHover}
-                              onComment={(index, point) => {
-                                pickLive(index)
-                                const element = screen().shot.elements[index]
-
-                                if (element) void reviewLive(element, point, index)
-                              }}
-                              pending={pendingNotes()}
-                              onMarker={(index, id) => {
-                                pickLive(index)
-                                ctx.links.open({ origin: ctx.id, href: id, session: props.session })
-                              }}
-                              onRegion={(element, trigger) => {
-                                const box = trigger.getBoundingClientRect()
-                                const { width, height } = screen().shot
-                                draw(false)
-                                void reviewLive(element, {
-                                  trigger,
-                                  x: box.left + ((element.x + element.width / 2) / width) * box.width,
-                                  y: box.top + ((element.y + element.height / 2) / height) * box.height,
-                                })
+                      <>
+                        <Show when={live.pendingPoint()}>
+                          {(point) => (
+                            <span
+                              aria-hidden="true"
+                              class="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_2px_#2563eb]"
+                              style={{
+                                left: (point().x * 100) / (live.tree()?.width || 1) + "%",
+                                top: (point().y * 100) / (live.tree()?.height || 1) + "%",
                               }}
                             />
-                          </Show>
-                        )}
-                      </Show>
+                          )}
+                        </Show>
+                        <Show when={!scrollPending() && liveScreen()}>
+                          {(screen) => (
+                            <Show
+                              when={!restricted()}
+                              fallback={
+                                <div class="absolute inset-0" data-inspect-point="">
+                                  <Show when={projection()?.rect}>
+                                    {(rect) => (
+                                      <span
+                                        data-sim-tracked=""
+                                        aria-hidden="true"
+                                        style={{
+                                          position: "absolute",
+                                          "pointer-events": "none",
+                                          left: (rect().x / screen().shot.width) * 100 + "%",
+                                          top: (rect().y / screen().shot.height) * 100 + "%",
+                                          width: (rect().width / screen().shot.width) * 100 + "%",
+                                          height: (rect().height / screen().shot.height) * 100 + "%",
+                                          border: "2px dashed var(--v2-border-border-focus)",
+                                          "box-sizing": "border-box",
+                                        }}
+                                      />
+                                    )}
+                                  </Show>
+                                </div>
+                              }
+                            >
+                              <InspectorOverlay
+                                capture={screen()}
+                                pairedImage={screen() === switchPreview()?.capture ? screen().shot.image : undefined}
+                                selected={live.selected()}
+                                hover={hover()}
+                                drawing={drawing()}
+                                onTools={(tools) => setLiveTools(() => tools)}
+                                others={others()}
+                                onDeselect={deselect}
+                                onSelect={(index, shift) => {
+                                  // A new AX read can replace the clicked button while the user reaches for an arrow.
+                                  if (document.activeElement?.matches(".sim-hit:not(:focus-visible)"))
+                                    keyboardSurface?.focus({ preventScroll: true })
+                                  chooseRow(index, shift)
+                                }}
+                                onHover={setHover}
+                                onComment={(index, point) => {
+                                  pickLive(index)
+                                  const element = screen().shot.elements[index]
+
+                                  if (element) void reviewLive(element, point, index)
+                                }}
+                                pending={pendingNotes()}
+                                onMarker={(index, id) => {
+                                  pickLive(index)
+                                  ctx.links.open({ origin: ctx.id, href: id, session: props.session })
+                                }}
+                                onRegion={(element, trigger) => {
+                                  const box = trigger.getBoundingClientRect()
+                                  const { width, height } = screen().shot
+                                  draw(false)
+                                  void reviewLive(element, {
+                                    trigger,
+                                    x: box.left + ((element.x + element.width / 2) / width) * box.width,
+                                    y: box.top + ((element.y + element.height / 2) / height) * box.height,
+                                  })
+                                }}
+                              />
+                            </Show>
+                          )}
+                        </Show>
+                      </>
                     }
                     onLoading={(read) => setScreenLoading(() => read)}
                     still={
@@ -2977,8 +3120,9 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         hover={hover()}
                         drawing={drawing()}
                         region={selection()?.index === undefined ? selection()?.element : undefined}
-                        onDeselect={clearSelection}
-                        onSelect={pick}
+                        others={others()}
+                        onDeselect={deselect}
+                        onSelect={chooseRow}
                         onComment={startComment}
                         onHover={setHover}
                         pending={pendingNotes()}

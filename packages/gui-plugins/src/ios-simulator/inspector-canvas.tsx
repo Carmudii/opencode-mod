@@ -40,7 +40,8 @@ export type InspectorOverlayProps = {
   region?: Component
   drawing: boolean
   onDeselect: () => void
-  onSelect: (index: number) => void
+  others?: ReadonlySet<number>
+  onSelect: (index: number, shift: boolean) => void
   onComment: (index: number, anchor: CommentAnchor) => void
   pending: readonly IosReview.Draft[]
   onMarker: (index: number, id: string) => void
@@ -179,7 +180,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
   props.onTools?.(tools)
   onCleanup(() => props.onTools?.(undefined))
 
-  function pick(index: number, clicks: number) {
+  function pick(index: number, clicks: number, shift: boolean) {
     const selected = props.selected
 
     if (comparison() && selected !== undefined && selected !== index) {
@@ -190,13 +191,10 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
 
     setComparing(undefined)
 
-    if (selected === index) {
-      // Keyboard activation has a zero click count.
-      if (clicks !== 2 && clicks !== 0) return
-
+    if (!shift && selected === index && (clicks === 2 || clicks === 0)) {
       props.onHover(undefined)
       props.onDeselect()
-    } else props.onSelect(index)
+    } else if (shift || selected !== index || props.others?.size) props.onSelect(index, shift)
   }
 
   const selectedHit = createSelector(() => props.selected)
@@ -290,7 +288,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
               class="sim-hit"
               style={{ ...bounds(target().element), "clip-path": target().clip }}
               aria-label={element().label || element().identifier || element().role || ctx.t("simTreeContainer")}
-              aria-pressed={selectedHit(index)}
+              aria-pressed={selectedHit(index) || !!props.others?.has(index)}
               aria-haspopup="dialog"
               tabindex={tabStop(index) ? 0 : -1}
               data-inspected={hoveredHit(index)}
@@ -320,7 +318,7 @@ export function InspectorOverlay(props: InspectorOverlayProps) {
                     return
                 }
 
-                pick(index, event.detail)
+                pick(index, event.detail, event.shiftKey)
               }}
               onContextMenu={(event) => {
                 event.preventDefault()

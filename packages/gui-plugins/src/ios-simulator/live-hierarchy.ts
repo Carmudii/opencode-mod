@@ -32,6 +32,7 @@ export function liveHierarchy(
   displayed: () => Picture | undefined,
   scrollLane?: () => (() => object | undefined) | undefined,
   onHierarchy?: (tree: Tree) => void,
+  onPoint?: (tree: Tree, current: number | undefined, hit: number, shift: boolean) => number | undefined,
 ) {
   const device = createMemo(source)
   const [confirmation, confirm] = createSignal<{ cursor: string; picture: Picture }>()
@@ -45,7 +46,7 @@ export function liveHierarchy(
   const [probe, setProbe] = createSignal<{
     device: Device
     index?: number
-    point?: { x: number; y: number }
+    point?: { x: number; y: number; shift: boolean }
   }>()
 
   const observation = createMemo(() => {
@@ -55,7 +56,7 @@ export function liveHierarchy(
     return key && { ...key, probe: request?.device === key ? request : undefined }
   })
 
-  let pendingProbe: ReturnType<typeof probe>
+  const [pendingProbe, setPendingProbe] = createSignal<ReturnType<typeof probe>>()
   let previous: ReturnType<typeof observation>
 
   createKeyed(observation, (key) => {
@@ -100,14 +101,14 @@ export function liveHierarchy(
 
     // The selected row remains available to the visual tracker during its one-shot
     // confirmation. The panel has already fenced off the unverified hit map.
-    setChecking(manual || (!!tree() && !confirming))
+    setChecking((previous) => manual || (!!tree() && (!confirming || previous)))
 
     if (key.paused) return
     const controller = new AbortController()
 
-    if (confirming) pendingProbe = key.probe
+    if (confirming) setPendingProbe(key.probe)
     onCleanup(() => {
-      if (pendingProbe === key.probe) pendingProbe = undefined
+      if (pendingProbe() === key.probe) setPendingProbe(undefined)
       confirm(undefined)
     })
     let timer: ReturnType<typeof setTimeout>
@@ -149,7 +150,9 @@ export function liveHierarchy(
 
         let acceptedLane: object | undefined
 
-        if (laneActive && settling) {
+        // A requested point can be inspected from one fresh measurement while
+        // motion continues. It cannot certify that the scroll lane has settled.
+        if (!point && laneActive && settling) {
           const stamp = lane()
 
           if (!stamp || beforeLane !== stamp || next.kind !== "hierarchy") quiet = undefined
@@ -168,7 +171,7 @@ export function liveHierarchy(
           }
         }
 
-        if (settling && next.kind === "hierarchy") {
+        if (!point && settling && next.kind === "hierarchy") {
           const stable = observed && (observed.cursor === next.cursor || sameTargetGeometry(observed, next))
           observed = next
 
@@ -222,7 +225,7 @@ export function liveHierarchy(
                 )
               })
 
-              if (hit) selection = hit.index
+              if (hit) selection = onPoint ? onPoint(next, selection, hit.index, point.shift) : hit.index
             }
 
             batch(() => {
@@ -238,7 +241,7 @@ export function liveHierarchy(
           cursor = next.cursor
           setChecking(false)
 
-          if (next.kind === "hierarchy") {
+          if (next.kind === "hierarchy" && !(point && laneActive)) {
             batch(() => {
               setSettledUpdate(key.scrollUpdate)
 
@@ -255,7 +258,7 @@ export function liveHierarchy(
         setChecking(false)
         failures = Math.min(5, failures + 1)
       } finally {
-        if (pendingProbe === key.probe) pendingProbe = undefined
+        if (pendingProbe() === key.probe) setPendingProbe(undefined)
       }
 
       if (!signal.aborted) timer = setTimeout(() => void read(), failures ? 500 * 2 ** failures : 16)
@@ -292,14 +295,16 @@ export function liveHierarchy(
       })
     },
     selected,
-    selectAt(x: number, y: number) {
+    pendingPoint: () => pendingProbe()?.point,
+    selectAt(x: number, y: number, shift = false) {
       const key = device()
 
       if (!key || key.paused) return
-      const point = pendingProbe?.device === key ? pendingProbe.point : undefined
+      const pending = pendingProbe()
+      const point = pending?.device === key ? pending.point : undefined
 
-      if (point && Math.hypot(point.x - x, point.y - y) < 4) return
-      setProbe({ device: key, point: { x, y } })
+      if (point && point.shift === shift && Math.hypot(point.x - x, point.y - y) < 4) return
+      setProbe({ device: key, point: { x, y, shift } })
     },
     select(index: number | undefined, verify = false) {
       batch(() => {
@@ -309,7 +314,7 @@ export function liveHierarchy(
         if (verify && index !== undefined && key) {
           if (selected() !== index || request?.index !== index || request.device !== key)
             setProbe({ device: key, index })
-        } else if (request && request === pendingProbe && (request.point || request.index !== index))
+        } else if (request && request === pendingProbe() && (request.point || request.index !== index))
           setProbe(undefined)
         select(index)
       })

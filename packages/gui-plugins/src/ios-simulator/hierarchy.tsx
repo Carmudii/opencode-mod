@@ -17,7 +17,8 @@ export default function Hierarchy(props: {
   live?: boolean
   native?: boolean
   selected?: number
-  onSelect(index: number): void
+  others?: ReadonlySet<number>
+  onSelect(index: number, shift: boolean, twice: boolean): void
   onHover?(index: number | undefined): void
   onFocusElement?(index: number | undefined): void
   reviewCount?(index: number): number
@@ -233,14 +234,14 @@ export default function Hierarchy(props: {
     })
   }
 
-  function activate(node: ElementNode) {
+  function activate(node: ElementNode, shift: boolean, twice = false) {
     if (node.index === undefined) return toggle(node)
     const previous = document.activeElement
 
     const hadFocus =
       previous instanceof HTMLElement && previous.dataset.nodeKey === node.key && container?.contains(previous)
 
-    props.onSelect(node.index)
+    props.onSelect(node.index, shift, twice)
 
     if (hadFocus)
       queueMicrotask(() => {
@@ -290,7 +291,7 @@ export default function Hierarchy(props: {
         break
       case "Enter":
       case " ":
-        activate(node)
+        activate(node, event.shiftKey)
         break
       default:
         return
@@ -313,6 +314,7 @@ export default function Hierarchy(props: {
       <div class="sim-tree-scroll" ref={scroll} onScroll={(event) => (top = event.currentTarget.scrollTop)}>
         <div
           role="tree"
+          aria-multiselectable={props.others ? true : undefined}
           aria-label={ctx.t("simTreeTitle")}
           ref={container}
           tabindex={-1}
@@ -380,7 +382,10 @@ export default function Hierarchy(props: {
                   aria-setsize={virtualized() ? siblings().length : undefined}
                   aria-posinset={virtualized() ? siblings().indexOf(node()) + 1 : undefined}
                   aria-expanded={node().children.length ? isOpen() : undefined}
-                  aria-selected={node().index !== undefined && props.selected === node().index}
+                  aria-selected={
+                    node().index !== undefined &&
+                    (props.selected === node().index || !!props.others?.has(node().index!))
+                  }
                   tabIndex={tabKey() === node().key ? 0 : -1}
                   style={{
                     "--sim-tree-depth": Math.min((rows()[index()]?.depth ?? 1) - 1, 6),
@@ -401,7 +406,7 @@ export default function Hierarchy(props: {
                   onBlur={() => props.onFocusElement?.(undefined)}
                   onPointerEnter={() => props.onHover?.(node().index)}
                   onPointerLeave={() => props.onHover?.(undefined)}
-                  onClick={() => activate(node())}
+                  onClick={(event) => activate(node(), event.shiftKey, event.detail === 2)}
                 >
                   <span
                     aria-hidden="true"

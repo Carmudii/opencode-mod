@@ -32,6 +32,7 @@ export default function Controls(
     watching?: boolean
     drawing?: boolean
     overlay?: JSX.Element
+    onInspectPoint?: (event: MouseEvent & { currentTarget: HTMLDivElement }) => void
     tools?: JSX.Element
     onInputQueue?: (drained: Promise<void>) => void
     onScroll?: (drained: Promise<void>) => void
@@ -754,7 +755,7 @@ export default function Controls(
         dragToPan={props.watching ? !props.drawing : undefined}
         tools={props.tools}
       >
-        <div class="sim-screen">
+        <div class="sim-screen" onClick={(event) => props.onInspectPoint?.(event)}>
           <Show when={picture()}>
             {(photo) => (
               <>
