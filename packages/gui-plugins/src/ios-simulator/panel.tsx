@@ -464,6 +464,8 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     return next
   }
 
+  const [previewRect, setPreviewRect] = createSignal<Projection["rect"]>()
+
   const live = liveHierarchy(
     () => {
       const udid = deviceId()
@@ -496,6 +498,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
       finishNativeReturn()
     },
     choose,
+    previewRect,
   )
 
   // Save display facts only. A remounted Live reader starts without a cursor or verified hit targets.
@@ -698,14 +701,12 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     const y = ((event.clientY - box.top) * tree.height) / box.height
     const pending = live.pendingPoint()
 
-    // A second tap cancels the pending intent. A new tap always asks for fresh
-    // geometry, since the previous record may have moved out of this position.
-    if (
-      pending &&
-      (Math.hypot(pending.x - x, pending.y - y) < 4 ||
-        (live.preview() && live.targetAt(x, y) === live.preview()?.index))
-    )
-      return cancelPoint()
+    // A second tap follows the visible outline, not the slot it left behind.
+    const rect = previewRect()
+
+    if (pending && rect && live.preview()) {
+      if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return cancelPoint()
+    } else if (pending && Math.hypot(pending.x - x, pending.y - y) < 4) return cancelPoint()
 
     setUnverified(true)
     live.selectAt(x, y, event.shiftKey)
@@ -748,7 +749,54 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
   const [projection, setProjection] = createSignal<Projection>()
   // Motion invalidates the screen hit map even when the user picks another sidebar row.
   const [unverified, setUnverified] = createSignal(false)
-  const restricted = () => unverified() || !!projection()
+  const restricted = () => !!live.pendingPoint() || unverified() || !!projection()
+
+  const previewElement = createMemo(() => {
+    const index = visibleSelection()
+
+    return index === undefined ? undefined : live.tree()?.elements[index]
+  })
+
+  // Track the clicked pixels while AX is in flight. A patch without a measured
+  // target is visual feedback only and never becomes a selection or crop.
+  createKeyed(live.pendingPoint, (point) => {
+    const tree = live.tree()
+    const image = pixels()?.()
+
+    if (!tree?.cursor || !image || image.currentSrc !== observed()?.()?.image || pendingRemoval()) return
+    const width = Math.min(36, tree.width)
+    const height = Math.min(36, tree.height)
+
+    const rect = live.preview()?.rect ?? {
+      x: Math.max(0, Math.min(point.x - width / 2, tree.width - width)),
+      y: Math.max(0, Math.min(point.y - height / 2, tree.height - height)),
+      width,
+      height,
+    }
+
+    const tracker = createVisualTracker()
+    const seeded = tracker.seed(image, tree, rect)
+    let previous = image.currentSrc
+    setPreviewRect(rect)
+    onCleanup(() => {
+      tracker.reset()
+      setPreviewRect(undefined)
+    })
+
+    // The same image node is reused for successive decoded frames.
+    createKeyed(
+      () => observed()?.(),
+      (picture) => {
+        const next = pixels()?.()
+
+        if (!next || next.currentSrc !== picture.image || previous === picture.image || !previewRect()) return
+        previous = picture.image
+
+        if (seeded) setPreviewRect(tracker.update(next, tree))
+        else if (!tracker.unchanged(next, tree)) setPreviewRect(undefined)
+      },
+    )
+  })
 
   createKeyed(live.confirmation, (proof) => {
     if (proof.cursor === live.tree()?.cursor && proof.picture === observed()?.()) setUnverified(false)
@@ -3053,7 +3101,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     onInspectPoint={inspectPoint}
                     overlay={
                       <>
-                        <Show when={!pendingRemoval() && live.preview()?.rect}>
+                        <Show when={previewRect()}>
                           {(rect) => (
                             <span
                               data-inspect-preview=""
@@ -3066,18 +3114,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                                 width: (rect().width * 100) / (live.tree()?.width || 1) + "%",
                                 height: (rect().height * 100) / (live.tree()?.height || 1) + "%",
                                 border: "2px dashed var(--v2-border-border-focus)",
-                              }}
-                            />
-                          )}
-                        </Show>
-                        <Show when={live.pendingPoint()}>
-                          {(point) => (
-                            <span
-                              aria-hidden="true"
-                              class="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_2px_#2563eb]"
-                              style={{
-                                left: (point().x * 100) / (live.tree()?.width || 1) + "%",
-                                top: (point().y * 100) / (live.tree()?.height || 1) + "%",
                               }}
                             />
                           )}
@@ -3347,10 +3383,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                     </Show>
                   }
                 >
-                  <Show
-                    when={!pendingRemoval() && liveElement()}
-                    fallback={<p class="sim-empty">{ctx.t("watchProperties")}</p>}
-                  >
+                  <Show when={previewElement()} fallback={<p class="sim-empty">{ctx.t("watchProperties")}</p>}>
                     {(element) => (
                       <>
                         <div class="sim-selection">

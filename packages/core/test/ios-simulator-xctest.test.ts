@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { runXCTestCommand } from "../src/ios-simulator-xctest"
 import { acquireDevice } from "../src/ios-simulator-xctest/lease"
 import { exchange } from "../src/ios-simulator-xctest/mailbox"
 import { tmpdir } from "./fixture/tmpdir"
@@ -110,4 +111,94 @@ test("a paired XCTest capture reads only its own screenshot and preserves the qu
   await reply(dir.path, req.id, { run, id: req.id, result })
   expect(await output).toEqual({ result, png })
   expect(await readdir(dir.path)).toEqual(["image-other.png"])
+})
+
+function mailboxRunner(dir: string) {
+  const run = randomUUID()
+  const events: string[] = []
+  const runner: Parameters<typeof runXCTestCommand>[0] = {
+    lifetime: new AbortController(),
+    pause() {},
+    request: (command, _, issue) => exchange(dir, run, command, [], issue()),
+    async rest() {
+      events.push("rest")
+    },
+    async stop() {
+      events.push("stop")
+    },
+  }
+  return { runner, events }
+}
+
+const quick = { op: "hierarchy", detail: "quick" } as const
+
+test("a superseded quick read drains its own reply without returning it or stopping the runner", async () => {
+  await using dir = await tmpdir()
+  const { runner, events } = mailboxRunner(dir.path)
+  const cancel = new AbortController()
+  const reason = Symbol("superseded")
+  const first = runXCTestCommand(runner, quick, cancel.signal)
+  const old = await claim(dir.path)
+  cancel.abort(reason)
+  await reply(dir.path, old.id, { run: old.run, id: old.id, result: "old" })
+  await expect(first).rejects.toBe(reason)
+  expect(events).toEqual(["rest"])
+  expect(await readdir(dir.path)).toEqual([])
+
+  const second = runXCTestCommand(runner, quick, new AbortController().signal)
+  const next = await claim(dir.path)
+  expect(next.id).not.toBe(old.id)
+  await reply(dir.path, next.id, { run: next.run, id: next.id, result: "new" })
+  expect(await second).toEqual({ result: "new" })
+  expect(events).toEqual(["rest", "rest"])
+})
+
+test("a cancelled quick read without a reply still stops the runner", async () => {
+  await using dir = await tmpdir()
+  const { runner, events } = mailboxRunner(dir.path)
+  const cancel = new AbortController()
+  const output = runXCTestCommand(runner, quick, cancel.signal)
+  await claim(dir.path)
+  cancel.abort()
+  await expect(output).rejects.toHaveProperty("name", "AbortError")
+  expect(events).toEqual(["stop"])
+})
+
+test("only an issued quick hierarchy read defers requester cancellation", async () => {
+  await using dir = await tmpdir()
+  const { runner } = mailboxRunner(dir.path)
+  const timeout = new DOMException("Deadline", "TimeoutError")
+  for (const [command, reason] of [
+    [quick, undefined],
+    [quick, timeout],
+    [{ ...quick, screenshot: true }, undefined],
+    [{ op: "hierarchy", detail: "full" }, undefined],
+    [{ op: "action", action: { type: "key", key: "Enter" } }, undefined],
+    [{ op: "orientation", value: "portrait" }, undefined],
+  ] as const) {
+    const cancel = new AbortController()
+    const lifetime = new AbortController()
+    const started = Promise.withResolvers<{ discovery: AbortSignal; exchange: AbortSignal }>()
+    const output = runXCTestCommand(
+      {
+        ...runner,
+        lifetime,
+        async request(_, discovery, issue) {
+          const exchange = issue()
+          started.resolve({ discovery, exchange })
+          await delay(5000, undefined, { signal: exchange })
+          throw new Error("Expected cancellation")
+        },
+      },
+      command,
+      cancel.signal,
+    )
+    const signals = await started.promise
+    cancel.abort(reason)
+    expect(signals.discovery.aborted).toBe(true)
+    expect(signals.exchange.aborted).toBe(command !== quick || reason === timeout)
+    lifetime.abort()
+    expect(signals.exchange.aborted).toBe(true)
+    await expect(output).rejects.toBe(cancel.signal.reason)
+  }
 })

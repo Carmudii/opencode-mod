@@ -441,6 +441,87 @@ test("Live can reselect a recycled carousel slot even if its content changes on 
 })
 
 for (const cancel of [false, true]) {
+  test(`Live ${cancel ? "cancels" : "keeps"} a moving carousel selection before hierarchy confirmation`, async ({
+    page,
+  }) => {
+    const sim = await openStation(page)
+    const row = { ...gateRow(1), path: [1], identifier: "second" }
+    sim.publishHierarchy("a", [gateRow(0), row])
+
+    try {
+      await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+      await sim.watch.click()
+      await expect(sim.photo).toHaveAttribute("src", sim.pictures[0].jpeg)
+      await sim.panel.getByRole("button", { name: "Gate 1", exact: true }).click()
+      const comment = sim.properties.getByRole("button", { name: "Add review comment" })
+      await expect(comment).toBeEnabled()
+      sim.publishPixels("a", 1)
+      await expect(sim.photo).toHaveAttribute("src", sim.pictures[1].jpeg)
+      await expect(sim.panel.locator(".sim-hit")).toHaveCount(0)
+      const box = await sim.photo.boundingBox()
+
+      if (!box) throw new Error("Missing carousel")
+
+      const moved = await sim.photo.evaluate((image: HTMLImageElement) => {
+        const canvas = document.createElement("canvas")
+        canvas.width = 100
+        canvas.height = 200
+        canvas.getContext("2d")!.drawImage(image, 8, 0)
+
+        return canvas.toDataURL("image/jpeg")
+      })
+
+      const fresh = await holdRoute(page, /\/ios-simulator\/live-hierarchy\?[^#]*\bfresh=true\b/)
+
+      try {
+        await page.mouse.click(box.x + box.width * 0.2, box.y + box.height * 0.47)
+        await fresh.arrived
+        const outline = sim.panel.locator("[data-inspect-preview]")
+        await expect(outline).toBeVisible()
+        await expect(sim.properties.getByRole("heading", { name: "Gate 2" })).toBeVisible()
+        await expect(comment).toBeDisabled()
+        sim.pictures[2].jpeg = moved
+        sim.publishPixels("a", 2)
+        await expect(sim.photo).toHaveAttribute("src", moved)
+        await expect
+          .poll(async () => {
+            const rect = await outline.boundingBox()
+
+            return rect && Math.round(((rect.x - box.x) * 100) / box.width)
+          })
+          .toBe(row.x + 8)
+        await expect(comment).toBeDisabled()
+
+        if (cancel) {
+          await page.mouse.click(box.x + box.width * 0.94, box.y + box.height * 0.47)
+          await expect(outline).toHaveCount(0)
+        }
+
+        // A different item now occupies the original tap point.
+        sim.publishHierarchy("a", [
+          gateRow(0),
+          { ...row, x: row.x + 8 },
+          { ...gateRow(2), identifier: "third", path: [2], x: row.x, y: row.y, width: 8 },
+        ])
+      } finally {
+        fresh.release()
+      }
+
+      await expect(sim.panel.locator("[data-inspect-preview]")).toHaveCount(0)
+      await expect(sim.tree.getByRole("treeitem", { name: /^Gate 3/ })).toHaveAttribute("aria-selected", "false")
+      await expect(sim.tree.getByRole("treeitem", { name: /^Gate 2/ })).toHaveAttribute(
+        "aria-selected",
+        String(!cancel),
+      )
+      expect(fresh.requests).toHaveLength(1)
+      expect(sim.input).toEqual([])
+    } finally {
+      sim.stop()
+    }
+  })
+}
+
+for (const cancel of [false, true]) {
   test(`Live ${cancel ? "clears a repeated tap" : "selects a new item"} while the previous selection is tracking motion`, async ({
     page,
   }) => {

@@ -349,7 +349,7 @@ async function start(udid: string, signal: AbortSignal) {
         // Observe contenders before accepting another local operation, even under continuous Watch.
         await handover().catch(finish)
       },
-      async request(command: Command, cancel: AbortSignal) {
+      async request(command: Command, cancel: AbortSignal, issue: () => AbortSignal) {
         const dir = mailbox!
         if (
           command.op === "orientation" ||
@@ -360,7 +360,7 @@ async function start(udid: string, signal: AbortSignal) {
         const cached = installed && installed.until > Date.now()
         if (!cached) installed = { apps: await bundleIDs(udid, cancel), until: Date.now() + 5_000 }
         try {
-          return await exchange(dir, run, command, installed!.apps, cancel)
+          return await exchange(dir, run, command, installed!.apps, issue())
         } catch (error) {
           if (!(error instanceof DriverFailure) || !error.missingForeground) throw error
           installed = undefined
@@ -368,7 +368,7 @@ async function start(udid: string, signal: AbortSignal) {
           // to repeat on fresh discovery. An input gets exactly one attempt.
           if (!cached || command.op !== "hierarchy") throw error
           installed = { apps: await bundleIDs(udid, cancel), until: Date.now() + 5_000 }
-          return exchange(dir, run, command, installed.apps, cancel)
+          return exchange(dir, run, command, installed.apps, issue())
         }
       },
     }
@@ -404,22 +404,54 @@ async function call(target: string, command: Command, signal: AbortSignal) {
       runner = await start(udid, AbortSignal.any([signal, AbortSignal.timeout(240_000)]))
       active.set(udid, runner)
     }
-    runner.pause()
-    const cancel = AbortSignal.any([signal, runner.lifetime.signal, AbortSignal.timeout(120_000)])
-    try {
-      const value = await runner.request(command, cancel)
-      await runner.rest()
-      return value
-    } catch (error) {
-      if (error instanceof DriverFailure && !cancel.aborted) await runner.rest()
-      else await runner.stop()
-      signal.throwIfAborted()
-      throw error
-    }
+    return await runXCTestCommand(runner, command, signal)
   } finally {
     inUse.delete(udid)
     busy.dispatchEvent(new Event("released"))
   }
+}
+
+// The caller holds the device slot until the exchange has drained or the runner has stopped.
+export async function runXCTestCommand(
+  runner: Pick<Awaited<ReturnType<typeof start>>, "pause" | "request" | "rest" | "stop" | "lifetime">,
+  command: Command,
+  signal: AbortSignal,
+) {
+  runner.pause()
+  const hard = AbortSignal.any([runner.lifetime.signal, AbortSignal.timeout(120_000)])
+  const cancel = AbortSignal.any([signal, hard])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const quick = command.op === "hierarchy" && command.detail === "quick" && !command.screenshot
+  const drain = new AbortController()
+  const abort = () => {
+    if (signal.reason?.name === "TimeoutError") drain.abort(signal.reason)
+    else timer = setTimeout(() => drain.abort(signal.reason), 150)
+  }
+  // App discovery and retries use the original cancellation signal. Only the
+  // mailbox read may finish after its observer leaves, never past a hard deadline.
+  const issue = () => {
+    if (!quick) return cancel
+    cancel.throwIfAborted()
+    signal.addEventListener("abort", abort, { once: true })
+    return AbortSignal.any([hard, drain.signal])
+  }
+
+  let value
+  try {
+    value = await runner.request(command, cancel, issue)
+    if (quick) hard.throwIfAborted()
+    await runner.rest()
+  } catch (error) {
+    if (error instanceof DriverFailure && !cancel.aborted) await runner.rest()
+    else await runner.stop()
+    signal.throwIfAborted()
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", abort)
+  }
+  if (quick) signal.throwIfAborted()
+  return value
 }
 
 function view(root: unknown): View {

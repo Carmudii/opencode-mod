@@ -40,6 +40,33 @@ function pointTarget(tree: Observation, point: { x: number; y: number }) {
   if (hit) return { index: hit.index, rect: rects.get(hit.index)! }
 }
 
+// A neighboring cell may occupy the original tap by the time AX returns.
+// Only follow a displacement when the fresh hit still identifies the clicked record.
+function confirmedTarget(
+  last: Observation,
+  next: Tree,
+  point: { x: number; y: number },
+  preview?: { x: number; y: number },
+) {
+  const origin = preview && pointTarget(last, point)
+
+  if (!preview || !origin || (preview.x === origin.rect.x && preview.y === origin.rect.y))
+    return pointTarget(next, point)
+
+  const hit = pointTarget(next, {
+    x: point.x + preview.x - origin.rect.x,
+    y: point.y + preview.y - origin.rect.y,
+  })
+
+  if (!hit) return
+  const before = last.elements[origin.index]
+  const after = next.elements[hit.index]
+
+  if (before.label !== after.label || before.role !== after.role) return
+
+  if (matchingElement(next, elementLocator(last, before)) === hit.index) return hit
+}
+
 export function liveHierarchy(
   source: () => Device | undefined,
   initial: (key: Device) => { capture: LivePreview; index?: number } | undefined,
@@ -47,6 +74,7 @@ export function liveHierarchy(
   scrollLane?: () => (() => object | undefined) | undefined,
   onHierarchy?: (tree: Tree) => void,
   onPoint?: (tree: Tree, current: number | undefined, hit: number, shift: boolean) => number | undefined,
+  previewRect?: () => { x: number; y: number } | undefined,
 ) {
   const device = createMemo(source)
   const [confirmation, confirm] = createSignal<{ cursor: string; picture: Picture }>()
@@ -225,12 +253,13 @@ export function liveHierarchy(
               last.height === next.height &&
               !conflictingApplications(last, next)
             ) {
-              const hit = pointTarget(next, point)
+              const hit = confirmedTarget(last, next, point, previewRect?.())
 
               if (hit) selection = onPoint ? onPoint(next, selection, hit.index, point.shift) : hit.index
             }
 
             batch(() => {
+              if (point && pendingProbe() === key.probe) setPendingProbe(undefined)
               replace(next)
               select(selection)
               onHierarchy?.(next)
@@ -298,26 +327,17 @@ export function liveHierarchy(
     },
     selected,
     pendingPoint: () => pendingProbe()?.point,
-    targetAt(x: number, y: number) {
-      const last = tree()
-
-      if (last?.cursor) return pointTarget(last, { x, y })?.index
-    },
     // Feedback only. Actions, persistence and identity matching use selected() after the fresh read.
     preview: createMemo(() => {
       const point = pendingProbe()?.point
       const last = tree()
 
-      if (point && !point.shift && last?.cursor && !unavailable()) return pointTarget(last, point)
+      if (point && last?.cursor && !unavailable()) return pointTarget(last, point)
     }),
     selectAt(x: number, y: number, shift = false) {
       const key = device()
 
       if (!key || key.paused) return
-      const pending = pendingProbe()
-      const point = pending?.device === key ? pending.point : undefined
-
-      if (point && point.shift === shift && Math.hypot(point.x - x, point.y - y) < 4) return
       setProbe({ device: key, point: { x, y, shift } })
     },
     select(index: number | undefined, verify = false) {
