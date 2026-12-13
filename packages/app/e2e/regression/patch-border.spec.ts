@@ -48,6 +48,11 @@ test("patch file borders retain a full CSS pixel at 390px on high-density displa
     await expect(trigger).toHaveCSS(`border-${side}-width`, "1px")
   }
 
+  const name = trigger.locator('[data-slot="apply-patch-filename"]')
+  await expect(name).toHaveText("patch-border.ts")
+  await expect.poll(() => name.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0)
+  await expect(trigger.locator('[data-slot="apply-patch-file-name-container"]')).toHaveAttribute("title", file)
+
   const box = await trigger.boundingBox()
   await trigger.hover()
   expect(await trigger.boundingBox()).toEqual(box)

@@ -1448,11 +1448,13 @@ function ToolFileAccordion(props: {
           <div data-slot="apply-patch-trigger-content">
             <div data-slot="apply-patch-file-info">
               <FileIcon node={{ path: props.path, type: "file" }} />
-              <div data-slot="apply-patch-file-name-container">
+              <div data-slot="apply-patch-file-name-container" title={props.path}>
                 <Show when={props.path.includes("/")}>
                   <span data-slot="apply-patch-directory">{`\u202A${displayDirectory(props.path)}\u202C`}</span>
                 </Show>
-                <span data-slot="apply-patch-filename">{getFilename(props.path)}</span>
+                <span data-slot="apply-patch-filename">
+                  <bdi dir="ltr">{getFilename(props.path)}</bdi>
+                </span>
               </div>
             </div>
             <div data-slot="apply-patch-trigger-actions">
@@ -2785,11 +2787,13 @@ ToolRegistry.register({
                       <div data-slot="apply-patch-trigger-content">
                         <div data-slot="apply-patch-file-info">
                           <FileIcon node={{ path: file().path, type: "file" }} />
-                          <div data-slot="apply-patch-file-name-container">
+                          <div data-slot="apply-patch-file-name-container" title={file().path}>
                             <Show when={file().path.includes("/")}>
                               <span data-slot="apply-patch-directory">{`\u202A${displayDirectory(file().path)}\u202C`}</span>
                             </Show>
-                            <span data-slot="apply-patch-filename">{getFilename(file().path)}</span>
+                            <span data-slot="apply-patch-filename">
+                              <bdi dir="ltr">{getFilename(file().path)}</bdi>
+                            </span>
                           </div>
                         </div>
                         <div data-slot="apply-patch-trigger-actions">

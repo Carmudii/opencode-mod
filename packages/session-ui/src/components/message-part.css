@@ -1772,7 +1772,9 @@
 
   [data-slot="apply-patch-filename"] {
     color: var(--v2-text-text-base);
-    min-width: 0;
+    flex: none;
+    max-inline-size: 100%;
+    direction: rtl;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
