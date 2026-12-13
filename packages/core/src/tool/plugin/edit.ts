@@ -40,6 +40,7 @@ const crlf = "\r\n"
 interface Match {
   readonly start: number
   readonly end: number
+  readonly replacement?: string
 }
 
 const normalizeForMatch = (value: string) =>
@@ -59,7 +60,55 @@ const findOccurrences = (content: string, search: string) => {
   return result
 }
 
-const findLineOccurrences = (content: string, search: string) => {
+const indent = (line: string) => line.match(/^[ \t]*/)![0]
+
+// Compare complete lines, keeping a one-to-one mapping of indentation levels.
+// A flat block must never match nested code, even if the words are identical.
+const reindent = (expected: string[], actual: string[], replacement: string) => {
+  const levels = new Map<string, string>()
+  for (const [index, line] of expected.entries()) {
+    if (!line.trimEnd()) continue
+    const from = indent(line)
+    const to = indent(actual[index])
+    if (levels.has(from) && levels.get(from) !== to) return
+    levels.set(from, to)
+  }
+  const pairs = [...levels].sort(([a], [b]) => a.length - b.length)
+  if (!pairs.length) return
+  for (let i = 1; i < pairs.length; i++) {
+    const [from, to] = pairs[i]
+    const [outer, base] = pairs[i - 1]
+    if (!from.startsWith(outer) || !to.startsWith(base) || to === base) return
+  }
+
+  // Only extend beyond the deepest observed level by whole indentation steps.
+  const [inner, target] = pairs.at(-1)!
+  const parent = pairs.at(-2)
+  const output: string[] = []
+  for (const line of replacement.split("\n")) {
+    const prefix = indent(line)
+    if (prefix === line) {
+      output.push(line)
+      continue
+    }
+    let mapped = levels.get(prefix)
+    if (mapped === undefined) {
+      if (!prefix.startsWith(inner)) return
+      const extra = prefix.slice(inner.length)
+      if (!parent) mapped = target + extra
+      else {
+        const step = inner.slice(parent[0].length)
+        const count = extra.length / step.length
+        if (!Number.isInteger(count) || step.repeat(count) !== extra) return
+        mapped = target + target.slice(parent[1].length).repeat(count)
+      }
+    }
+    output.push(mapped + line.slice(prefix.length))
+  }
+  return output.join("\n")
+}
+
+const findLineOccurrences = (content: string, search: string, replacement: string, replaceAll: boolean) => {
   const trailingNewline = search.endsWith("\n")
   const expected = search.split("\n")
   if (trailingNewline) expected.pop()
@@ -76,25 +125,28 @@ const findLineOccurrences = (content: string, search: string) => {
         newline,
       }
     })
-  const candidates = lines.flatMap((line, index) => {
-    const actual = lines.slice(index, index + expected.length)
-    if (actual.length !== expected.length) return []
-    if (
-      !actual.every(
-        (item, lineIndex) =>
-          normalizeForMatch(item.text.trimEnd()) === normalizeForMatch(expected[lineIndex].trimEnd()),
-      )
-    )
-      return []
-    const last = actual.at(-1)!
-    if (trailingNewline && !last.newline) return []
-    return [{ start: line.start, end: trailingNewline ? last.end : last.contentEnd }]
-  })
-  return candidates.reduce<Match[]>((result, candidate) => {
-    if (result.some((match) => match.end > candidate.start && match.start < candidate.end)) return result
-    result.push(candidate)
-    return result
-  }, [])
+  const find = (flexible: boolean) => {
+    const key = (line: string) => (flexible ? line.replace(/^[ \t]+/, "") : normalizeForMatch(line.trimEnd()))
+    const keys = expected.map(key)
+    const matches: Match[] = []
+    for (const [index, line] of lines.entries()) {
+      const last = lines[index + expected.length - 1]
+      if (!last || (trailingNewline && !last.newline)) break
+      if ((!flexible || replaceAll) && line.start < (matches.at(-1)?.end ?? 0)) continue
+      if (!keys.every((value, i) => value === key(lines[index + i].text))) continue
+      const match = { start: line.start, end: trailingNewline ? last.end : last.contentEnd }
+      if (!flexible) {
+        matches.push(match)
+        continue
+      }
+      const actual = lines.slice(index, index + expected.length).map((item) => item.text)
+      const text = reindent(expected, actual, replacement)
+      if (text !== undefined) matches.push({ ...match, replacement: text })
+    }
+    return matches
+  }
+  const trailing = find(false)
+  return trailing.length || !search.trim() ? trailing : find(true)
 }
 
 /** The dominant line ending in text, or fallback when there is none. */
@@ -163,7 +215,7 @@ const alignLines = (before: string[], after: string[]) => {
  * Matches against the LF view Read shows the model, then maps offsets back to the source, so CRLF and mixed line
  * endings neither block matches nor leak into untouched regions.
  */
-const matchView = (source: string, oldString: string, newString: string) => {
+const matchView = (source: string, oldString: string, newString: string, replaceAll: boolean) => {
   const view = source.replaceAll(crlf, "\n")
   const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
   const fileEnding = lineEnding(source, "\n")
@@ -172,15 +224,16 @@ const matchView = (source: string, oldString: string, newString: string) => {
   const exact = findOccurrences(view, search)
   // These one-to-one mappings preserve offsets into the LF view.
   const unicode = exact.length > 0 ? [] : findOccurrences(normalizeForMatch(view), normalizeForMatch(search))
-  const trailing = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search)
+  const lines = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search, replacement, replaceAll)
   return {
-    matches: (exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing).map((match) => ({
+    matches: (exact.length > 0 ? exact : unicode.length > 0 ? unicode : lines).map((match) => ({
+      ...match,
       start: match.start + countBefore(removed, match.start),
       end: match.end + countBefore(removed, match.end),
     })),
     replace: (match: Match) => {
       const region = source.slice(match.start, match.end)
-      return withRegionEndings(region, replacement, lineEnding(region, fileEnding))
+      return withRegionEndings(region, match.replacement ?? replacement, lineEnding(region, fileEnding))
     },
   }
 }
@@ -274,13 +327,13 @@ export const Plugin = {
                 codemode: {
                   pinned: true,
                   description:
-                    "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
+                    "Edit a file by replacing `oldString` with `newString` (must differ). Copy indentation without line-number prefixes. Whole-line edits can adapt consistent indentation differences. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
                 },
                 permission: "edit",
               }
             : { codemode: false, permission: "edit" },
           description:
-            "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
+            "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. For whole lines it can also adapt consistent indentation differences while preserving nesting. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
           input: Input,
           output: Output,
           execute: (input, context) => {
@@ -317,7 +370,7 @@ export const Plugin = {
               const endingsOnly = input.oldString.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
               const { matches, replace } = endingsOnly
                 ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
-                : matchView(source, input.oldString, input.newString)
+                : matchView(source, input.oldString, input.newString, input.replaceAll === true)
               const replacements = matches.length
               const replaced = (input.replaceAll === true ? matches : matches.slice(0, 1))
                 .toReversed()
@@ -340,7 +393,7 @@ export const Plugin = {
                 })
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
-                  message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
+                  message: `Could not find oldString in ${input.path}. Copy the current text exactly or use complete lines with consistent indentation.${hint ? `\n\n${hint}` : ""}`,
                 })
               }
               if (replacements > 1 && input.replaceAll !== true) {

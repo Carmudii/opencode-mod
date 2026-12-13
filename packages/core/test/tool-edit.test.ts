@@ -415,7 +415,7 @@ describe("EditTool", () => {
                 error: {
                   type: "tool.execution",
                   message:
-                    "Could not find oldString in matches.txt. It must match exactly, including whitespace and indentation.",
+                    "Could not find oldString in matches.txt. Copy the current text exactly or use complete lines with consistent indentation.",
                 },
               })
               expect(
@@ -442,7 +442,8 @@ describe("EditTool", () => {
       const target = path.join(tmp.path, "miss.ts")
       const miss = (oldString: string, newString: string) =>
         withTool(tmp.path, edit, (registry) => executeTool(registry, call({ path: "miss.ts", oldString, newString })))
-      const missed = "Could not find oldString in miss.ts. It must match exactly, including whitespace and indentation."
+      const missed =
+        "Could not find oldString in miss.ts. Copy the current text exactly or use complete lines with consistent indentation."
       return Effect.promise(() =>
         fs.writeFile(
           target,
@@ -575,6 +576,80 @@ describe("EditTool", () => {
             }),
           ),
         ),
+      )
+    }),
+  )
+
+  it.live("adapts consistent indentation on whole lines and preserves the source layout", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "nested.ts")
+      return withTool(tmp.path, edit, (registry) =>
+        Effect.gen(function* () {
+          const source = "\tif (ok) {\r\n\t\tfirst()\r\n\t}\r\n\tlast()\r\n"
+          yield* Effect.promise(() => fs.writeFile(target, source))
+          const result = yield* executeTool(
+            registry,
+            call({
+              path: "nested.ts",
+              oldString: "if (ok) {\n  first()\n}",
+              newString: "if (ok) {\n  first()\n \n  if (ready) {\n    second()\n  }\n}",
+            }),
+          )
+          expect(result.status).toBe("completed")
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(
+            "\tif (ok) {\r\n\t\tfirst()\r\n \r\n\t\tif (ready) {\r\n\t\t\tsecond()\r\n\t\t}\r\n\t}\r\n\tlast()\r\n",
+          )
+        }),
+      )
+    }),
+  )
+
+  it.live("does not relax internal text, nesting or ambiguous overlapping indentation", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "safe.py")
+      return withTool(tmp.path, edit, (registry) =>
+        Effect.gen(function* () {
+          const source = "if ok:\n  run()\n  run()\n  run()\n  print('a  b')\n  done()  \n"
+          yield* Effect.promise(() => fs.writeFile(target, source))
+          for (const [oldString, newString] of [
+            ["if ok:\nrun()", "flat()"],
+            ["if ok:\n    run()", "if ok:\n  extra()\n    run()"],
+            ["\tprint('a b')", "\tstop()"],
+            ["\tdone()", "\tstop()"],
+            ["\trun()\n\trun()", "\tstop()"],
+          ]) {
+            expect(yield* executeTool(registry, call({ path: "safe.py", oldString, newString }))).toMatchObject({
+              status: "error",
+            })
+          }
+          expect(edit.writes).toEqual([])
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(source)
+        }),
+      )
+    }),
+  )
+
+  it.live("rejects ambiguous indentation and keeps each prefix for replaceAll", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "calls.ts")
+      return withTool(tmp.path, edit, (registry) =>
+        Effect.gen(function* () {
+          const source = "  run()\n\trun()\n"
+          yield* Effect.promise(() => fs.writeFile(target, source))
+          const input = { path: "calls.ts", oldString: "    run()", newString: "    stop()" }
+          expect(yield* executeTool(registry, call(input))).toMatchObject({
+            status: "error",
+            error: { message: expect.stringContaining("Found 2 matches") },
+          })
+          expect(edit.writes).toEqual([])
+          yield* executeTool(registry, call({ ...input, replaceAll: true }))
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("  stop()\n\tstop()\n")
+          yield* executeTool(registry, call({ path: "calls.ts", oldString: "\tstop()", newString: "\tfinish()" }))
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("  stop()\n\tfinish()\n")
+        }),
       )
     }),
   )

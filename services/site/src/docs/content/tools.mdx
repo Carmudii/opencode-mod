@@ -67,14 +67,16 @@ resource.
 ### Edit
 
 `edit` replaces text in an existing file. Supply `path`, `oldString`, and a
-different `newString`; the old text must match exactly once unless `replaceAll`
-is true.
+different `newString`. By default, the old text must match once. Set `replaceAll`
+to true to change every match.
 
 ```text
 In src/config.ts, replace the unique text "timeout: 60" with "timeout: 30".
 ```
 
-Use `edit` for a focused change. OpenCode may format the file after writing it.
+Copy the exact text when possible. If only the indentation differs, `edit` can
+match complete lines with the same nesting and adapt the replacement to the
+file's indentation. OpenCode may format the file after writing it.
 Permission: `edit` with the target path as its resource.
 
 ### Write
