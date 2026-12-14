@@ -94,13 +94,14 @@ test.skipIf(process.platform !== "darwin")("canceling a device contender removes
   }
 })
 
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+)
+
 test("a paired XCTest capture reads only its own screenshot and preserves the quick request", async () => {
   await using dir = await tmpdir()
   const run = randomUUID()
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-    "base64",
-  )
   const result = { attributes: { role: "XCUIElementTypeApplication", bounds: "[0,0][1,1]" } }
   const command = { op: "hierarchy", detail: "quick", screenshot: true } as const
   const output = exchange(dir.path, run, command, [], new AbortController().signal)
@@ -117,6 +118,7 @@ function mailboxRunner(dir: string) {
   const run = randomUUID()
   const events: string[] = []
   const runner: Parameters<typeof runXCTestCommand>[0] = {
+    runtime: "com.apple.CoreSimulator.SimRuntime.iOS-18-6",
     lifetime: new AbortController(),
     pause() {},
     request: (command, _, issue) => exchange(dir, run, command, [], issue()),
@@ -153,6 +155,31 @@ test("a superseded quick read drains its own reply without returning it or stopp
   expect(events).toEqual(["rest", "rest"])
 })
 
+test("a cancelled iOS 27.2 quick capture drains its own image and keeps XCTest ready for a tap", async () => {
+  await using dir = await tmpdir()
+  const { runner, events } = mailboxRunner(dir.path)
+  runner.runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+  const cancel = new AbortController()
+  const output = runXCTestCommand(runner, { ...quick, screenshot: true }, cancel.signal)
+  const req = await claim(dir.path)
+  await writeFile(join(dir.path, "image-" + req.id + ".png"), png)
+  const rejected = output.catch((error) => error)
+  cancel.abort()
+  await reply(dir.path, req.id, { run: req.run, id: req.id, result: "stale" })
+  expect(await rejected).toBe(cancel.signal.reason)
+  expect(events).toEqual(["rest"])
+  expect(await readdir(dir.path)).toEqual([])
+
+  const action = { type: "tap", x: 20, y: 40 } as const
+  const tap = runXCTestCommand(runner, { op: "action", action }, new AbortController().signal)
+  const next = await claim(dir.path)
+  expect(next).toMatchObject({ run: req.run, action })
+  await reply(dir.path, next.id, { run: req.run, id: next.id, result: null })
+  expect(await tap).toEqual({ result: null })
+  expect(events).toEqual(["rest", "rest"])
+  expect(await readdir(dir.path)).toEqual([])
+})
+
 test("a cancelled quick read without a reply still stops the runner", async () => {
   await using dir = await tmpdir()
   const { runner, events } = mailboxRunner(dir.path)
@@ -164,14 +191,40 @@ test("a cancelled quick read without a reply still stops the runner", async () =
   expect(events).toEqual(["stop"])
 })
 
+test("cancelled app discovery leaves a warm XCTest runner available before dispatch", async () => {
+  await using dir = await tmpdir()
+  const { runner, events } = mailboxRunner(dir.path)
+  runner.runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+  const cancel = new AbortController()
+  const result = runXCTestCommand(
+    {
+      ...runner,
+      async request(_, discovery) {
+        cancel.abort()
+        discovery.throwIfAborted()
+        throw new Error("Expected cancellation")
+      },
+    },
+    { ...quick, screenshot: true },
+    cancel.signal,
+  )
+  await expect(result).rejects.toBe(cancel.signal.reason)
+  expect(events).toEqual(["rest"])
+  expect(await readdir(dir.path)).toEqual([])
+})
+
 test("only an issued quick hierarchy read defers requester cancellation", async () => {
   await using dir = await tmpdir()
   const { runner } = mailboxRunner(dir.path)
   const timeout = new DOMException("Deadline", "TimeoutError")
-  for (const [command, reason] of [
+  const fallback = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-1"
+  for (const [command, reason, runtime = runner.runtime] of [
     [quick, undefined],
     [quick, timeout],
     [{ ...quick, screenshot: true }, undefined],
+    [{ ...quick, screenshot: true }, timeout, fallback],
+    [{ op: "action", action: { type: "tap", x: 20, y: 40 } }, undefined, fallback],
+    [{ op: "hierarchy", detail: "full", screenshot: true }, undefined, fallback],
     [{ op: "hierarchy", detail: "full" }, undefined],
     [{ op: "action", action: { type: "key", key: "Enter" } }, undefined],
     [{ op: "orientation", value: "portrait" }, undefined],
@@ -182,6 +235,7 @@ test("only an issued quick hierarchy read defers requester cancellation", async 
     const output = runXCTestCommand(
       {
         ...runner,
+        runtime,
         lifetime,
         async request(_, discovery, issue) {
           const exchange = issue()

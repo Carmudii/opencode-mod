@@ -189,14 +189,13 @@ async function checkBooted(udid: string, signal: AbortSignal) {
   const list: { devices: Record<string, { udid: string; state: string; isAvailable: boolean }[]> } = JSON.parse(
     await tool("/usr/bin/xcrun", ["simctl", "list", "devices", "booted", "--json"], signal),
   )
-  if (
-    !Object.entries(list.devices).some(
-      ([runtime, items]) =>
-        runtime.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-") &&
-        items.some((d) => d.udid.toUpperCase() === udid && d.state === "Booted" && d.isAvailable),
-    )
+  const device = Object.entries(list.devices).find(
+    ([runtime, items]) =>
+      runtime.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-") &&
+      items.some((d) => d.udid.toUpperCase() === udid && d.state === "Booted" && d.isAvailable),
   )
-    throw new Error("Select a booted iOS simulator.")
+  if (!device) throw new Error("Select a booted iOS simulator.")
+  return device[0]
 }
 
 async function bundleIDs(udid: string, signal: AbortSignal) {
@@ -276,7 +275,7 @@ async function start(udid: string, signal: AbortSignal) {
   let startup: AbortSignal | undefined
   try {
     lease.onWait(() => void handover().catch(finish))
-    await checkBooted(udid, signal)
+    const runtime = await checkBooted(udid, signal)
     if (existsSync(lease.runnerMarker)) {
       // Recover a runner left behind by a crashed host under the same per-device lock.
       await terminateRunner(udid, signal)
@@ -337,6 +336,7 @@ async function start(udid: string, signal: AbortSignal) {
     child.child.unref()
     return {
       run,
+      runtime,
       lifetime,
       stop,
       pause() {
@@ -413,7 +413,7 @@ async function call(target: string, command: Command, signal: AbortSignal) {
 
 // The caller holds the device slot until the exchange has drained or the runner has stopped.
 export async function runXCTestCommand(
-  runner: Pick<Awaited<ReturnType<typeof start>>, "pause" | "request" | "rest" | "stop" | "lifetime">,
+  runner: Pick<Awaited<ReturnType<typeof start>>, "pause" | "request" | "rest" | "stop" | "lifetime" | "runtime">,
   command: Command,
   signal: AbortSignal,
 ) {
@@ -421,7 +421,12 @@ export async function runXCTestCommand(
   const hard = AbortSignal.any([runner.lifetime.signal, AbortSignal.timeout(120_000)])
   const cancel = AbortSignal.any([signal, hard])
   let timer: ReturnType<typeof setTimeout> | undefined
-  const quick = command.op === "hierarchy" && command.detail === "quick" && !command.screenshot
+  // On iOS 27.2 the next touch needs this same XCTest runner. Let a superseded
+  // Interact prefetch drain like a quick tree read instead of forcing a cold start.
+  const quick =
+    command.op === "hierarchy" &&
+    command.detail === "quick" &&
+    (!command.screenshot || /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-27-2(?:-|$)/.test(runner.runtime))
   const drain = new AbortController()
   const abort = () => {
     if (signal.reason?.name === "TimeoutError") drain.abort(signal.reason)
@@ -429,9 +434,11 @@ export async function runXCTestCommand(
   }
   // App discovery and retries use the original cancellation signal. Only the
   // mailbox read may finish after its observer leaves, never past a hard deadline.
+  let issued = false
   const issue = () => {
     if (!quick) return cancel
     cancel.throwIfAborted()
+    issued = true
     signal.addEventListener("abort", abort, { once: true })
     return AbortSignal.any([hard, drain.signal])
   }
@@ -442,7 +449,9 @@ export async function runXCTestCommand(
     if (quick) hard.throwIfAborted()
     await runner.rest()
   } catch (error) {
-    if (error instanceof DriverFailure && !cancel.aborted) await runner.rest()
+    // Cancelling app discovery before the first quick read leaves no mailbox reply to drain.
+    const unissued = quick && !issued && signal.aborted && !hard.aborted && signal.reason?.name !== "TimeoutError"
+    if (unissued || (error instanceof DriverFailure && !cancel.aborted)) await runner.rest()
     else await runner.stop()
     signal.throwIfAborted()
     throw error

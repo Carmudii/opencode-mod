@@ -748,6 +748,7 @@ export async function openInteractScreen(
         capturedAt: anchor,
         logicalWidth: 393,
         logicalHeight: 852,
+        ...(options.pointer === false && options.recentNative && { pointerGeometry: geometry }),
         ...(options.pointer !== false && {
           pointer: true,
           pointerGeometry:

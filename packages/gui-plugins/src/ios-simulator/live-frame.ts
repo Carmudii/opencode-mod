@@ -324,8 +324,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
         if (
           streamPicture() !== picture ||
           !key.interactive ||
-          !basis?.pointer ||
-          !basis.pointerGeometry ||
+          !basis?.pointerGeometry ||
           picture.imageWidth >= basis.imageWidth ||
           !compatible(picture, basis)
         ) {
@@ -360,8 +359,7 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
           !sample ||
           !certified ||
           !anchor ||
-          !basis?.pointer ||
-          !basis.pointerGeometry ||
+          !basis?.pointerGeometry ||
           certified.geometry !== basis.pointerGeometry ||
           sample.geometry !== certified.geometry ||
           current.imageWidth !== certified.picture.imageWidth ||
@@ -420,7 +418,9 @@ export function liveFrame(props: FrameProps, hasHandoff: () => boolean) {
           return false
         const before = measured()
 
-        if (!picture.pointer || !picture.pointerGeometry) forgetReference()
+        // A calibrated orientation also supports pixel-verified XCTest gestures
+        // when this runtime cannot deliver native pointer events.
+        if (!picture.pointerGeometry) forgetReference()
 
         const changed =
           before &&

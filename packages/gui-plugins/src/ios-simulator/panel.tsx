@@ -10,7 +10,7 @@ import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { uuid } from "@opencode/util/uuid"
 import { IosReview } from "@opencode/schema/ios-review"
-import { capture, confirmedMetadata, sameTargetGeometry, settledCapture } from "./api"
+import { capture, conflictingCells, confirmedMetadata, sameTargetGeometry, settledCapture } from "./api"
 import { accessibilityVisibleRects } from "./ax-screen-targets"
 import Controls, { type DisplayFrame } from "./controls"
 import Hierarchy from "./hierarchy"
@@ -1371,7 +1371,10 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
         ? await confirmedMetadata(base.shot, metadata, () => capture(api(), base.udid, signal, base.detail), signal)
         : await metadata()
 
-      const result = { base, capture: layers }
+      const result = {
+        base,
+        capture: base.afterScroll && layers && conflictingCells(base.shot, layers.shot) ? undefined : layers,
+      }
 
       if (resume.capture === base) resume.screenHierarchy = result
 
@@ -2014,7 +2017,16 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     })
 
     scrollInput = input
-    input.warm()
+
+    // A keyboard calibration captures a full-size JPEG. Avoid competing with
+    // live viewing until there is a measured surface for arrow navigation.
+    if (window.matchMedia("(pointer: fine)").matches) {
+      createKeyed(
+        () => !!(sdkCapture() ?? (scope.watch ? liveScreen() : current())),
+        () => input.warm(),
+      )
+    }
+
     window.addEventListener("keyup", (event) => input.release(event.key), { capture: true, signal: controller.signal })
     window.addEventListener("blur", input.cancel, { signal: controller.signal })
     window.addEventListener("pagehide", input.cancel, { signal: controller.signal })
@@ -2969,14 +2981,18 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
           ref={keyboardSurface}
           tabindex={-1}
           onKeyDown={(event) => void scrollWithKey(event)}
-          onFocusIn={() => scrollInput?.warm()}
+          onFocusIn={(event) => {
+            if (event.target instanceof Element && event.target.matches(":focus-visible")) scrollInput?.warm()
+          }}
           onFocusOut={(event) => {
             const target = event.relatedTarget
 
             if (!(target instanceof Element && keyboardSurface?.contains(target) && target.matches(scrollTargets)))
               scrollInput?.cancel()
           }}
-          onPointerEnter={() => scrollInput?.warm()}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse" && window.matchMedia("(pointer: fine)").matches) scrollInput?.warm()
+          }}
           onPointerMove={trackPointer}
           onPointerLeave={() => {
             pointer = undefined

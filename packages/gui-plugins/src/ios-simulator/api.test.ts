@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client/promise"
-import { capture, confirmedMetadata, settledCapture } from "./api"
+import { capture, conflictingCells, confirmedMetadata, settledCapture } from "./api"
 
 test("reads an authenticated snapshot for the selected device and surfaces server failures", async () => {
   const element = { label: "Save", identifier: "save", role: "button", x: 2, y: 4, width: 30, height: 20 }
@@ -85,4 +85,13 @@ test("a ticking screen falls back to its latest AX geometry; canceled metadata c
     ),
   ).rejects.toThrow()
   expect(counter).toBe(3)
+})
+
+test("late UIKit metadata cannot replace a recycled carousel item with a different label", () => {
+  const cell = { path: [0, 1], identifier: "item", label: "New", x: 0, y: 10, width: 100, height: 30 }
+  const snapshot = { width: 100, height: 200, elements: [{ ...cell, role: "XCUIElementTypeCell" }] }
+  const layer = { ...cell, role: "UICollectionViewCell" }
+  expect(conflictingCells(snapshot, { ...snapshot, elements: [{ ...layer, label: "Old" }] })).toBe(true)
+  expect(conflictingCells(snapshot, { ...snapshot, elements: [layer] })).toBe(false)
+  expect(conflictingCells(snapshot, { ...snapshot, elements: [{ ...layer, path: [0, 2], label: "Old" }] })).toBe(false)
 })

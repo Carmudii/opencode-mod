@@ -45,6 +45,26 @@ export function sameTargetGeometry(before: Geometry, after: Geometry) {
   )
 }
 
+// A reused cell can have the same identifier and path in a delayed UIKit
+// reply but already contain a different item in the displayed AX snapshot.
+export function conflictingCells(snapshot: Geometry, layers: Geometry) {
+  const cells = new Map<string, string>()
+
+  for (const row of snapshot.elements) {
+    if (row.role.endsWith("Cell") && row.identifier && row.path && row.label)
+      cells.set(JSON.stringify([row.path, row.identifier]), row.label)
+  }
+
+  if (!cells.size) return false
+
+  return layers.elements.some((row) => {
+    if (!row.role.endsWith("Cell") || !row.identifier || !row.path || !row.label) return false
+    const label = cells.get(JSON.stringify([row.path, row.identifier]))
+
+    return label !== undefined && label !== row.label
+  })
+}
+
 type ReadSnapshot = () => ReturnType<typeof capture>
 
 // XCTest measures the AX tree and then the PNG. Wait for stable geometry after a scroll.

@@ -1262,3 +1262,43 @@ test("screen typing follows the pending simulator touch and stays out of chat an
     phone.close()
   }
 })
+
+for (const movedButton of [false, true]) {
+  test(`Interact without native touch checks a recent video reference for a ${movedButton ? "moved" : "stationary"} button`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const still = Promise.withResolvers<void>()
+
+    const phone = await openInteractScreen(page, {
+      recentNative: true,
+      pointer: false,
+      movedButton,
+      confirm: still.promise,
+    })
+
+    try {
+      await page.clock.fastForward(1500)
+      await phone.play()
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      await page.mouse.click(rect.x + (224.5 * rect.width) / 393, rect.y + (530.5 * rect.height) / 852)
+
+      if (movedButton) {
+        await phone.validation
+        still.resolve()
+        await expect(phone.panel.getByRole("alert")).toBeVisible()
+        expect(phone.actions).toEqual([])
+      } else {
+        await expect.poll(() => phone.actions).toEqual([{ type: "tap", x: 224, y: 530 }])
+        expect(phone.calibrations).toBe(1)
+      }
+
+      expect(phone.pointers).toEqual([])
+    } finally {
+      still.resolve()
+      phone.close()
+    }
+  })
+}
