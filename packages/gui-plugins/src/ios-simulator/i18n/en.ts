@@ -158,6 +158,7 @@ export default {
   gestureChanged: "The simulator screen changed. Repeat the gesture on the current frame.",
   gestureUnavailable: "The simulator display is updating. Try the gesture again.",
   inputFailed: "Couldn’t send input to the simulator.",
+  inputBusy: "Simulator input is busy. Some gestures were skipped.",
   title: "iOS Simulator",
   device: "Simulator device",
   refresh: "Refresh",

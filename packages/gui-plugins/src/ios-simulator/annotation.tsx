@@ -1,5 +1,5 @@
 import { Button } from "@opencode/ui/button"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import type Simulator from "./index"
 import {
@@ -35,7 +35,6 @@ function Drawing(props: Props) {
   const [keyboard, showCursor] = createSignal(false)
   const [size, setSize] = createSignal<{ width: number; height: number }>()
   const [failed, setFailed] = createSignal(false)
-  const [saveError, setSaveError] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   let image!: HTMLImageElement
   let pointer: number | undefined
@@ -46,6 +45,11 @@ function Drawing(props: Props) {
 
   const safe =
     props.image.length <= 1048576 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(props.image)
+
+  createKeyed(
+    () => !safe || failed(),
+    () => ctx.toast.show({ title: ctx.t("annotationLoadError"), variant: "error" }),
+  )
 
   const limit = () => marks().length >= 100
 
@@ -64,7 +68,6 @@ function Drawing(props: Props) {
 
   function start(p: Point) {
     if (busy() || limit()) return
-    setSaveError(false)
     setDraft({ tool: tool(), points: [p] })
   }
 
@@ -116,7 +119,6 @@ function Drawing(props: Props) {
   async function save() {
     if (busy() || !size() || draft() || !marks().length) return
     setBusy(true)
-    setSaveError(false)
 
     try {
       const png = await renderPng(image, marks())
@@ -126,7 +128,7 @@ function Drawing(props: Props) {
 
       if (!disposed) props.onClose()
     } catch {
-      if (!disposed) setSaveError(true)
+      if (!disposed) ctx.toast.show({ title: ctx.t("annotationSaveError"), variant: "error" })
     } finally {
       if (!disposed) setBusy(false)
     }
@@ -164,7 +166,7 @@ function Drawing(props: Props) {
       <p id={help} class="text-12-regular text-text-weak">
         {ctx.t("annotationHelp")}
       </p>
-      <Show when={safe && !failed()} fallback={<p role="alert">{ctx.t("annotationLoadError")}</p>}>
+      <Show when={safe && !failed()}>
         <div style={{ position: "relative", width: "fit-content", "max-width": "100%" }}>
           <img
             ref={image}
@@ -256,9 +258,6 @@ function Drawing(props: Props) {
       </span>
       <Show when={limit()}>
         <p role="status">{ctx.t("annotationLimit")}</p>
-      </Show>
-      <Show when={saveError()}>
-        <p role="alert">{ctx.t("annotationSaveError")}</p>
       </Show>
       <div class="flex flex-wrap gap-1">
         <Button

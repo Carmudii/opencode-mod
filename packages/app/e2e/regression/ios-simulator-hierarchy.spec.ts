@@ -1,3 +1,4 @@
+import { dismissSimulatorError, expectSimulatorError } from "../utils/ios-toast"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import {
@@ -1167,9 +1168,7 @@ test("Inspect publishes the complete hierarchy together and retries a failed cap
     await panel.getByRole("button", { name: "Refresh", exact: true }).click()
     const retry = panel.getByRole("button", { name: "Retry full hierarchy", exact: true })
     await expect(retry).toBeEnabled()
-    await expect(
-      panel.getByRole("alert").filter({ hasText: "Detailed inspection temporarily unavailable" }),
-    ).toBeVisible()
+    await expectSimulatorError(panel, "Detailed inspection temporarily unavailable")
     await expect(selected).toHaveAccessibleDescription("fixture.guide")
     await expect(image).toHaveAttribute("src", images.full)
     expect(requests).toEqual(["a/full", "a/full"])
@@ -1952,9 +1951,9 @@ test("mobile 3D inspection falls back to accessibility, reconnects to app layers
   connection.available = false
   await form.getByLabel("App bundle ID").fill(bundleId)
   await capture.click()
-  await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toContainText(
-    "App is disconnected",
-  )
+  const toast = await expectSimulatorError(panel, "App layers unavailable")
+  await expect(toast).toContainText("App is disconnected")
+  await dismissSimulatorError(toast)
   await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
   await panel.getByRole("button", { name: "Hierarchy", exact: true }).click()
   await hierarchy.getByRole("treeitem", { name: /Photos/ }).click()
@@ -1989,7 +1988,7 @@ test("mobile 3D inspection falls back to accessibility, reconnects to app layers
   await native.click()
   await capture.click()
   await expect(summary).toBeVisible()
-  await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toBeVisible()
+  await expectSimulatorError(panel, "App layers unavailable")
   await expect(stage.locator('[data-texture="true"]')).toHaveCount(0)
   await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
   expect(captures).toHaveLength(3)

@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, Show, Switch, Match } from "solid-js"
-import { createLatest, usePlugin, type ServerRef } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, usePlugin, type ServerRef } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import type Simulator from "./index"
 
@@ -90,6 +90,11 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
     async (input, signal) => (await input.api.capabilities({ udid: input.udid }, { signal })).capabilities,
   )
 
+  createKeyed(
+    () => capabilities.error,
+    (cause) => ctx.toast.show({ title: cause instanceof Error ? cause.message : String(cause), variant: "error" }),
+  )
+
   const supported = (action: Action) =>
     !capabilities.loading && !capabilities.error && capabilities.latest?.[action] === true
 
@@ -97,13 +102,11 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
   const current = () => actions.find((item) => item === selected() && supported(item)) ?? actions.find(supported)
   const [busy, setBusy] = createSignal(false)
   const [result, setResult] = createSignal("")
-  const [error, setError] = createSignal("")
 
   async function submit(form: HTMLFormElement) {
     const action = current()
 
     if (busy() || !action || !supported(action)) return
-    setError("")
     setResult("")
     const fields = new FormData(form)
     setBusy(true)
@@ -118,7 +121,8 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
       setResult([output.text, output.path].filter(Boolean).join("\n") || ctx.t("completed"))
       props.refresh()
     } catch (cause) {
-      if (!lifetime.signal.aborted) setError(String(cause))
+      if (!lifetime.signal.aborted)
+        ctx.toast.show({ title: cause instanceof Error ? cause.message : String(cause), variant: "error" })
     } finally {
       if (!lifetime.signal.aborted) setBusy(false)
     }
@@ -128,14 +132,9 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
     <fieldset class="flex flex-col gap-2 min-w-0" disabled={busy()}>
       <legend class="sr-only">{ctx.t("system")}</legend>
       <Show when={capabilities.error}>
-        {(cause) => (
-          <div role="alert">
-            {String(cause())}{" "}
-            <button type="button" onClick={() => reload((v) => v + 1)}>
-              {ctx.t("refresh")}
-            </button>
-          </div>
-        )}
+        <button type="button" onClick={() => reload((v) => v + 1)}>
+          {ctx.t("refresh")}
+        </button>
       </Show>
       <Show when={capabilities.loading}>
         <p role="status">{ctx.t("loading")}</p>
@@ -152,7 +151,6 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
             aria-label={ctx.t("systemAction")}
             onChange={(e) => {
               select(actions.find((item) => item === e.currentTarget.value))
-              setError("")
               setResult("")
             }}
           >
@@ -221,9 +219,6 @@ export default function System(props: { api: Api; udid: string; refresh(): void 
       </Show>
       <Show when={busy()}>
         <p role="status">{ctx.t("running")}</p>
-      </Show>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
       </Show>
       <Show when={result()}>
         <pre role="status" class="max-h-48 overflow-auto whitespace-pre-wrap break-words">

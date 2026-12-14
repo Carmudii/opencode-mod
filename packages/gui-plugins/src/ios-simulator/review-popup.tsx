@@ -19,7 +19,6 @@ export function ReviewPopup(props: {
   pending?: boolean
   blocked?: boolean
   value: string
-  error: string
   saving: boolean
   onInput: (value: string) => void
   onSave: () => void
@@ -117,11 +116,6 @@ export function ReviewPopup(props: {
         <Show when={props.pending}>
           <p role="status" class="px-3 pb-2 text-12-regular">
             {ctx.t("liveReviewChecking")}
-          </p>
-        </Show>
-        <Show when={props.error}>
-          <p role="alert" class="px-3 pb-2">
-            {props.error}
           </p>
         </Show>
       </div>

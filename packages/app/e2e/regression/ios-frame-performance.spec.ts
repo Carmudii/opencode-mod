@@ -1,8 +1,9 @@
+import { changedScreen, dismissSimulatorError, expectSimulatorError } from "../utils/ios-toast"
 import { setTimeout as captureDelay } from "node:timers/promises"
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { sessionHref } from "../utils/app"
-import { mockIosReview, mockReviewPhones, openInteractScreen } from "../utils/ios-review"
+import { holdGestureDecode, mockIosReview, mockReviewPhones, openInteractScreen } from "../utils/ios-review"
 import { holdInteractFrames, scrollingCollection } from "../utils/ios-scrolled-collection"
 import { pinchTrackpad, webkitPinch } from "../utils/ios-viewport"
 import { openSession } from "../utils/workspace"
@@ -414,8 +415,9 @@ test("passive playback requires corresponding calibrated pixels before sending a
   latest = 1
   await expect(image).toHaveAttribute("src", images[1][1])
   await surface.click()
-  await expect(panel.getByRole("alert")).toContainText("changed")
+  const warning = await expectSimulatorError(panel, changedScreen)
   expect(taps).toBe(0)
+  await dismissSimulatorError(warning)
   measured = 1
   await expect(image).toHaveAttribute("src", images[1][1])
   await surface.click()
@@ -428,7 +430,7 @@ test("passive playback requires corresponding calibrated pixels before sending a
   latest = 4
   await expect(image).toHaveAttribute("src", images[4][1])
   await surface.click()
-  await expect(panel.getByRole("alert")).toContainText("changed")
+  await expectSimulatorError(panel, changedScreen)
   expect(taps).toBe(2)
 
   latest = measured
@@ -634,7 +636,7 @@ for (const width of [1440, 390]) {
       release.resolve()
     }
 
-    await expect(page.getByRole("alert").filter({ hasText: "Capture unavailable" })).toBeVisible()
+    await expectSimulatorError(page.getByRole("region", { name: "Simulator workspace" }), "Capture unavailable")
     await expect(toast).toHaveCount(0)
   })
 }
@@ -1054,6 +1056,7 @@ test("a native drag follows screen coordinates when the button moves between fra
     expect(Math.abs(contact[0].y - 530)).toBeLessThanOrEqual(2)
     expect(phone.actions).toEqual([])
     await expect(phone.panel.getByRole("alert")).toHaveCount(0)
+    await expect(page.locator(".toast-v2--error")).toHaveCount(0)
   } finally {
     phone.close()
   }
@@ -1077,6 +1080,7 @@ test("a stationary field with faint placeholder text accepts typing while the ch
     expect(Math.abs(phone.pointers[0].y - 145)).toBeLessThanOrEqual(2)
     await expect(phone.screen).toBeFocused()
     await expect(phone.panel.getByRole("alert")).toHaveCount(0)
+    await expect(page.locator(".toast-v2--error")).toHaveCount(0)
     expect(phone.prompts).toEqual([])
   } finally {
     phone.close()
@@ -1133,7 +1137,7 @@ test("a native tap reaches the displayed coordinates while a new still is held",
   }
 })
 
-test("a rejected native press shows one alert and discards its typing until the next accepted press", async ({
+test("a rejected native press shows one error toast and discards its typing until the next accepted press", async ({
   page,
 }) => {
   const verdict = Promise.withResolvers<void>()
@@ -1153,7 +1157,6 @@ test("a rejected native press shows one alert and discards its typing until the 
   })
 
   const draft = "Unsent boarding notes"
-  const alert = phone.panel.getByRole("alert")
 
   try {
     await phone.play()
@@ -1163,9 +1166,8 @@ test("a rejected native press shows one alert and discards its typing until the 
     await page.keyboard.type("queued")
     await page.keyboard.press("Enter")
     verdict.resolve()
-    await expect(alert).toHaveCount(1)
-    await expect(alert).toContainText(/touch|gesture|frame/i)
-    await expect(alert).not.toContainText(/\[object Object\]|^\w*Error:/)
+    const toast = await expectSimulatorError(phone.panel, "Simulator rejected the touch. Refresh the current frame.")
+    await expect(toast).not.toContainText(/\[object Object\]|^\w*Error:/)
     await page.keyboard.type("discard")
     await page.keyboard.press("Enter")
     await expect(phone.editor).toHaveText(draft)
@@ -1174,7 +1176,7 @@ test("a rejected native press shows one alert and discards its typing until the 
 
     await phone.screen.click()
     await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
-    await expect(alert).toHaveCount(0)
+    await expect(phone.panel.getByRole("alert")).toHaveCount(0)
     await page.keyboard.type("x")
     await page.keyboard.press("Enter")
     await expect
@@ -1288,7 +1290,7 @@ for (const movedButton of [false, true]) {
       if (movedButton) {
         await phone.validation
         still.resolve()
-        await expect(phone.panel.getByRole("alert")).toBeVisible()
+        await expectSimulatorError(phone.panel, changedScreen)
         expect(phone.actions).toEqual([])
       } else {
         await expect.poll(() => phone.actions).toEqual([{ type: "tap", x: 224, y: 530 }])
@@ -1298,6 +1300,132 @@ for (const movedButton of [false, true]) {
       expect(phone.pointers).toEqual([])
     } finally {
       still.resolve()
+      phone.close()
+    }
+  })
+}
+
+test("Interact rechecks a renewed video reference while decoding the original tap", async ({ page }) => {
+  await page.clock.install()
+  const still = Promise.withResolvers<void>()
+
+  const phone = await openInteractScreen(page, {
+    recentNative: true,
+    renewReference: true,
+    pointer: false,
+    confirm: still.promise,
+  })
+
+  try {
+    await page.clock.fastForward(1500)
+    await phone.play()
+    const gate = await holdGestureDecode(page)
+
+    try {
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      await page.mouse.click(rect.x + (224.5 * rect.width) / 393, rect.y + (530.5 * rect.height) / 852)
+      await expect.poll(() => gate.evaluate((state) => state.pending())).toBe(true)
+      phone.advance()
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
+      await expect(phone.image).toHaveJSProperty("naturalWidth", 472)
+    } finally {
+      await gate.evaluate((state) => state.release())
+      await gate.dispose()
+    }
+
+    await expect.poll(() => phone.actions).toEqual([{ type: "tap", x: 224, y: 530 }])
+    expect(phone.calibrations).toBe(1)
+    expect(phone.pointers).toEqual([])
+    await expect(page.locator(".toast-v2--error")).toHaveCount(0)
+  } finally {
+    still.resolve()
+    phone.close()
+  }
+})
+
+for (const expired of [false, true]) {
+  test(`Interact behind a held tap ${expired ? "drops expired overflow" : "delivers a short burst in order"}`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const hold = Promise.withResolvers<void>()
+    const phone = await openInteractScreen(page, {
+      pointer: false,
+      recentNative: true,
+      renewReference: true,
+      onAction: () => hold.promise,
+    })
+
+    try {
+      await phone.play()
+      phone.advance()
+      await expect(phone.image).toHaveAttribute("src", phone.departing)
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      const taps = Array.from({ length: 12 }, (_, i) => ({
+        type: "tap",
+        x: 24 + (i % 4) * 110,
+        y: 90 + Math.floor(i / 4) * 310,
+      }))
+
+      for (const { x, y } of taps) {
+        await page.mouse.click(rect.x + ((x + 0.5) * rect.width) / 393, rect.y + ((y + 0.5) * rect.height) / 852)
+      }
+
+      await expect.poll(() => phone.actions).toEqual(taps.slice(0, 1))
+      if (expired) await page.clock.fastForward(1600)
+      hold.resolve()
+      if (expired) await expectSimulatorError(phone.panel, "Simulator input is busy. Some gestures were skipped.")
+      else await expect(page.locator(".toast-v2--error")).toHaveCount(0)
+      await expect.poll(() => phone.actions).toEqual(expired ? taps.slice(0, 8) : taps)
+    } finally {
+      hold.resolve()
+      phone.close()
+    }
+  })
+}
+
+for (const pointer of [true, false]) {
+  test(`Interact out-and-back drag never becomes a tap with ${pointer ? "delayed pointer" : "swipe only"}`, async ({
+    page,
+  }) => {
+    const hold = Promise.withResolvers<void>()
+    const phone = await openInteractScreen(page, {
+      pointer,
+      onPointer: async (packet) => {
+        if (packet.phase === "down") await hold.promise
+
+        return { status: "accepted" }
+      },
+    })
+
+    try {
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      const x = rect.x + rect.width / 2
+      const y = rect.y + rect.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y + 96)
+      await page.mouse.move(x, y)
+      await page.mouse.up()
+      hold.resolve()
+      if (pointer) {
+        await expect.poll(() => phone.pointers.at(-1)?.phase).toBe("up")
+        expect(phone.pointers.some((p) => p.phase === "move" && p.y > phone.pointers[0].y + 50)).toBe(true)
+        expect(phone.pointers.at(-1)?.y).toBe(phone.pointers[0].y)
+        expect(phone.actions).toEqual([])
+      } else {
+        await page.mouse.click(x, y - 60)
+        await expect.poll(() => phone.actions.some((a) => a.type === "tap" && a.y < 390)).toBe(true)
+        expect(phone.actions).toHaveLength(1)
+      }
+    } finally {
+      hold.resolve()
       phone.close()
     }
   })

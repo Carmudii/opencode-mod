@@ -620,6 +620,7 @@ export async function openInteractScreen(
     lowContrastField?: boolean
     movedButton?: boolean
     recentNative?: boolean
+    renewReference?: boolean
     incompleteCalibration?: "first" | "always"
     pointer?: boolean
     confirm?: Promise<void>
@@ -787,7 +788,7 @@ export async function openInteractScreen(
         pixelWidth: 472,
         pixelHeight: 1022,
         capturedAt: new Date().toISOString(),
-        ...(packet.cursor === "certified" && {
+        ...((packet.cursor === "certified" || (options.renewReference && packet.cursor === "departing")) && {
           reference: { pixelWidth: 1179, pixelHeight: 2556, capturedAt: anchor },
         }),
       },
@@ -856,4 +857,30 @@ export async function openInteractScreen(
       stop.resolve()
     },
   }
+}
+
+// Hold only the first detached JPEG decoded during gesture validation. The
+// visible simulator image must still be able to advance to the next frame.
+export function holdGestureDecode(page: Page) {
+  return page.evaluateHandle(() => {
+    const decode = HTMLImageElement.prototype.decode
+    const gate = Promise.withResolvers<void>()
+    let pending = false
+    HTMLImageElement.prototype.decode = async function () {
+      if (!this.isConnected && !pending) {
+        pending = true
+        await gate.promise
+      }
+
+      return decode.call(this)
+    }
+
+    return {
+      pending: () => pending,
+      release() {
+        HTMLImageElement.prototype.decode = decode
+        gate.resolve()
+      },
+    }
+  })
 }

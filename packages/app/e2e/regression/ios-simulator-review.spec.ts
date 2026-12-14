@@ -1,3 +1,4 @@
+import { dismissSimulatorError, expectSimulatorError } from "../utils/ios-toast"
 import { readFile, writeFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createHash } from "node:crypto"
@@ -252,7 +253,7 @@ test("revalidates mapped declarations and sends measured property, constraint an
   await openComment()
   await note.fill("Increase tap target")
   await save.click()
-  await expect(popup.getByRole("alert")).toContainText("Choose a mapped component")
+  await expectSimulatorError(popup, "Choose a mapped component")
   await popup.getByLabel("Mapped component").selectOption("1")
   await page.keyboard.press("Escape")
   await properties.getByText("Layout guides and preview", { exact: true }).click()
@@ -298,7 +299,11 @@ test("revalidates mapped declarations and sends measured property, constraint an
   await expect(page.locator('[data-line="3"][data-selected-line]').first()).toBeVisible()
   await expect(page.locator('[data-line="4"][data-selected-line]').first()).toBeVisible()
   await page.getByRole("tab", { name: "iOS Simulator" }).click()
-  await page.getByRole("region", { name: "View hierarchy" }).getByRole("treeitem", { name: "Save Button" }).click()
+  const row = page.getByRole("region", { name: "View hierarchy" }).getByRole("treeitem", { name: "Save Button" })
+  await expect(row).toBeVisible()
+
+  if ((await row.getAttribute("aria-selected")) !== "true") await row.click()
+  await expect(row).toHaveAttribute("aria-selected", "true")
   await properties.getByLabel("Mapped component").selectOption("1")
   for (const invalid of [
     original + declaration + "\n",
@@ -311,7 +316,8 @@ test("revalidates mapped declarations and sends measured property, constraint an
     )
     await jump.click()
     await read
-    await expect(properties.getByRole("alert")).toContainText("Source is outdated")
+    const toast = await expectSimulatorError(properties, "Source is outdated")
+    await dismissSimulatorError(toast)
     await expect(page.getByRole("tab", { name: "iOS Simulator" })).toHaveAttribute("aria-selected", "true")
   }
   await writeFile(workspaceFile, "// inserted line\n" + original)
@@ -371,20 +377,19 @@ test("revalidates mapped declarations and sends measured property, constraint an
   await expect(reverse.getByRole("button", { name: /root\/0\/2/ })).toBeVisible()
   await expect(reverse.getByRole("img")).toHaveCount(0)
   await reverse.getByRole("button", { name: /root\/0\/2/ }).click()
-  await expect(reverse.getByRole("alert")).toContainText("identifier and frame")
+  await expectSimulatorError(reverse, "identifier and frame")
   await expect(reverse.getByRole("img")).toHaveCount(0)
   await reverse.getByRole("button", { name: /root\/0\/1/ }).click()
   await expect(reverse.getByRole("img", { name: "Selected runtime component" })).toBeVisible()
   sourceChanged = true
   await reverse.getByRole("button", { name: "Find runtime matches" }).click()
-  await expect(reverse.getByRole("alert")).toContainText("SHA has changed")
+  await expectSimulatorError(reverse, "SHA has changed")
   await expect(reverse.getByRole("img")).toHaveCount(0)
   await page.getByRole("tab", { name: "iOS Simulator" }).click()
   expect(prompts).toEqual([])
   const send = page
-    .locator('[data-component="composer"]')
-    .filter({ has: editor })
     .getByRole("button", { name: "Send", exact: true })
+    .and(page.locator('[data-action="composer-submit"]'))
   const prompt = "**/api/session/ses_visualreview/prompt"
   let unavailable = true
   await page.route(prompt, (route) =>

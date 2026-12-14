@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type ServerRef } from "@opencode/plugin/gui"
 import type { IosProject } from "@opencode/schema/ios-project"
 
 export default function Project(props: {
@@ -9,6 +9,7 @@ export default function Project(props: {
   onDevice?: (udid: string) => void
   onRelaunch?: (app: { udid: string; bundleId: string }) => void | Promise<void>
 }) {
+  const ctx = usePlugin()
   const [catalog, setCatalog] = createSignal<IosProject.Output>()
   const [project, setProject] = createSignal("")
   const [scheme, setScheme] = createSignal("")
@@ -21,7 +22,6 @@ export default function Project(props: {
   const inspect = () => override() ?? (registered() && (registration()?.sdk ?? true))
   const [pending, setPending] = createSignal("")
   const [log, setLog] = createSignal("")
-  const [error, setError] = createSignal("")
   const device = () => catalog()?.devices?.find((d) => d.udid === udid())
   let current: AbortController | undefined
 
@@ -38,7 +38,6 @@ export default function Project(props: {
     setDevice("")
     setPending("")
     setLog("")
-    setError("")
   }
 
   createKeyed(() => props.server.id + "\n" + props.sessionID, reset)
@@ -49,7 +48,6 @@ export default function Project(props: {
     const controller = new AbortController()
     current = controller
     setPending(command.action)
-    setError("")
     setLog("")
 
     const request = (command: IosProject.Command) =>
@@ -103,8 +101,15 @@ export default function Project(props: {
         if (!controller.signal.aborted) setCatalog(updated)
       }
     } catch (cause) {
-      if (current === controller)
-        setError(controller.signal.aborted ? "Canceled" : cause instanceof Error ? cause.message : String(cause))
+      if (current !== controller) return
+
+      if (controller.signal.aborted) {
+        setLog((log) => (log ? log + "\nCanceled" : "Canceled"))
+
+        return
+      }
+
+      ctx.toast.show({ title: cause instanceof Error ? cause.message : String(cause), variant: "error" })
     } finally {
       if (current === controller) {
         current = undefined
@@ -249,11 +254,6 @@ export default function Project(props: {
             )}
           </For>
         </div>
-      </Show>
-      <Show when={error()}>
-        <pre role="alert" class="max-h-48 overflow-auto whitespace-pre-wrap">
-          {error()}
-        </pre>
       </Show>
       <Show when={log()}>
         <pre class="max-h-48 overflow-auto whitespace-pre-wrap">{log()}</pre>

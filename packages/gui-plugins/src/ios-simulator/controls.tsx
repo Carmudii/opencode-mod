@@ -76,13 +76,19 @@ export default function Controls(
   }
 
   const [pending, setPending] = createSignal(0)
-  const [error, setError] = createSignal("")
   const [text, setText] = createSignal("")
   const [sendingText, setSendingText] = createSignal(false)
   let textRevision = 0
   const [surface, setSurface] = createSignal<HTMLDivElement>()
   const [loaded, setLoaded] = createSignal<{ frame: Picture; udid: string; api: Api }>()
   const [simulatorImage, setSimulatorImage] = createSignal<HTMLImageElement>()
+
+  createKeyed(
+    () => (live.active() && live.error()) || undefined,
+    (message) => {
+      ctx.toast.show({ title: message, variant: "error" })
+    },
+  )
 
   const paired = createMemo(() => {
     const sample = props.paired
@@ -167,6 +173,9 @@ export default function Controls(
   // Switching the toolbar to Inspect keeps the existing input queue alive until its final ACK.
   const interactive = createMemo(() => props.interactive !== false)
   const full = () => pending() >= 8
+  // Only completed, pixel-verified taps may absorb a short burst beyond the
+  // normal input window. Native contacts and wheel gestures stay bounded.
+  const touchFull = () => (live.measured()?.pointer ? full() : pending() >= 256)
 
   const picture = () => {
     const frame = pinned() ?? (props.still || (props.handoff && !live.ready()) ? undefined : live.photo())
@@ -254,6 +263,7 @@ export default function Controls(
         id: number | "wheel"
         clientX: number
         clientY: number
+        dragged?: boolean
         field?: AbortController
         stream?: ReturnType<typeof simulatorPointer>
         fallback: ReturnType<typeof Promise.withResolvers<LegacyInput | undefined>>
@@ -380,7 +390,18 @@ export default function Controls(
       ? { type: "swipe", fromX: down.point.x, fromY: down.point.y, toX: end.x, toY: end.y }
       : { type: time - down.time >= 500 ? "longPress" : "tap", ...down.point }
 
-    if (drag && drained) props.onScroll?.(drained.promise)
+    if ((drag || down.dragged) && drained) props.onScroll?.(drained.promise)
+
+    // XCTest can only send a straight swipe. A drag back to its origin
+    // must never activate the button underneath it.
+    if (down.dragged && !drag) {
+      if (!down.stream) down.field?.abort()
+      down.stream?.end(end)
+      down.fallback.resolve(undefined)
+
+      return
+    }
+
     const legacy = { action, size: down, targets: targets.map(normalized), field: down.field }
     down.stream?.end(end)
     down.fallback.resolve(legacy)
@@ -433,7 +454,7 @@ export default function Controls(
     (key) => {
       const controller = new AbortController()
       const signal = controller.signal
-      const queue: { input: Input; delivery: AbortSignal }[] = []
+      const queue: { input: Input; delivery: AbortSignal; burst?: number }[] = []
       let windowInput = new AbortController()
       let recheckPointer = false
 
@@ -445,7 +466,6 @@ export default function Controls(
 
       window.addEventListener("blur", leaveWindow, { signal })
       window.addEventListener("pagehide", leaveWindow, { signal })
-      setError("")
       onCleanup(() => {
         controller.abort()
         queue.length = 0
@@ -547,12 +567,20 @@ export default function Controls(
           }
         }
 
-        const displayed = geometry()
+        // A certified frame can supersede the reference during decoding. Check the
+        // original press against its replacement once before requesting a still.
+        let previous: Picture | undefined
 
-        const proof =
-          displayed && sameGeometry(displayed) && (live.referenceFor(displayed.frame) ?? live.recentReference())
+        for (let attempt = 0; attempt < 2; attempt++) {
+          signal.throwIfAborted()
+          const displayed = geometry()
 
-        if (proof) {
+          if (!displayed || !sameGeometry(displayed)) break
+          const proof = live.referenceFor(displayed.frame) ?? live.recentReference()
+
+          if (!proof || proof === previous) break
+          previous = proof
+
           const valid = await verify(
             proof,
             () => live.referenceFor(proof) === proof || live.recentReference() === proof,
@@ -604,6 +632,15 @@ export default function Controls(
             continue
           }
 
+          const expired = () => entry.burst !== undefined && performance.now() - entry.burst > 1500
+
+          if (entry.burst !== undefined && (!("action" in input) || input.action.type !== "tap" || expired())) {
+            input.field?.abort()
+            ctx.toast.show({ title: ctx.t("inputBusy"), variant: "error" })
+            dequeue()
+            continue
+          }
+
           let attemptedPointer = false
 
           try {
@@ -613,9 +650,9 @@ export default function Controls(
 
               deliverySignal.throwIfAborted()
 
-              if (!valid?.()) {
+              if (expired() || !valid?.()) {
                 input.field?.abort()
-                setError(ctx.t(native ? "gestureUnavailable" : "gestureChanged"))
+                ctx.toast.show({ title: ctx.t(native ? "gestureUnavailable" : "gestureChanged"), variant: "error" })
                 dequeue()
                 continue
               }
@@ -635,6 +672,8 @@ export default function Controls(
               if (!supported) {
                 const fallback = await input.fallback
 
+                if (!fallback) input.field?.abort()
+
                 if (fallback && !deliverySignal.aborted) {
                   entry.input = fallback
                   continue
@@ -650,7 +689,6 @@ export default function Controls(
             deliverySignal.throwIfAborted()
 
             if ("action" in input && input.textRevision === textRevision) setText("")
-            setError("")
             live.retry()
           } catch (cause) {
             if (signal.aborted) return
@@ -676,7 +714,10 @@ export default function Controls(
                 Predicate.isString(cause.data.message) &&
                 cause.data.message
 
-              setError(detail || (cause instanceof Error && cause.message) || ctx.t("inputFailed"))
+              ctx.toast.show({
+                title: detail || (cause instanceof Error && cause.message) || ctx.t("inputFailed"),
+                variant: "error",
+              })
             }
           }
 
@@ -703,9 +744,9 @@ export default function Controls(
 
             return
           }
-        } else if (queue.length >= 8) return
+        } else if ("contact" in input ? touchFull() : full()) return
         const delivery = ("action" in input && input.deliverySignal) || AbortSignal.any([signal, windowInput.signal])
-        queue.push({ input, delivery })
+        queue.push({ input, delivery, burst: "contact" in input && full() ? performance.now() : undefined })
 
         if ("action" in input && input.textRevision !== undefined) setSendingText(true)
         setPending(queue.length)
@@ -820,7 +861,7 @@ export default function Controls(
                         if (surface() === element) setSurface(undefined)
                       })
                     }}
-                    aria-disabled={props.draining || !geometry() || full()}
+                    aria-disabled={props.draining || !geometry() || touchFull()}
                     aria-label={ctx.t("gesture")}
                     onContextMenu={(e) => e.preventDefault()}
                     on:wheel={wheel}
@@ -830,7 +871,8 @@ export default function Controls(
 
                       if (props.draining || !e.isPrimary || e.button !== 0) return
 
-                      if (!submit || !size || start || full()) {
+                      if (!submit || !size || start || touchFull()) {
+                        if (touchFull()) ctx.toast.show({ title: ctx.t("inputBusy"), variant: "error" })
                         e.preventDefault()
                         // Keep typing at the clicked surface. A press that was never
                         // delivered cannot select an iOS field or return focus to chat.
@@ -857,10 +899,12 @@ export default function Controls(
                     onPointerMove={(e) => {
                       const down = start
 
-                      if (!down?.stream || down.id !== e.pointerId) return
+                      if (!down || down.id !== e.pointerId) return
 
                       if (!currentGeometry(down, e.currentTarget)) return cancelPointer()
-                      down.stream.move(point(e, e.currentTarget, down))
+
+                      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 6) down.dragged = true
+                      down.stream?.move(point(e, e.currentTarget, down))
                     }}
                     onLostPointerCapture={(e) => {
                       if (start?.id === e.pointerId) cancelPointer()
@@ -888,14 +932,9 @@ export default function Controls(
         </div>
       </Viewport>
       <Show when={live.error()}>
-        {(message) => (
-          <p role="alert">
-            {message()}{" "}
-            <Button size="small" onClick={live.retry}>
-              {ctx.t("refresh")}
-            </Button>
-          </p>
-        )}
+        <Button size="small" onClick={live.retry}>
+          {ctx.t("refresh")}
+        </Button>
       </Show>
       <Show when={interactive()}>
         <div class="sim-keys" inert={props.draining} style={{ visibility: props.draining ? "hidden" : undefined }}>
@@ -935,11 +974,6 @@ export default function Controls(
               </Button>
             )}
           </For>
-          <Show when={error()}>
-            <p role="alert" class="text-12-regular text-text-weak break-words">
-              {error()}
-            </p>
-          </Show>
         </div>
       </Show>
     </>

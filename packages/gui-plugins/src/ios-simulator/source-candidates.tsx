@@ -26,21 +26,19 @@ function CandidateList(props: Props) {
   const files = ctx.use(FileSource)
   const [result, setResult] = createSignal<ExperimentalIosSimulatorSourceCandidatesOutput>()
   const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal("")
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
 
   async function run(action: (signal: AbortSignal) => Promise<void>) {
     if (busy()) return
     setBusy(true)
-    setError("")
     const signal = AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(30_000)])
 
     try {
       await action(signal)
     } catch (cause) {
       if (!lifetime.signal.aborted && !ctx.signal.aborted)
-        setError(cause instanceof Error ? cause.message : "Source lookup failed.")
+        ctx.toast.show({ title: cause instanceof Error ? cause.message : "Source lookup failed.", variant: "error" })
     } finally {
       if (!lifetime.signal.aborted && !ctx.signal.aborted) setBusy(false)
     }
@@ -100,7 +98,6 @@ function CandidateList(props: Props) {
       <Button size="small" disabled={busy() || !props.identifier.trim()} onClick={search}>
         Find source candidates
       </Button>
-      <Show when={error()}>{(message) => <p role="alert">{message()}</p>}</Show>
       <Show when={result()}>
         {(found) => (
           <>

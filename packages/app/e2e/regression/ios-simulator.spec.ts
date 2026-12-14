@@ -1,3 +1,4 @@
+import { expectSimulatorError } from "../utils/ios-toast"
 import { composerColors, expectSimulatorFieldColors, mockIosReview, openInteractScreen } from "../utils/ios-review"
 import { expect, test } from "@playwright/test"
 import { openSession } from "../utils/workspace"
@@ -199,7 +200,7 @@ test("switching simulators discards an older snapshot and restores the session's
   await action.selectOption("terminate")
   await page.getByLabel("Bundle ID").fill("com.example.demo")
   await run.click()
-  await expect(page.getByRole("alert")).toBeVisible()
+  await expectSimulatorError(page.getByRole("dialog", { name: "Tools" }), "Simulator busy")
   expect(commands).toEqual([
     { udid: "device-b", command: { action: "listApps" } },
     { udid: "device-b", command: { action: "openUrl", url: "https://example.com/" } },
@@ -277,6 +278,7 @@ test("simulator Send clears only acknowledged text and preserves edits and faile
   status = 503
   await send.click()
   await expect.poll(() => requests).toEqual(["first", "second"])
+  await expectSimulatorError(panel, "Simulator busy")
   await expect(send).toBeEnabled()
   await expect(field).toHaveValue("second")
   status = 200

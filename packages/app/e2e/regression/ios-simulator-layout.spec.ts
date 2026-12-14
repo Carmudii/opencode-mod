@@ -1,3 +1,4 @@
+import { expectSimulatorError } from "../utils/ios-toast"
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, REMOTE_SERVER, seed, SERVER, session, sessionHref, tabKey } from "../utils/app"
 import { mockIosReview, mockReviewPhones, mockViewHierarchy, openInteractScreen } from "../utils/ios-review"
@@ -452,8 +453,9 @@ test("Interact paints JPEG independently of a pending or failed inspection", asy
   await expect(shot).toHaveAttribute("src", jpeg)
   reject.resolve()
   await panel.getByRole("button", { name: "Inspect", exact: true }).click()
-  await expect(panel.getByRole("alert")).toBeVisible()
+  const warning = await expectSimulatorError(panel, "AX unavailable")
   await panel.getByRole("button", { name: "Interact", exact: true }).click()
+  await expect(warning).toHaveCount(0)
   await expect(shot).toHaveAttribute("src", jpeg)
   hold = true
   rotated = false
@@ -930,7 +932,7 @@ for (const scenario of ["default device replaced", "manual discovery failed"] as
     await expect(a).toHaveAttribute("aria-selected", "true")
     await panel.getByRole("button", { name: "Refresh", exact: true }).click()
 
-    if (failed) await expect(panel.getByRole("alert")).toContainText("Discovery temporarily unavailable")
+    if (failed) await expectSimulatorError(panel, "Discovery temporarily unavailable")
     else await expect(b).toHaveAttribute("aria-selected", "false")
     expect(discoveries).toBe(2)
 

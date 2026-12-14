@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js"
-import { createLatest, type PanelProps, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, type PanelProps, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { TextInput } from "@opencode/ui/text-input"
 import type Simulator from "./index"
@@ -90,6 +90,13 @@ export default function Reverse(props: PanelProps) {
     },
   )
 
+  for (const request of [hash, devices, results, crop]) {
+    createKeyed(
+      () => request.error,
+      (cause) => ctx.toast.show({ title: cause instanceof Error ? cause.message : String(cause), variant: "error" }),
+    )
+  }
+
   return (
     <section aria-label="Simulator source targets" class="sim-field-scope grid content-start gap-3 p-3">
       <strong>
@@ -142,7 +149,6 @@ export default function Reverse(props: PanelProps) {
       <Show when={changed()}>
         <p role="status">The source file changed. Select its lines again to find current runtime matches.</p>
       </Show>
-      <Show when={devices.error || results.error || crop.error}>{(err) => <p role="alert">{String(err())}</p>}</Show>
       <Show when={current() && !results.loading && !results.error && results.latest}>
         {(data) => (
           <>

@@ -18,7 +18,7 @@ function gestureID() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-")
 }
 
-/** One ordered contact. While a write is pending, retain only the newest displacement and the terminal event. */
+/** One ordered contact. Coalesce motion without losing a reversal during a pending write. */
 export function simulatorPointer(
   udid: string,
   width: number,
@@ -30,6 +30,8 @@ export function simulatorPointer(
   const gesture = gestureID()
   let latest = scrollEnd ?? origin
   let moved = false
+  let peak: Point | undefined
+  const distance = (p: Point) => Math.hypot(p.x - origin.x, p.y - origin.y)
   let end: "up" | "cancel" | undefined
   let wake: (() => void) | undefined
 
@@ -37,6 +39,8 @@ export function simulatorPointer(
     geometry,
     move(point: Point) {
       if (end || (latest.x === point.x && latest.y === point.y)) return
+
+      if (!scrollEnd && (!peak || distance(point) > distance(peak))) peak = point
       latest = point
       moved = true
       wake?.()
@@ -95,8 +99,12 @@ export function simulatorPointer(
           const phase = moved ? "move" : terminal() === "up" ? "up" : undefined
 
           if (phase) {
-            moved = false
-            const sent = send(packet(phase, latest), signal)
+            // A slow down acknowledgement can cover an entire out-and-back
+            // gesture. Deliver its excursion before returning to the origin.
+            const turn = peak && distance(peak) >= 12 && distance(latest) < 12 ? peak : undefined
+            peak = undefined
+            moved = !!turn
+            const sent = send(packet(phase, turn ?? latest), signal)
             refresh()
 
             if ((await sent).status !== "accepted") throw new Error("Simulator touch expired or changed.")

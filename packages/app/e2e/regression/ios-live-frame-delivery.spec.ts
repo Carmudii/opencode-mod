@@ -1,3 +1,4 @@
+import { changedScreen, expectSimulatorError } from "../utils/ios-toast"
 import { writeFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { ServiceUnavailableError } from "../../../protocol/src/errors"
@@ -243,7 +244,7 @@ for (const samePixels of [false, true]) {
       await expect.poll(() => calibrated).toBe(2)
       expect(actions).toBe(0)
       confirm.resolve()
-      await expect(panel.getByRole("alert")).toContainText("changed")
+      await expectSimulatorError(panel, changedScreen)
       expect(actions).toBe(0)
     } finally {
       cal.resolve()
@@ -296,7 +297,7 @@ test("an unavailable native touch checks the legacy target while live frames kee
     await expect(phone.image).toHaveAttribute("src", phone.departing)
     expect(phone.pointers.map((packet) => packet.phase)).toEqual(["down"])
     confirm.resolve()
-    await expect(phone.panel.getByRole("alert")).toContainText("changed")
+    await expectSimulatorError(phone.panel, changedScreen)
     await expect(phone.image).toHaveAttribute("src", phone.departing)
     await page.keyboard.type(" after rejection")
     await page.keyboard.press("Enter")
@@ -485,7 +486,7 @@ test("a native video frame cannot authorize a tap when calibration finds the tar
     await phone.validation
     expect(phone.actions).toEqual([])
     confirm.resolve()
-    await expect(phone.panel.getByRole("alert")).toContainText("changed")
+    await expectSimulatorError(phone.panel, changedScreen)
     expect(phone.actions).toEqual([])
     expect(phone.pointers).toEqual([])
   } finally {

@@ -1,3 +1,4 @@
+import { expectSimulatorError } from "../utils/ios-toast"
 import { expect, test } from "@playwright/test"
 import { holdRoute, sessionHref } from "../utils/app"
 import { registeredInspectorProject } from "../utils/ios-project"
@@ -151,7 +152,7 @@ test("project toolbar boots a shutdown simulator and surfaces the selected schem
   await toolbar.getByRole("button", { name: "Runtime logs · " + bundleId }).click()
   await expect(toolbar.getByText("No runtime Auto Layout evidence in the queried interval.")).toBeVisible()
   await build.click()
-  await expect(toolbar.getByRole("alert")).toHaveText("Demo.swift:3: error: unresolved reference")
+  await expectSimulatorError(toolbar, "Demo.swift:3: error: unresolved reference")
   await expect(toolbar.getByLabel("Project simulator")).toHaveValue(udid)
 })
 

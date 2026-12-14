@@ -637,7 +637,7 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
     if (!watching() || returningPair()) return
     const tree = live.tree()
 
-    if (live.unavailable()) return ctx.t(tree ? "liveTreeStale" : "liveTreeUnavailable")
+    if (live.unavailable()) return tree ? ctx.t("liveTreeStale") : undefined
 
     // A passive return rechecks the cached rows in place. Explicit reads still show their progress.
     const resuming = tree && !tree.cursor && tree.elements === resume.live?.capture.shot.elements
@@ -2616,6 +2616,25 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
 
   const reading = () => list.loading || frame.loading || (view3D() && layers.loading)
   const pending = () => list.error ?? (inspect() && !watching() && !current()?.native ? frame.error : undefined)
+
+  createKeyed(
+    () => {
+      if (!panel.visible() || !visible()) return
+      const cause = pending()
+
+      if (cause) return String(cause)
+
+      if (inspect() && view3D() && layers.error && bundleId())
+        return ctx.t("layerFallback") + " " + String(layers.error)
+
+      if (watching() && !returningPair() && live.unavailable() && !live.tree()) return ctx.t("liveTreeUnavailable")
+    },
+    (title) => {
+      const toast = ctx.toast.show({ title, variant: "error" })
+      onCleanup(() => toast.dismiss())
+    },
+  )
+
   const [screenLoading, setScreenLoading] = createSignal<() => boolean>()
   const displayLoading = () => (deviceId() ? screenLoading()?.() : list.loading)
 
@@ -3029,11 +3048,6 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                 </Button>
               </form>
             </details>
-            <Show when={layers.error && bundleId()}>
-              <p class="sim-inline-status" role="status">
-                {ctx.t("layerFallback")} {String(layers.error)}
-              </p>
-            </Show>
             <Show when={current()?.native}>
               {(data) => (
                 <Show
@@ -3050,24 +3064,19 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
               )}
             </Show>
           </Show>
-          <Show when={pending()}>
-            {(cause) => (
-              <div class="sim-inline-status">
-                <p role="alert">{String(cause())}</p>
-                <Show when={!list.error && frame.error}>
-                  <div class="flex flex-wrap gap-2">
-                    <Button size="small" onClick={loadFullHierarchy}>
-                      {ctx.t("retryFullHierarchy")}
-                    </Button>
-                    <Show when={detail() === "full"}>
-                      <Button size="small" variant="ghost" onClick={() => setDetail("quick")}>
-                        {ctx.t("useAccessibilitySnapshot")}
-                      </Button>
-                    </Show>
-                  </div>
+          <Show when={pending() && !list.error && frame.error}>
+            <div class="sim-inline-status">
+              <div class="flex flex-wrap gap-2">
+                <Button size="small" onClick={loadFullHierarchy}>
+                  {ctx.t("retryFullHierarchy")}
+                </Button>
+                <Show when={detail() === "full"}>
+                  <Button size="small" variant="ghost" onClick={() => setDetail("quick")}>
+                    {ctx.t("useAccessibilitySnapshot")}
+                  </Button>
                 </Show>
               </div>
-            )}
+            </div>
           </Show>
           <Show
             when={device()?.udid}

@@ -1,3 +1,4 @@
+import { expectSimulatorError } from "../utils/ios-toast"
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute } from "../utils/app"
 import { mockIosReview, mockViewHierarchy } from "../utils/ios-review"
@@ -96,7 +97,7 @@ test("an expired native inspection requests full 2D geometry only after app laye
     const request = await fallback.arrived
     expect(new URL(request.url()).searchParams.get("detail")).toBe("full")
     fallback.release()
-    await expect(panel.getByRole("status").filter({ hasText: "App layers unavailable" })).toBeVisible()
+    await expectSimulatorError(panel, "App layers unavailable")
     await expect(panel.getByRole("treeitem", { name: /Photos/ })).toBeVisible()
     expect(fallback.requests).toHaveLength(1)
   } finally {
@@ -111,7 +112,7 @@ test("reopening after a failed native recapture retries before restoring texture
   const { panel, stage, capture, side, add, launcher, images, connection } = await openScene(page)
   connection.available = false
   await capture.click()
-  await expect(panel.getByText(/App layers unavailable/)).toBeVisible()
+  await expectSimulatorError(panel, "App layers unavailable")
   await expect(stage.locator(".sim-vd-reference")).toHaveAttribute("src", images.screen)
   const tab = side.getByRole("tab", { name: "iOS Simulator", exact: true })
   await tab.locator("..").getByRole("button", { name: "Close tab", exact: true }).click()

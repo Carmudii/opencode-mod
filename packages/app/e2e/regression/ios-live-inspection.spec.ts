@@ -1,3 +1,4 @@
+import { dismissSimulatorError, expectSimulatorError } from "../utils/ios-toast"
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { IosReview } from "@opencode/schema/ios-review"
 import { holdRoute, sessionHref } from "../utils/app"
@@ -1587,11 +1588,12 @@ test("live review checks the measured app, device and orientation before saving 
       udid = mismatch === "device" ? "b" : "a"
       await comment.click()
       await text.fill("Keep this draft")
-      await expect(popup.getByRole("alert")).toHaveText("The live target changed. Select it again to comment.")
+      const toast = await expectSimulatorError(popup, "The live target changed. Select it again to comment.")
       await expect(save).toBeDisabled()
       await expect(text).toHaveValue("Keep this draft")
       await text.press("Escape")
       await expect(popup).toHaveCount(0)
+      await dismissSimulatorError(toast)
     }
 
     udid = "a"
@@ -1606,9 +1608,11 @@ test("live review checks the measured app, device and orientation before saving 
     await expect(thumb).toHaveAttribute("src", simulator.pictures[0].liveBadge)
     await expect(text).toHaveValue("Pinned to Station")
     await save.click()
-    const composer = page.locator('[data-component="composer"]').filter({ has: simulator.editor })
     const sent = page.waitForRequest("**/api/session/" + simulator.sessionID + "/prompt")
-    await composer.getByRole("button", { name: "Send", exact: true }).click()
+    await page
+      .getByRole("button", { name: "Send", exact: true })
+      .and(page.locator('[data-action="composer-submit"]'))
+      .click()
     const comments = (await sent).postDataJSON().metadata.comments
     expect(comments).toHaveLength(1)
     const record = IosReview.composerDraft(comments[0])
@@ -1831,9 +1835,8 @@ test("a live tree follows accessibility changes with stationary pixels and clear
     simulator.publishHierarchy("a", undefined)
     await simulator.watch.click()
     await expect(simulator.photo).toHaveAttribute("src", simulator.pictures[0].jpeg)
-    await expect(simulator.tree.getByRole("status")).toHaveText(
-      "Live hierarchy unavailable. Capture the screen to inspect it.",
-    )
+    await expectSimulatorError(simulator.panel, "Live hierarchy unavailable. Capture the screen to inspect it.")
+    await expect(simulator.panel.getByRole("button", { name: "Refresh elements", exact: true })).toBeVisible()
     await expect(simulator.tree.getByRole("treeitem")).toHaveCount(0)
     const observing = page.waitForRequest(cursor)
     simulator.publishHierarchy("a", [gateRow(0), first, second])

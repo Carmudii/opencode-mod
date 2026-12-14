@@ -101,8 +101,6 @@ function reviewNote(origin: string, item: IosReview.Draft, image?: string): Comp
 function SourceRange(props: PanelProps & { source: MappedSource }) {
   const ctx = usePlugin<typeof Simulator>()
   const files = ctx.use(FileSource)
-  const [error, fail] = createSignal("")
-
   const [checking, setChecking] = createSignal(false)
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
@@ -117,13 +115,12 @@ function SourceRange(props: PanelProps & { source: MappedSource }) {
     const path = file.resolve(source.file)
 
     if (!path || file.absolute(path) || path.split(/[\\/]/).includes("..")) {
-      fail(ctx.t("outside"))
+      ctx.toast.show({ title: ctx.t("outside"), variant: "error" })
 
       return
     }
 
     setChecking(true)
-    fail("")
 
     try {
       const bytes = await props.session.server.client.file.read(
@@ -161,21 +158,16 @@ function SourceRange(props: PanelProps & { source: MappedSource }) {
           (last?.path === path && selection.start === last.start && selection.end === last.end))
       )
         file.selection.set(path, null)
-      fail(cause instanceof Error ? cause.message : String(cause))
+      ctx.toast.show({ title: cause instanceof Error ? cause.message : String(cause), variant: "error" })
     } finally {
       if (!lifetime.signal.aborted) setChecking(false)
     }
   }
 
   return (
-    <>
-      <Button size="small" disabled={checking() || files().status !== "active"} onClick={() => void jump()}>
-        {props.source.file}:{props.source.startLine}–{props.source.endLine} ({props.source.confidence})
-      </Button>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
-    </>
+    <Button size="small" disabled={checking() || files().status !== "active"} onClick={() => void jump()}>
+      {props.source.file}:{props.source.startLine}–{props.source.endLine} ({props.source.confidence})
+    </Button>
   )
 }
 
@@ -262,7 +254,7 @@ export function ReviewTarget(
   const [tolerance, setTolerance] = createSignal("")
   const [sourceOverride, setIncludeSource] = createSignal<boolean>()
   const [note, write] = createSignal("")
-  const [error, fail] = createSignal("")
+  const fail = (title: string) => ctx.toast.show({ title, variant: "error" })
   const [saving, save] = createSignal(false)
 
   const [peerID, selectPeer] = createSignal("")
@@ -294,6 +286,12 @@ export function ReviewTarget(
 
       return { data: result, mode: "capture" in input && input.capture === "fresh" ? "fresh" : "saved" }
     },
+  )
+
+  createKeyed(() => props.commentError || undefined, fail)
+  createKeyed(
+    () => query()?.bundleId === bundle().trim() && result.error,
+    (cause) => fail(cause instanceof Error ? cause.message : String(cause)),
   )
 
   const mapping = () => {
@@ -462,7 +460,6 @@ export function ReviewTarget(
     setCapturedPreview(undefined)
     setAnchor(undefined)
     write("")
-    fail("")
     props.onCommentClose?.()
 
     if (trigger?.isConnected) trigger.focus({ preventScroll: true })
@@ -482,7 +479,11 @@ export function ReviewTarget(
 
     setCropping(true)
     void crop
-      .catch(() => undefined)
+      .catch((cause) => {
+        if (anchor() === point) fail(cause instanceof Error ? cause.message : String(cause))
+
+        return undefined
+      })
       .then((image) => {
         if (anchor() !== point) return
         setCapturedPreview(image)
@@ -496,7 +497,6 @@ export function ReviewTarget(
     const button = trigger ?? (active instanceof HTMLElement && section.contains(active) ? active : section)
     const rect = button.getBoundingClientRect()
     changeTarget(key)
-    fail("")
     openAt({ x: rect.left, y: rect.bottom, trigger: button })
   }
 
@@ -504,7 +504,6 @@ export function ReviewTarget(
     () => props.commentAt,
     (point) => {
       changeTarget("element")
-      fail("")
       openAt(point)
       onCleanup(() => {
         if (anchor() === point) setAnchor(undefined)
@@ -599,7 +598,6 @@ export function ReviewTarget(
     const opening = anchor()
     const session = props.session
     save(true)
-    fail("")
 
     try {
       const spatial = opened
@@ -754,7 +752,7 @@ export function ReviewTarget(
 
       if (anchor() === opening) closeComment()
     } catch (cause) {
-      if (anchor() === opening) fail(String(cause))
+      if (anchor() === opening) fail(cause instanceof Error ? cause.message : String(cause))
     } finally {
       save(false)
     }
@@ -848,9 +846,6 @@ export function ReviewTarget(
             </div>
           </details>
         </Show>
-        <Show when={result.error && query()?.bundleId === bundle().trim()}>
-          <p role="alert">{String(result.error)}</p>
-        </Show>
         <Show when={mapping()}>
           {(data) => (
             <>
@@ -900,9 +895,6 @@ export function ReviewTarget(
             </>
           )}
         </Show>
-      </Show>
-      <Show when={!anchor() && error()}>
-        <p role="alert">{error()}</p>
       </Show>
       <InspectorDetails
         element={props.element}
@@ -985,7 +977,6 @@ export function ReviewTarget(
             pending={props.commentPending}
             blocked={cropping() || !!props.commentPending || !!props.commentError}
             value={note()}
-            error={props.commentError || error()}
             saving={saving()}
             onInput={write}
             onSave={() => add(false)}
