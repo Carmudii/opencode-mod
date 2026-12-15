@@ -617,6 +617,7 @@ export async function mockViewHierarchy(page: Page, sessionID: string, options: 
 export async function openInteractScreen(
   page: Page,
   options: {
+    thinIcon?: boolean
     lowContrastField?: boolean
     movedButton?: boolean
     recentNative?: boolean
@@ -642,14 +643,18 @@ export async function openInteractScreen(
 
   // The two encoders sample the same 393×852 pt screen. The timetable animates behind a
   // stationary ticket button. A title in the top left and a badge below it distinguish rotation.
-  const sceneOptions = { moved: options.movedButton ?? false, field: options.lowContrastField ?? false }
+  const sceneOptions = {
+    thinIcon: options.thinIcon,
+    moved: options.movedButton ?? false,
+    field: options.lowContrastField ?? false,
+  }
 
-  const [still, boarding, departing, certified] = await page.evaluate(({ moved, field }) => {
+  const [still, boarding, departing, certified] = await page.evaluate(({ moved, field, thinIcon }) => {
     return ["calibrated", "boarding", "departing", "certified"].map((scene) => {
       const video = scene !== "calibrated"
       const canvas = document.createElement("canvas")
-      canvas.width = video ? 472 : 1179
-      canvas.height = video ? 1022 : 2556
+      canvas.width = video && !thinIcon ? 472 : 1179
+      canvas.height = video && !thinIcon ? 1022 : 2556
       const ctx = canvas.getContext("2d")!
       ctx.scale(canvas.width / 393, canvas.height / 852)
       ctx.fillStyle = video ? (scene === "boarding" ? "#743054" : "#285f9a") : "#ccefdf"
@@ -706,6 +711,29 @@ export async function openInteractScreen(
       ctx.fillRect(x - 13, 518, 8, 22)
       ctx.fillStyle = "#0e5051"
       ctx.fillRect(x + 4, 534, 11, 7)
+
+      if (thinIcon) {
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 0, 393, 852)
+        ctx.fillStyle = "#121625"
+        ctx.resetTransform()
+        // Even a two-point change must invalidate a touch on this glyph.
+        const center = (moved && !video ? 222 : 224) * 3
+        ctx.fillRect(center - 28, 1575, 56, 4)
+        ctx.fillRect(center - 28, 1605, 56, 4)
+        ctx.fillRect(center - 1, 1572, 4, 36)
+
+        if (video) {
+          const scaled = document.createElement("canvas")
+          scaled.width = 472
+          scaled.height = 1022
+          const output = scaled.getContext("2d")!
+          output.imageSmoothingQuality = "high"
+          output.drawImage(canvas, 0, 0, scaled.width, scaled.height)
+
+          return scaled.toDataURL("image/jpeg", 0.78)
+        }
+      }
 
       return canvas.toDataURL("image/jpeg", video ? 0.8 : 0.91)
     })

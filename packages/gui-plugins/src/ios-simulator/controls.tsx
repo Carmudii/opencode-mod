@@ -514,15 +514,17 @@ export default function Controls(
           return current
         }
 
-        const matches = (a: Picture, b: Picture) =>
-          a === b ||
-          corresponding(
-            a.imageWidth <= b.imageWidth ? a : b,
-            a.imageWidth <= b.imageWidth ? b : a,
-            targets,
-            decode,
-            !!target.pointerGeometry,
-          )
+        async function matches(a: Picture, b: Picture) {
+          if (a === b) return true
+          const [video, still] = a.imageWidth <= b.imageWidth ? [a, b] : [b, a]
+          const oriented = !!target.pointerGeometry
+
+          if (await corresponding(video, still, targets, decode, oriented)) return true
+          signal.throwIfAborted()
+
+          // Retry only the pixel comparison on the video grid, never the gesture.
+          return video.imageWidth < still.imageWidth && corresponding(video, still, targets, decode, oriented, true)
+        }
 
         async function verify(proof: Picture, certified: () => boolean) {
           const checked = new Set([proof])

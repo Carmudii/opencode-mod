@@ -10,6 +10,7 @@ export async function corresponding(
   targets: Point[],
   decode: (frame: Picture) => Promise<HTMLImageElement>,
   sameOrientation: boolean,
+  matchVideoScale = false,
 ) {
   if (!matchesCalibratedSize(before, after)) return false
 
@@ -25,11 +26,28 @@ export async function corresponding(
 
   const samples = await Promise.all(
     [before, after].map(async (frame) => {
-      const image = await decode(frame)
-      const w = image.naturalWidth
-      const h = image.naturalHeight
+      const decoded = await decode(frame)
 
-      if (w !== frame.imageWidth || h !== frame.imageHeight) return
+      if (decoded.naturalWidth !== frame.imageWidth || decoded.naturalHeight !== frame.imageHeight) return
+
+      // The video encoder scales the entire screen before encoding. Cropping
+      // the full-size still first shifts thin strokes onto a different pixel grid.
+      const w = matchVideoScale ? before.imageWidth : frame.imageWidth
+      const h = matchVideoScale ? before.imageHeight : frame.imageHeight
+      let image: HTMLImageElement | HTMLCanvasElement = decoded
+
+      if (frame.imageWidth !== w || frame.imageHeight !== h) {
+        const scaled = document.createElement("canvas")
+        scaled.width = w
+        scaled.height = h
+        const ctx = scaled.getContext("2d")
+
+        if (!ctx) return
+        ctx.imageSmoothingQuality = "high"
+        ctx.drawImage(decoded, 0, 0, w, h)
+        image = scaled
+      }
+
       const canvas = document.createElement("canvas")
       canvas.width = side
       canvas.height = side + localHeight * targets.length

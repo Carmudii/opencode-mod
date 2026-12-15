@@ -1430,3 +1430,29 @@ for (const pointer of [true, false]) {
     }
   })
 }
+
+for (const movedButton of [false, true]) {
+  test(`Interact compares thin lines in scaled video against a ${movedButton ? "moved" : "stationary"} full-size icon`, async ({
+    page,
+  }) => {
+    const phone = await openInteractScreen(page, { pointer: false, thinIcon: true, movedButton })
+
+    try {
+      await phone.play()
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      await page.mouse.click(rect.x + (224.5 * rect.width) / 393, rect.y + (530.5 * rect.height) / 852)
+
+      if (movedButton) {
+        await expectSimulatorError(phone.panel, changedScreen)
+        expect(phone.actions).toEqual([])
+      } else {
+        await expect.poll(() => phone.actions).toEqual([{ type: "tap", x: 224, y: 530 }])
+        await expect(page.locator(".toast-v2--error")).toHaveCount(0)
+      }
+    } finally {
+      phone.close()
+    }
+  })
+}
