@@ -157,7 +157,7 @@ for (const scenario of ["live", "reconnect", "404", "HTML"] as const) {
 }
 
 for (const samePixels of [false, true]) {
-  test(`Inspect uses visual-only frames and Interact waits for a fresh calibration (${samePixels ? "same" : "different"} JPEG)`, async ({
+  test(`Inspect uses visual-only frames and Interact verifies a long press after motion (${samePixels ? "same" : "different"} JPEG)`, async ({
     page,
   }) => {
     await openSession(page, { name: "Visual", seed: { panes: { ses_visual: { review: true } } } })
@@ -240,7 +240,7 @@ for (const samePixels of [false, true]) {
       await expect.poll(() => modes.at(-1)).toBe(null)
       motion.resolve()
       await expect(display).toHaveAttribute("src", pixels[2])
-      await surface.click()
+      await surface.click({ delay: 550 })
       await expect.poll(() => calibrated).toBe(2)
       expect(actions).toBe(0)
       confirm.resolve()
@@ -255,7 +255,51 @@ for (const samePixels of [false, true]) {
   })
 }
 
-test("an unavailable native touch checks the legacy target while live frames keep arriving", async ({ page }, info) => {
+for (const native of [true, false]) {
+  test(`a moved button receives the pressed coordinate without waiting for another calibration (${native ? "unavailable native down" : "native video"})`, async ({
+    page,
+  }) => {
+    if (native) await page.clock.install()
+    else await installNativeVideo(page)
+    const confirm = Promise.withResolvers<void>()
+
+    const phone = await openInteractScreen(page, {
+      pointer: native,
+      recentNative: native,
+      movedButton: true,
+      confirm: confirm.promise,
+      onPointer: async () => ({ status: "unavailable" }),
+    })
+
+    try {
+      if (native) {
+        await page.clock.fastForward(1500)
+        await phone.play()
+      } else {
+        const source = await page.evaluateHandle(() => window.__nativeVideo)
+        await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
+        await source.evaluate((s, image) => s.send(image), phone.departing)
+        await expect(phone.image).toHaveAttribute("src", phone.departing)
+      }
+
+      const rect = await phone.screen.boundingBox()
+
+      if (!rect) throw new Error("Missing simulator control surface")
+      const before = phone.calibrations
+      await page.mouse.click(rect.x + (224.5 * rect.width) / 393, rect.y + (530.5 * rect.height) / 852)
+      await expect.poll(() => phone.actions).toEqual([{ type: "tap", x: 224, y: 530 }])
+      expect(phone.calibrations).toBe(before)
+      expect(phone.pointers.map(({ phase }) => phase)).toEqual(native ? ["down"] : [])
+    } finally {
+      confirm.resolve()
+      phone.close()
+    }
+  })
+}
+
+test("an unavailable native long press checks the legacy target while live frames keep arriving", async ({
+  page,
+}, info) => {
   await page.clock.install()
   const confirm = Promise.withResolvers<void>()
 
@@ -289,7 +333,7 @@ test("an unavailable native touch checks the legacy target while live frames kee
       return widths
     })
 
-    await page.mouse.click(phone.target.x, phone.target.y)
+    await page.mouse.click(phone.target.x, phone.target.y, { delay: 550 })
     await phone.validation
     await page.keyboard.type("cancelled")
     await page.keyboard.press("Enter")
@@ -473,7 +517,9 @@ test("a native stream that falls silent after a heartbeat resumes through the cu
   }
 })
 
-test("a native video frame cannot authorize a tap when calibration finds the target has moved", async ({ page }) => {
+test("a native video frame cannot authorize a long press when calibration finds the target has moved", async ({
+  page,
+}) => {
   await installNativeVideo(page)
   const confirm = Promise.withResolvers<void>()
   const phone = await openInteractScreen(page, { pointer: false, movedButton: true, confirm: confirm.promise })
@@ -482,7 +528,7 @@ test("a native video frame cannot authorize a tap when calibration finds the tar
     await expect.poll(() => source.evaluate((s) => s.ready)).toBe(true)
     await source.evaluate((s, image) => s.send(image), phone.departing)
     await expect(phone.image).toHaveAttribute("src", phone.departing)
-    await page.mouse.click(phone.target.x, phone.target.y)
+    await page.mouse.click(phone.target.x, phone.target.y, { delay: 550 })
     await phone.validation
     expect(phone.actions).toEqual([])
     confirm.resolve()

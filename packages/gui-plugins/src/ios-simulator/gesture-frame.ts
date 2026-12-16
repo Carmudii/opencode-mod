@@ -155,7 +155,23 @@ export async function corresponding(
     if (sameOrientation && (!closePixels || needsLandmarks || changedCells > side)) {
       const matchingCenter = touch === "match" || (touch === "matchingFill" && closePixels)
 
-      if (whole !== "match" || !matchingCenter) return false
+      if (!matchingCenter) return false
+
+      if (whole === "match") continue
+
+      // The empty end of a text field can fill the entire 8% crop. Require
+      // nearly identical colors there and a stable edge in the surrounding
+      // one-sixth screen patch, using the already sampled screen grid.
+      if (whole !== "matchingFill" || touch !== "matchingFill" || !closePixels) return false
+      const local = patchStatistics(a, b, side, offset, localWidth, localHeight, 2)
+
+      if (!local || local.meanDifference > 2 || local.peakDifference > 4) return false
+      const span = side / 6
+      const start = (value: number) => Math.max(0, Math.min(side - span, Math.round(value * side) - span / 2))
+      const origin = start(targets[n].y) * side + start(targets[n].x)
+      const nearby = patchStatistics(a, b, side, origin, span, span, 2)
+
+      if (!nearby || nearby.minVariance < 12 ** 2 || !nearby.aligned || nearby.peakDifference > 8) return false
     }
   }
 

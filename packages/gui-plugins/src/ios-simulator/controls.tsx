@@ -173,9 +173,6 @@ export default function Controls(
   // Switching the toolbar to Inspect keeps the existing input queue alive until its final ACK.
   const interactive = createMemo(() => props.interactive !== false)
   const full = () => pending() >= 8
-  // Only completed, pixel-verified taps may absorb a short burst beyond the
-  // normal input window. Native contacts and wheel gestures stay bounded.
-  const touchFull = () => (live.measured()?.pointer ? full() : pending() >= 256)
 
   const picture = () => {
     const frame = pinned() ?? (props.still || (props.handoff && !live.ready()) ? undefined : live.photo())
@@ -282,7 +279,9 @@ export default function Controls(
 
   type Action = Parameters<Api["action"]>[0]["action"]
 
-  type Evidence = { size?: NonNullable<ReturnType<typeof geometry>>; targets?: Point[]; field?: AbortController }
+  type ContactSize = { width: number; height: number; pointerGeometry?: string; frame?: Picture }
+
+  type Evidence = { size?: ContactSize; targets?: Point[]; field?: AbortController }
 
   type LegacyInput = Evidence & {
     action: Action
@@ -363,8 +362,7 @@ export default function Controls(
     // Reserve the finger's place before a key can be typed into the tapped field.
     if (stream)
       submit?.({
-        size,
-        targets: [{ x: origin.x / size.width, y: origin.y / size.height }],
+        size: { width: size.width, height: size.height, pointerGeometry: size.pointerGeometry },
         field,
         stream,
         fallback: fallback.promise,
@@ -402,7 +400,17 @@ export default function Controls(
       return
     }
 
-    const legacy = { action, size: down, targets: targets.map(normalized), field: down.field }
+    // A tap is a screen coordinate. Keep only its geometry while queued, so
+    // an animation cannot invalidate the press or retain a JPEG per tap.
+    const { width, height, pointerGeometry } = down
+
+    const legacy = {
+      action,
+      size: { width, height, pointerGeometry, frame: action.type === "tap" ? undefined : down.frame },
+      targets: targets.map(normalized),
+      field: down.field,
+    }
+
     down.stream?.end(end)
     down.fallback.resolve(legacy)
   }
@@ -454,7 +462,7 @@ export default function Controls(
     (key) => {
       const controller = new AbortController()
       const signal = controller.signal
-      const queue: { input: Input; delivery: AbortSignal; burst?: number }[] = []
+      const queue: { input: Input; delivery: AbortSignal; overflow: boolean }[] = []
       let windowInput = new AbortController()
       let recheckPointer = false
 
@@ -514,6 +522,17 @@ export default function Controls(
           return current
         }
 
+        if (!target.frame) {
+          return () => {
+            const basis = live.measured()
+            const photo = live.photo()
+
+            return live.ready() && !!basis && sameGeometry(basis) && !!photo && matchesCalibratedSize(photo, basis)
+          }
+        }
+
+        const pressed = target.frame
+
         async function matches(a: Picture, b: Picture) {
           if (a === b) return true
           const [video, still] = a.imageWidth <= b.imageWidth ? [a, b] : [b, a]
@@ -526,7 +545,7 @@ export default function Controls(
           return video.imageWidth < still.imageWidth && corresponding(video, still, targets, decode, oriented, true)
         }
 
-        async function verify(proof: Picture, certified: () => boolean) {
+        async function verify(proof: Picture, certified: (checked: ReadonlySet<Picture>) => boolean) {
           const checked = new Set([proof])
 
           const check = async (frame: Picture) => {
@@ -548,20 +567,23 @@ export default function Controls(
               checked.has(display.frame) &&
               !!latest &&
               checked.has(latest) &&
-              certified()
+              certified(checked)
             )
           }
 
-          if (!(await check(target.frame))) return
+          if (!(await check(pressed))) return
 
           // A new live frame can arrive while either the calibration request or
           // image decoding is pending. Check both the decoded and newest frames.
-          for (let attempt = 0; attempt < 3; attempt++) {
+          const deadline = performance.now() + 100
+
+          for (let attempt = 0; attempt < 8; attempt++) {
+            if (attempt >= 3 && performance.now() >= deadline) return
             signal.throwIfAborted()
             const display = geometry()
             const latest = live.photo()
 
-            if (!display || !sameGeometry(display) || !latest || !certified()) return
+            if (!display || !sameGeometry(display) || !latest) return
 
             if (!(await check(display.frame)) || !(await check(latest))) return
 
@@ -583,10 +605,13 @@ export default function Controls(
           if (!proof || proof === previous) break
           previous = proof
 
-          const valid = await verify(
-            proof,
-            () => live.referenceFor(proof) === proof || live.recentReference() === proof,
-          )
+          const valid = await verify(proof, (checked) => {
+            // A stream can renew its reference while decoding. Only follow it
+            // if we also compared that exact picture to the original proof.
+            const current = live.referenceFor(live.photo()) ?? live.recentReference()
+
+            return !!current && checked.has(current)
+          })
 
           if (valid) return valid
         }
@@ -634,9 +659,7 @@ export default function Controls(
             continue
           }
 
-          const expired = () => entry.burst !== undefined && performance.now() - entry.burst > 1500
-
-          if (entry.burst !== undefined && (!("action" in input) || input.action.type !== "tap" || expired())) {
+          if (entry.overflow && "action" in input && input.action.type !== "tap") {
             input.field?.abort()
             ctx.toast.show({ title: ctx.t("inputBusy"), variant: "error" })
             dequeue()
@@ -652,7 +675,7 @@ export default function Controls(
 
               deliverySignal.throwIfAborted()
 
-              if (expired() || !valid?.()) {
+              if (!valid?.()) {
                 input.field?.abort()
                 ctx.toast.show({ title: ctx.t(native ? "gestureUnavailable" : "gestureChanged"), variant: "error" })
                 dequeue()
@@ -746,9 +769,9 @@ export default function Controls(
 
             return
           }
-        } else if ("contact" in input ? touchFull() : full()) return
+        } else if ("action" in input && full()) return
         const delivery = ("action" in input && input.deliverySignal) || AbortSignal.any([signal, windowInput.signal])
-        queue.push({ input, delivery, burst: "contact" in input && full() ? performance.now() : undefined })
+        queue.push({ input, delivery, overflow: "contact" in input && full() })
 
         if ("action" in input && input.textRevision !== undefined) setSendingText(true)
         setPending(queue.length)
@@ -863,7 +886,7 @@ export default function Controls(
                         if (surface() === element) setSurface(undefined)
                       })
                     }}
-                    aria-disabled={props.draining || !geometry() || touchFull()}
+                    aria-disabled={props.draining || !geometry()}
                     aria-label={ctx.t("gesture")}
                     onContextMenu={(e) => e.preventDefault()}
                     on:wheel={wheel}
@@ -873,8 +896,7 @@ export default function Controls(
 
                       if (props.draining || !e.isPrimary || e.button !== 0) return
 
-                      if (!submit || !size || start || touchFull()) {
-                        if (touchFull()) ctx.toast.show({ title: ctx.t("inputBusy"), variant: "error" })
+                      if (!submit || !size || start) {
                         e.preventDefault()
                         // Keep typing at the clicked surface. A press that was never
                         // delivered cannot select an iOS field or return focus to chat.

@@ -622,6 +622,7 @@ export async function openInteractScreen(
     movedButton?: boolean
     recentNative?: boolean
     renewReference?: boolean
+    returnFrame?: Promise<void>
     incompleteCalibration?: "first" | "always"
     pointer?: boolean
     confirm?: Promise<void>
@@ -647,9 +648,10 @@ export async function openInteractScreen(
     thinIcon: options.thinIcon,
     moved: options.movedButton ?? false,
     field: options.lowContrastField ?? false,
+    cycle: !!options.returnFrame,
   }
 
-  const [still, boarding, departing, certified] = await page.evaluate(({ moved, field, thinIcon }) => {
+  const [still, boarding, departing, certified] = await page.evaluate(({ moved, field, thinIcon, cycle }) => {
     return ["calibrated", "boarding", "departing", "certified"].map((scene) => {
       const video = scene !== "calibrated"
       const canvas = document.createElement("canvas")
@@ -676,6 +678,8 @@ export async function openInteractScreen(
       ctx.fillText("Boarding pass", 31, 99)
       ctx.fillStyle = "#304658"
       ctx.fillRect(0, 640, 393, 212)
+
+      if (cycle && scene === "departing") ctx.fillRect(0, 300, 393, 50)
       ctx.fillStyle = "#3da086"
       ctx.fillRect(277, 748, 64, 38)
       ctx.fillStyle = "white"
@@ -686,11 +690,11 @@ export async function openInteractScreen(
         ctx.fillRect(0, 106, 393, 534)
         ctx.fillStyle = "#f0f0f1"
         ctx.beginPath()
-        ctx.roundRect(18, 120, 357, 48, 8)
+        ctx.roundRect(18, moved && !video ? 173 : 120, 357, 48, 8)
         ctx.fill()
         ctx.fillStyle = "#c1c1c3"
         ctx.font = "17px sans-serif"
-        ctx.fillText("Search departures", 43, 151)
+        ctx.fillText("Search departures", 43, moved && !video ? 204 : 151)
         ctx.fillStyle = "#365a66"
         ctx.fillRect(18, 238, 357, 190)
         ctx.fillStyle = "#7ed8b8"
@@ -793,7 +797,7 @@ export async function openInteractScreen(
     const params = new URL(r.request().url()).searchParams
     const cursor = params.get("after")
 
-    if (!params.has("responsive") || cursor === "departing") {
+    if (!params.has("responsive") || cursor === "returned" || (cursor === "departing" && !options.returnFrame)) {
       await stop.promise
 
       return r.abort()
@@ -805,6 +809,8 @@ export async function openInteractScreen(
       packet = { cursor: "certified", image: certified, ready: certify.promise }
     } else if (cursor === "boarding") {
       packet = { cursor: "departing", image: departing, ready: advance.promise }
+    } else if (cursor === "departing" && options.returnFrame) {
+      packet = { cursor: "returned", image: boarding, ready: options.returnFrame }
     }
 
     await packet.ready
@@ -816,7 +822,9 @@ export async function openInteractScreen(
         pixelWidth: 472,
         pixelHeight: 1022,
         capturedAt: new Date().toISOString(),
-        ...((packet.cursor === "certified" || (options.renewReference && packet.cursor === "departing")) && {
+        ...((packet.cursor === "certified" ||
+          packet.cursor === "returned" ||
+          (options.renewReference && packet.cursor === "departing")) && {
           reference: { pixelWidth: 1179, pixelHeight: 2556, capturedAt: anchor },
         }),
       },
@@ -857,6 +865,7 @@ export async function openInteractScreen(
     screen,
     image,
     departing,
+    boarding,
     target,
     geometry,
     pointers,
@@ -887,12 +896,12 @@ export async function openInteractScreen(
   }
 }
 
-// Hold only the first detached JPEG decoded during gesture validation. The
+// Hold a detached JPEG decoded during gesture validation. The
 // visible simulator image must still be able to advance to the next frame.
 export function holdGestureDecode(page: Page) {
   return page.evaluateHandle(() => {
     const decode = HTMLImageElement.prototype.decode
-    const gate = Promise.withResolvers<void>()
+    let gate = Promise.withResolvers<void>()
     let pending = false
     HTMLImageElement.prototype.decode = async function () {
       if (!this.isConnected && !pending) {
@@ -905,6 +914,11 @@ export function holdGestureDecode(page: Page) {
 
     return {
       pending: () => pending,
+      next() {
+        pending = false
+        gate.resolve()
+        gate = Promise.withResolvers<void>()
+      },
       release() {
         HTMLImageElement.prototype.decode = decode
         gate.resolve()

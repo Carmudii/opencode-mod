@@ -1,6 +1,7 @@
 import type { Component } from "./review-evidence"
 
 type Identity = Pick<Component, "label" | "identifier" | "role">
+
 export type HierarchyElement = Identity &
   Pick<Component, "path" | "ancestors"> &
   Partial<Pick<Component, "width" | "height">>
@@ -33,6 +34,7 @@ export function hierarchy(elements: ReadonlyArray<HierarchyElement>, native = fa
 
   for (const [index, element] of elements.entries()) {
     let parent: ElementNode | undefined
+
     if (native) {
       const key = element.path ? "root/" + element.path.join("/") : "item/" + index
       nodes.set(key, {
@@ -58,6 +60,7 @@ export function hierarchy(elements: ReadonlyArray<HierarchyElement>, native = fa
     const node = insert(key, element, parent)
     Object.assign(node, { index, label: element.label, identifier: element.identifier, role: element.role })
   }
+
   if (native) {
     for (const node of nodes.values()) {
       node.parent = nodes.get(node.key.slice(0, node.key.lastIndexOf("/")))
@@ -168,6 +171,22 @@ export function focusedHierarchy(raw: ReturnType<typeof hierarchy>, keep?: numbe
   walk(raw.roots)
 
   return { nodes, roots }
+}
+
+// AX paths shift when a sibling appears. Only a unique, named identity
+// can carry a branch preference across paths. Never use this for actions.
+export function branchKeys(tree: ReturnType<typeof hierarchy>) {
+  const counts = new Map<string, number>()
+
+  for (const node of tree.nodes.values()) {
+    if (node.identifier) counts.set(node.identifier, (counts.get(node.identifier) ?? 0) + 1)
+  }
+
+  return (node: ElementNode) => {
+    const path = counts.get(node.identifier) === 1 ? undefined : node.key
+
+    return JSON.stringify([path, node.identifier, node.label, node.role, node.kind])
+  }
 }
 
 export function visibleNodes(

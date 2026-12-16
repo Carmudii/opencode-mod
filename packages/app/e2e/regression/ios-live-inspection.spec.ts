@@ -2181,3 +2181,67 @@ test("returning to a chat restores its Live preview and selection while rechecki
     sim.stop()
   }
 })
+
+test("Live keeps collapsed branches through insertions and a selected row through a transient empty measurement", async ({
+  page,
+}) => {
+  const sim = await openStation(page)
+
+  const app = {
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 200,
+    identifier: "station",
+    label: "Station",
+    role: "Application",
+    path: [],
+  }
+
+  const branch = { ...gateRow(1), identifier: "station.platform", label: "Platforms", role: "Group", path: [1] }
+  const child = { ...gateRow(2), path: [1, 0] }
+  const exit = { ...gateRow(0), identifier: "station.exit", path: [2] }
+  const group = sim.tree.getByRole("treeitem", { name: /^Platforms/ })
+  const selected = sim.tree.getByRole("treeitem", { selected: true })
+  const click = sim.properties.getByRole("button", { name: "Click selected element" })
+  const comment = sim.properties.getByRole("button", { name: "Add review comment" })
+
+  try {
+    await page.getByRole("button", { name: /^iOS Simulator/ }).click()
+    sim.publishHierarchy("a", [app, branch, child, exit])
+    await sim.watch.click()
+    await group.locator(".sim-node-toggle").click()
+    await expect(group).toHaveAttribute("aria-expanded", "false")
+    await sim.tree.getByRole("treeitem", { name: /^Gate 1/ }).click()
+    await expect(comment).toBeEnabled()
+    const shifted = [app, gateRow(3), { ...branch, path: [2] }, { ...child, path: [2, 0] }, { ...exit, path: [3] }]
+    sim.publishHierarchy("a", shifted)
+    await expect(group).toHaveAttribute("data-node-key", "root/2")
+    await expect(group).toHaveAttribute("aria-expanded", "false")
+    await expect(selected).toContainText("Gate 1")
+
+    const waiting = page.waitForRequest(/live-hierarchy\?.*after=a-tree-3\b/)
+    sim.publishHierarchy("a", [app])
+    await waiting
+    await expect(selected).toContainText("Gate 1")
+    await expect(comment).toBeDisabled()
+    await expect(click).toBeDisabled()
+    await expect(sim.panel.locator(".sim-hit")).toHaveCount(0)
+    sim.publishHierarchy("a", shifted)
+    await expect(comment).toBeEnabled()
+    await expect(selected).toContainText("Gate 1")
+    await expect(group).toHaveAttribute("aria-expanded", "false")
+
+    // If AX confirms the empty screen, the old targets really are gone.
+    const pending = page.waitForRequest(/live-hierarchy\?.*after=a-tree-5\b/)
+    sim.publishHierarchy("a", [app])
+    await pending
+    await expect(comment).toBeDisabled()
+    sim.heartbeat("a")
+    await expect(selected).toHaveCount(0)
+    await expect(group).toHaveCount(0)
+    await expect(sim.tree.getByRole("treeitem", { name: /^Station/ })).toBeVisible()
+  } finally {
+    sim.stop()
+  }
+})

@@ -158,6 +158,7 @@ export function liveHierarchy(
     const lane = key.afterScroll && scrollLane?.()
     let quiet: { stamp: object; since: number; tree: Tree } | undefined
     let observed: Tree | undefined
+    let empty: Tree | undefined
     let settlingReads = 0
     let failures = 0
     let fresh = manual || confirming
@@ -184,11 +185,42 @@ export function liveHierarchy(
         const query = fresh ? { udid: key.udid, fresh: true } : { udid: key.udid, after: cursor }
         fresh = false
         const before = displayed()
-        const next = await key.api.liveHierarchy(query, { signal })
+        let next = await key.api.liveHierarchy(query, { signal })
 
         if (signal.aborted) return
 
         if (next.udid !== key.udid || !next.cursor) throw new Error("Invalid live hierarchy identity")
+
+        // Quick AX can briefly contain only the app during a transition.
+        // Keep the previous tree passive for one cursor read. An idle reply
+        // confirms the empty screen, so commit it instead of keeping stale rows.
+        const lastTree = tree()
+
+        if (empty && next.kind === "idle" && next.cursor === empty.cursor) next = empty
+        else if (
+          !empty &&
+          !settling &&
+          !point &&
+          cursor &&
+          lastTree?.cursor === cursor &&
+          next.kind === "hierarchy" &&
+          next.elements.length <= 1 &&
+          (!next.elements.length ||
+            (next.elements[0].path?.length === 0 && next.elements[0].role.endsWith("Application"))) &&
+          lastTree.elements.length > next.elements.length &&
+          lastTree.width === next.width &&
+          lastTree.height === next.height &&
+          !conflictingApplications(lastTree, next)
+        ) {
+          empty = next
+          cursor = next.cursor
+          setChecking(true)
+          timer = setTimeout(() => void read(), 16)
+
+          return
+        }
+
+        empty = undefined
 
         let acceptedLane: object | undefined
 

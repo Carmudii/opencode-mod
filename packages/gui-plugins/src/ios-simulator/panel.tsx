@@ -3249,6 +3249,11 @@ export default function Inspector(props: PanelProps & { resume: SimulatorResume 
                         scrollPicture={sdkCapture() ? undefined : scrollPicture()}
                         scrollPending={
                           !!returningPair() ||
+                          // A settled screenshot can paint before its collection cells are verified.
+                          (f().afterScroll &&
+                            f() === sameDevice() &&
+                            screenLayers.loading &&
+                            f().shot.elements.some((row) => row.role.endsWith("Cell"))) ||
                           (scrollPending() && (!sdkCapture() || swiping() || packet() === scrollPacket))
                         }
                         layout={layout()}

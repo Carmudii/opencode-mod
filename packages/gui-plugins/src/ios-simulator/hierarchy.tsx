@@ -5,11 +5,14 @@ import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
 import type Simulator from "./index"
 import type { HierarchyMemory } from "./resume"
-import { focusedHierarchy, hierarchy, visibleNodes, type ElementNode, type HierarchyElement } from "./hierarchy-model"
-
-function branchKey(node: ElementNode) {
-  return JSON.stringify([node.key, node.identifier, node.label, node.role, node.kind])
-}
+import {
+  branchKeys,
+  focusedHierarchy,
+  hierarchy,
+  visibleNodes,
+  type ElementNode,
+  type HierarchyElement,
+} from "./hierarchy-model"
 
 export default function Hierarchy(props: {
   memory: HierarchyMemory
@@ -62,12 +65,14 @@ export default function Hierarchy(props: {
     return index === undefined ? compact() : focusedHierarchy(raw(), index)
   })
 
+  const branchKey = createMemo(() => branchKeys(tree()))
+
   const expanded = createMemo(() => {
     const open = new Set<string>()
     const saved = branches()
 
     for (const node of tree().nodes.values()) {
-      if (node.children.length && (saved.get(branchKey(node)) ?? !node.kind)) open.add(node.key)
+      if (node.children.length && (saved.get(branchKey()(node)) ?? !node.kind)) open.add(node.key)
     }
 
     return open
@@ -210,8 +215,8 @@ export default function Hierarchy(props: {
       const next = new Map(previous)
 
       for (let parent = node.parent; parent; parent = parent.parent) {
-        if (parent.kind) next.set(branchKey(parent), true)
-        else next.delete(branchKey(parent))
+        if (parent.kind) next.set(branchKey()(parent), true)
+        else next.delete(branchKey()(parent))
       }
 
       return next
@@ -225,7 +230,7 @@ export default function Hierarchy(props: {
     setBranches((previous) => {
       const next = new Map(previous)
 
-      const key = branchKey(node)
+      const key = branchKey()(node)
 
       if (next.has(key)) next.delete(key)
       else next.set(key, !!node.kind)
